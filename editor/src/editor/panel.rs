@@ -41,9 +41,6 @@ use skeletal_assets::sequence_features::AnimationFeatures;
 
 use crate::anim_editors::notify_edit::NotifyView;
 
-/// Length, in seconds, of a notify state added from the timeline.
-const DEFAULT_STATE_LENGTH: f32 = 0.25;
-
 use super::transform_inputs::{TransformGroup, TransformInputs};
 
 /// Which asset the panel is editing.
@@ -686,9 +683,12 @@ impl SkeletalAnimEditorPanel {
             .animation
             .snap_time(start.clamp(0.0, limit))
             .clamp(0.0, limit);
-        let id = self
-            .notify_view()
-            .add_state("State", start, start + DEFAULT_STATE_LENGTH, limit);
+        let id = self.notify_view().add_state(
+            "State",
+            start,
+            start + crate::settings::current().notify_state_seconds,
+            limit,
+        );
         self.selected_notify = Some(id.clone());
         self.selected_bone = None;
         self.selected_socket = None;

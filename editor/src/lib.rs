@@ -52,6 +52,7 @@ mod asset_ref_editors;
 mod core;
 mod editor;
 mod rendering;
+pub mod settings;
 mod style;
 mod ui_components;
 

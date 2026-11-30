@@ -98,7 +98,7 @@ impl BlendSpaceModel {
             doc,
             selection: AnimSelection::None,
             input,
-            snap_to_grid: true,
+            snap_to_grid: crate::settings::current().snap_blend_samples,
             preview_cache: None,
         })
     }

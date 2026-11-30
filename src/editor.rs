@@ -5,6 +5,9 @@ use skeletal_animation_editor::builtin_provider::SkeletalAnimationBuiltinProvide
 
 /// Everything the animation plugin registers for the editor.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // The animation editors' preferences, in the Editor Settings window.
+    p.add(skeletal_animation_editor::settings::registration(p.origin()));
+
     // ── Asset editors ───────────────────────────────────────────────────────
 
     // Skeletons, sequences, skeletal meshes and every higher-level animation

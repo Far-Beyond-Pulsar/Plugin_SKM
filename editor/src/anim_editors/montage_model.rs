@@ -25,9 +25,6 @@ use super::notify_edit::{
 use super::selection::AnimSelection;
 use super::store::DocStore;
 
-/// Segment edges snap to other edges within this many seconds.
-pub const SNAP_SECONDS: f32 = 0.03;
-
 /// A drawn link from one section to the section it plays next.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SectionLink {
@@ -288,7 +285,14 @@ impl MontageModel {
 
     /// Where `start` lands after snapping the segment's start or end to the
     /// time zero, the playhead-independent edges of other segments and sections.
+    /// How near is the person's `montage_snap_seconds` setting.
     pub fn snap_time(&self, segment: &str, start: f32) -> f32 {
+        let within = crate::settings::current().montage_snap_seconds;
+        self.snap_time_within(segment, start, within)
+    }
+
+    /// [`snap_time`](Self::snap_time) onto edges nearer than `within` seconds.
+    fn snap_time_within(&self, segment: &str, start: f32, within: f32) -> f32 {
         let (Some((t, s)), true) = (self.locate_segment(segment), start.is_finite()) else {
             return start.max(0.0);
         };
@@ -307,7 +311,7 @@ impl MontageModel {
         }
         targets.extend(self.asset().sections.iter().map(|s| s.start));
         let mut best = start.max(0.0);
-        let mut best_distance = SNAP_SECONDS;
+        let mut best_distance = within;
         for target in targets {
             // snap the start to the target, and the end to the target
             for candidate in [target, target - length] {
@@ -1166,6 +1170,19 @@ mod tests {
         let s = m.move_segment(&s2, 0.5, None, false);
         assert!(s);
         assert_eq!(m.asset().tracks[0].segments[1].start, 0.5);
+    }
+
+    #[test]
+    fn the_snap_distance_decides_which_drops_snap() {
+        let (mut m, _) = model();
+        let t = m.add_track("UpperBody", "DefaultGroup").unwrap();
+        let (a, b) = (seq(&mut m, 1.0), seq(&mut m, 1.0));
+        m.add_segment(&t, Some(a)).unwrap();
+        let s2 = m.add_segment(&t, Some(b)).unwrap();
+        // 0.1 s past the first segment's end.
+        assert_eq!(m.snap_time_within(&s2, 1.1, 0.03), 1.1, "too far");
+        assert_eq!(m.snap_time_within(&s2, 1.1, 0.2), 1.0);
+        assert_eq!(m.snap_time_within(&s2, 1.01, 0.0), 1.01, "0 never snaps");
     }
 
     #[test]
