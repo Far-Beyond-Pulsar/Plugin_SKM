@@ -1,6 +1,6 @@
 //! # Skeletal Animation Editor Plugin
 //!
-//! Editors for three linked animation assets, in the Unreal style:
+//! Editors for three linked animation assets, in the conventional editor style:
 //!
 //! - **Skeleton** (`.skeleton`): the bone hierarchy and bind pose, with its own
 //!   stable id. Edited with a hierarchy tree, a 3D viewport and bone transform

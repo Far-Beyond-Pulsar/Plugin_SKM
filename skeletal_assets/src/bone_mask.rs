@@ -35,7 +35,7 @@ pub struct BoneMaskSpec {
     pub profile: Option<String>,
 }
 
-/// A mask stored on a skeleton asset and shared by name (Unreal's mask /
+/// A mask stored on a skeleton asset and shared by name (another engine's mask /
 /// blend profile). The spec is always inline: profiles do not nest.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NamedBoneMask {

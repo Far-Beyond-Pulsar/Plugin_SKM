@@ -342,7 +342,7 @@ pub struct AnimationComponent {
     #[serde(skip)]
     shown_meshes: Vec<Entity>,
     /// Whole-skeleton physics ownership: the rig's mesh-space pose and how much of the drawn
-    /// pose it replaces (Unreal's physics blend weight). The animation keeps running either way.
+    /// pose it replaces (another engine's physics blend weight). The animation keeps running either way.
     #[serde(skip)]
     physics_pose: Option<Vec<glam::Mat4>>,
     #[serde(skip)]

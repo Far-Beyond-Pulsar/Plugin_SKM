@@ -1,4 +1,4 @@
-//! The named bone masks stored on a Skeleton asset (Unreal's mask / blend
+//! The named bone masks stored on a Skeleton asset (another engine's mask / blend
 //! profiles), edited from the Animation Graph and Montage editors.
 //!
 //! Layered Blend layers and Montage slot tracks refer to a mask by name

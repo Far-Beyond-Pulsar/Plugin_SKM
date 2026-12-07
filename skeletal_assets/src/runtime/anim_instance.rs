@@ -1,7 +1,7 @@
 //! The animation state one component owns: its graph instance, parameters,
 //! Montage instances, evaluated pose and previous pose.
 //!
-//! This is the Unreal `AnimInstance` equivalent. It holds no asset payloads of
+//! This is another engine's `AnimInstance` equivalent. It holds no asset payloads of
 //! its own: the compiled graph and every compiled clip are shared (`Arc`) with
 //! every other instance that plays them.
 
