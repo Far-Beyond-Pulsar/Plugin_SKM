@@ -14,6 +14,10 @@ dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_ed
 # it needs. A game links the root without it, so it takes no editor
 # dependency.
 editor = ["dep:skeletal_animation_editor", "dep:plugin_manager"]
+# Statically linked hosts use the Rust API and must not emit the
+# process-global dynamic loader symbols shared by every plugin: the editor
+# crate's `export_plugin!` is left out (`skeletal_animation_editor/builtin`).
+builtin = ["skeletal_animation_editor?/builtin"]
 
 [dependencies]
 # The plugin library's editor plugin entry point (feature `dll`).
