@@ -9,7 +9,6 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use ui::button::{Button, ButtonVariants};
 use ui::dock::PanelEvent;
-use ui::popover::Popover;
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
@@ -255,21 +254,19 @@ impl MeshInspectorPanel {
                 .clone()
                 .unwrap_or_else(|| "No material assigned".to_string());
             let trigger = Button::new(("slot-material", index))
-                .label(label)
                 .small()
                 .outline()
-                .dropdown_caret(true)
                 .tooltip(tooltip);
             let field: AnyElement = match pickers.get(index) {
-                Some(picker) => {
-                    let picker = picker.clone();
-                    Popover::<AssetPicker>::new(("slot-popover", index))
-                        .anchor(Corner::BottomRight)
-                        .trigger(trigger)
-                        .content(move |_, _| picker.clone())
-                        .into_any_element()
-                }
-                None => trigger.into_any_element(),
+                Some(picker) => AssetPicker::control(
+                    picker.clone(),
+                    ("slot-popover", index),
+                    Corner::BottomRight,
+                    trigger,
+                    label,
+                )
+                .into_any_element(),
+                None => trigger.label(label).dropdown_caret(true).into_any_element(),
             };
             let editor = editor.clone();
             section = section.child(

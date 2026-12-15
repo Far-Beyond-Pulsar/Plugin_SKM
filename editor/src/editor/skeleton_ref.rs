@@ -9,7 +9,6 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use ui::button::{Button, ButtonVariants};
-use ui::popover::Popover;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, Disableable, Icon, IconName, Sizable};
 use ui_common::{AssetPickedEvent, AssetPicker, AssetQuery};
@@ -258,19 +257,23 @@ impl SkeletalAnimEditorPanel {
         let state = link_state::skeleton_field(&self.link, &self.project_root, unset_hint);
 
         let trigger = Button::new("skeleton-ref")
-            .label(state.label.clone())
             .small()
             .outline()
-            .dropdown_caret(true)
             .tooltip(state.tooltip.clone())
             .disabled(picker.is_none());
         let field: AnyElement = match picker {
-            Some(picker) => Popover::<AssetPicker>::new("skeleton-ref-popover")
-                .anchor(Corner::BottomLeft)
-                .trigger(trigger)
-                .content(move |_, _| picker.clone())
+            Some(picker) => AssetPicker::control(
+                picker,
+                "skeleton-ref-popover",
+                Corner::BottomLeft,
+                trigger,
+                state.label.clone(),
+            )
+            .into_any_element(),
+            None => trigger
+                .label(state.label.clone())
+                .dropdown_caret(true)
                 .into_any_element(),
-            None => trigger.into_any_element(),
         };
 
         let clear = cx.entity();
