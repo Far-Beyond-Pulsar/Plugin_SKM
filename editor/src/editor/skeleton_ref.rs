@@ -126,7 +126,7 @@ impl SkeletalAnimEditorPanel {
     }
 
     /// Show what `link` resolved to: the referenced skeleton's bones, or none.
-    fn apply_link(&mut self, link: SkeletonLink) {
+    pub(super) fn apply_link(&mut self, link: SkeletonLink) {
         self.skeleton = match &link {
             SkeletonLink::Resolved(entry) => (*entry.skeleton).clone(),
             _ => Skeleton::default(),

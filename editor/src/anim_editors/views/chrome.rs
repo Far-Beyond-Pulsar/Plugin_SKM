@@ -17,6 +17,7 @@ use skeletal_assets::issue::Severity;
 use skeletal_assets::picker::{Compat, PickerEntry};
 use skeletal_assets::report::asset_report;
 use ui::button::{Button, ButtonVariants};
+use ui::collab::{share_model, ModelShare, SharedModel};
 use ui::input::{InputEvent, InputState, TextInput};
 use ui::popover::Popover;
 use ui::tag::Tag;
@@ -25,6 +26,7 @@ use ui::{
 };
 
 use crate::anim_editors::document::SaveOutcome;
+use crate::anim_editors::mask_share::{MaskLibraryShare, MasksChanged};
 use crate::anim_editors::refs::{self, DepNode, DepState, ProjectRefIndex, RefIndex, RefStatus};
 use crate::anim_editors::selection::AnimSelection;
 use crate::core::asset_index::{self, ProjectAssetSource, Referrer};
@@ -48,6 +50,13 @@ pub trait EditorModel {
     fn reload(&mut self) -> Result<(), String>;
     fn changed_on_disk(&self) -> bool;
     fn generation(&self) -> u64;
+    /// The fields that replicate in shared editing.
+    fn shared_fields() -> &'static [&'static str];
+    fn shared_snapshot(&self) -> Option<serde_json::Value>;
+    /// Take others' changes; `false` if nothing differs.
+    fn apply_shared(&mut self, model: serde_json::Value) -> Result<bool, String>;
+    /// What is selected, to tell apart inputs that follow the selection.
+    fn selection_key(&self) -> String;
     fn validation(&self) -> Vec<Diagnostic>;
     fn clear_selection(&mut self);
     /// Register this document's history with the host so Undo/Redo and the Edit menu reach it.
@@ -113,6 +122,23 @@ macro_rules! editor_model {
             fn generation(&self) -> u64 {
                 self.doc.generation()
             }
+            fn shared_fields() -> &'static [&'static str] {
+                fn of<A: $crate::anim_editors::document::AnimAsset>(
+                    _: fn(&$model) -> &A,
+                ) -> &'static [&'static str] {
+                    A::SHARED_FIELDS
+                }
+                of(|model| model.doc.value())
+            }
+            fn shared_snapshot(&self) -> Option<serde_json::Value> {
+                self.doc.shared_value()
+            }
+            fn apply_shared(&mut self, model: serde_json::Value) -> Result<bool, String> {
+                self.doc.apply_shared(model)
+            }
+            fn selection_key(&self) -> String {
+                format!("{:?}", self.selection)
+            }
             fn validation(&self) -> Vec<skeletal_assets::diagnostics::Diagnostic> {
                 <$model>::validation(self)
             }
@@ -173,6 +199,13 @@ pub struct Widgets {
     shown: HashMap<String, String>,
     refs: HashMap<String, Entity<RefList>>,
     _subscriptions: Vec<Subscription>,
+    /// The panel's membership in shared editing, made at its first frame.
+    share: Option<ModelShare>,
+    /// What is selected: the fields of the selection are relative to it.
+    scope: String,
+    /// Counts others' changes taken in, and the count each field last saw.
+    remote: u64,
+    seen: HashMap<String, u64>,
 }
 
 impl Widgets {
@@ -197,12 +230,21 @@ impl Widgets {
     ) -> Entity<InputState> {
         if let Some(input) = self.fields.get(key).cloned() {
             let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
-            if !focused && input.read(cx).value().as_ref() != current {
-                input.update(cx, |i, cx| i.set_value(current.to_string(), window, cx));
-                self.shown.insert(key.to_string(), current.to_string());
-            } else if !focused {
+            // Someone else's change shows in a focused field nobody typed in.
+            let remote = self.seen.insert(key.to_string(), self.remote) != Some(self.remote)
+                && self
+                    .shown
+                    .get(key)
+                    .is_some_and(|shown| shown == input.read(cx).value().as_ref());
+            if !focused || remote {
+                if input.read(cx).value().as_ref() != current {
+                    input.update(cx, |i, cx| {
+                        i.set_value_silent(current.to_string(), window, cx)
+                    });
+                }
                 self.shown.insert(key.to_string(), current.to_string());
             }
+            self.caret(key, &input, window, cx);
             return input;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(current.to_string()));
@@ -222,7 +264,31 @@ impl Widgets {
         );
         self._subscriptions.push(sub);
         self.fields.insert(key.to_string(), input.clone());
+        self.seen.insert(key.to_string(), self.remote);
+        self.caret(key, &input, window, cx);
         input
+    }
+
+    /// Show others' carets in the input `key`.
+    fn caret<V: 'static>(
+        &self,
+        key: &str,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let Some(share) = &self.share else { return };
+        // Inputs for adding something are each person's own.
+        if key.starts_with("add.") {
+            return;
+        }
+        // A dotted key belongs to the selected item, the rest to the asset.
+        let name = if key.contains('.') {
+            format!("{}/{key}", self.scope)
+        } else {
+            key.to_string()
+        };
+        share.caret(input, &name, window, cx);
     }
 
     /// A labelled single-line field.
@@ -789,6 +855,8 @@ pub struct Chrome {
     pub external_change: bool,
     /// The generation at which `aux` was last computed.
     pub aux_generation: Option<u64>,
+    /// Shared editing of the skeleton's mask library, for editors that use it.
+    pub masks: Option<(Entity<MaskLibraryShare>, Subscription)>,
 }
 
 impl Chrome {
@@ -800,6 +868,7 @@ impl Chrome {
             status: None,
             external_change: false,
             aux_generation: None,
+            masks: None,
         }
     }
 }
@@ -825,6 +894,17 @@ pub trait EditorBody: EditorHost {
     fn select_location(&mut self, _location: &str, _window: &mut Window, _cx: &mut Context<Self>) {}
     /// The model changed; refresh anything cached from it.
     fn after_change(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// Others changed the model. Any reference may differ, so views that load
+    /// what the asset names reload it.
+    fn after_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_change(window, cx);
+    }
+    /// The skeleton whose mask library the view shows.
+    fn mask_skeleton(&self) -> Option<String> {
+        None
+    }
+    /// Others changed that library.
+    fn masks_changed(&mut self) {}
 }
 
 /// Run `edit`, then refresh derived data. Every edit in a view goes through this.
@@ -886,6 +966,11 @@ pub fn overwrite<V: EditorBody>(this: &mut V, window: &mut Window, cx: &mut Cont
 }
 
 pub fn reload<V: EditorBody>(this: &mut V, window: &mut Window, cx: &mut Context<V>) {
+    // What is read is not this person's edit: unsaved shared values go back
+    // over it.
+    if let Some(share) = &this.widgets().share {
+        share.reloaded();
+    }
     match this.model_mut().reload() {
         Ok(()) => {
             this.chrome().status = None;
@@ -909,6 +994,27 @@ pub fn redo<V: EditorBody>(this: &mut V, window: &mut Window, cx: &mut Context<V
     if this.model_mut().redo() {
         this.after_change(window, cx);
         cx.notify();
+    }
+}
+
+/// Take others' changes into the view's model and show them.
+pub fn apply_shared<V: EditorBody>(
+    this: &mut V,
+    model: serde_json::Value,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) {
+    match this.model_mut().apply_shared(model) {
+        Ok(false) => {}
+        Ok(true) => {
+            this.widgets().remote += 1;
+            let external = this.model().changed_on_disk();
+            this.chrome().external_change = external;
+            this.chrome().aux_generation = None;
+            this.after_remote(window, cx);
+            cx.notify();
+        }
+        Err(error) => tracing::warn!("animation editor: couldn't take a shared change: {error}"),
     }
 }
 
@@ -963,12 +1069,42 @@ pub fn empty_inspector(selection: &AnimSelection, hint: &str, cx: &App) -> AnyEl
         .into_any_element()
 }
 
+/// Share the mask library of the skeleton the view shows.
+fn follow_masks<V: EditorBody>(this: &mut V, window: &mut Window, cx: &mut Context<V>) {
+    let skeleton = this.mask_skeleton();
+    let followed = match (&this.chrome().masks, &skeleton) {
+        (Some((share, _)), Some(id)) => share.read(cx).is_of(id),
+        (None, None) => true,
+        _ => false,
+    };
+    if followed {
+        return;
+    }
+    let root = this.chrome().root.clone();
+    let masks = skeleton.map(|id| {
+        let share = cx.new(|cx| MaskLibraryShare::new(root, id, window, cx));
+        let changed = cx.subscribe(&share, |this: &mut V, _, _: &MasksChanged, cx| {
+            this.masks_changed();
+            cx.notify();
+        });
+        (share, changed)
+    });
+    this.chrome().masks = masks;
+}
+
 /// Lays out the toolbar, the three columns and the auxiliary panel.
-pub fn frame<V: EditorBody>(
+pub fn frame<V: EditorBody + SharedModel>(
     this: &mut V,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
+    if this.widgets().share.is_none() {
+        let share = share_model(<V::Model as EditorModel>::shared_fields(), window, cx);
+        this.widgets().share = Some(share);
+    }
+    let scope = this.model().selection_key();
+    this.widgets().scope = scope;
+    follow_masks(this, window, cx);
     // derived data follows the document
     let generation = this.model().generation();
     if this.chrome().aux_generation != Some(generation) {
@@ -1241,6 +1377,25 @@ macro_rules! anim_panel {
                     $crate::anim_editors::views::chrome::EditorBody::model(self),
                     service,
                 );
+            }
+        }
+        impl ui::collab::SharedModel for $view {
+            fn shared_file(&self, _cx: &gpui::App) -> Option<std::path::PathBuf> {
+                let model = $crate::anim_editors::views::chrome::EditorBody::model(self);
+                Some($crate::anim_editors::views::chrome::EditorModel::path(model).to_path_buf())
+            }
+            fn shared_snapshot(&self, _cx: &gpui::App) -> Option<serde_json::Value> {
+                $crate::anim_editors::views::chrome::EditorModel::shared_snapshot(
+                    $crate::anim_editors::views::chrome::EditorBody::model(self),
+                )
+            }
+            fn shared_apply(
+                &mut self,
+                model: serde_json::Value,
+                window: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) {
+                $crate::anim_editors::views::chrome::apply_shared(self, model, window, cx);
             }
         }
         impl gpui::EventEmitter<ui::dock::PanelEvent> for $view {}

@@ -3,10 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use ui::button::{Button, ButtonVariants};
+use ui::collab::ModelShare;
 use ui::dock::PanelEvent;
 use ui::input::{InputEvent, InputState, NumberInput, TextInput};
 use ui::scroll::ScrollbarAxis;
@@ -39,6 +41,11 @@ pub struct BonePropertiesPanel {
     notify_field_inputs: HashMap<String, Entity<InputState>>,
     notify_field_subscriptions: HashMap<String, Subscription>,
     notify_field_owner: Option<(String, usize)>,
+    /// The editor's membership in shared editing, and how many of others'
+    /// changes the inputs have seen.
+    share: Option<Rc<ModelShare>>,
+    seen_remote: u64,
+    remote_changed: bool,
     signature: u64,
     _editor_observer: Option<Subscription>,
 }
@@ -98,6 +105,9 @@ impl BonePropertiesPanel {
             notify_field_inputs: HashMap::new(),
             notify_field_subscriptions: HashMap::new(),
             notify_field_owner: None,
+            share: None,
+            seen_remote: 0,
+            remote_changed: false,
             signature: 0,
             _editor_observer: None,
         }
@@ -133,6 +143,7 @@ impl BonePropertiesPanel {
         e.selected_socket.hash(&mut h);
         e.selected_keyframe.hash(&mut h);
         e.selected_notify.hash(&mut h);
+        e.remote.hash(&mut h);
         if let Some(marker) = Self::capture_notify(e) {
             marker.name.hash(&mut h);
             marker.time.to_bits().hash(&mut h);
@@ -697,6 +708,12 @@ impl ui::dock::Panel for BonePropertiesPanel {
 
 impl Render for BonePropertiesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(editor) = self.editor.upgrade() {
+            let editor = editor.read(cx);
+            self.remote_changed = editor.remote != self.seen_remote;
+            self.seen_remote = editor.remote;
+            self.share = editor.share.clone();
+        }
         let theme = cx.theme().clone();
         // End time and tick interval of a selected state.
         let state_id = self
@@ -813,11 +830,13 @@ impl Render for BonePropertiesPanel {
                 self.notify_time_input = Some((notify.id.clone(), input));
             }
             if let Some((id, input)) = self.notify_time_input.as_ref() {
-                if id == &notify.id && !input.read(cx).focus_handle(cx).is_focused(window) {
+                if id == &notify.id
+                    && (self.remote_changed || !input.read(cx).focus_handle(cx).is_focused(window))
+                {
                     let displayed = input.read(cx).value().trim().parse::<f32>().ok();
                     if displayed.is_none_or(|time| (time - notify.time).abs() > 0.0005) {
                         input.update(cx, |input, cx| {
-                            input.set_value(format!("{:.3}", notify.time), window, cx)
+                            input.set_value_silent(format!("{:.3}", notify.time), window, cx)
                         });
                     }
                 }
@@ -861,6 +880,9 @@ impl Render for BonePropertiesPanel {
             self.notify_target_input = None;
             self._notify_target_subscription = None;
         }
+
+        self.follow_text_inputs(window, cx);
+        self.bind_transform_carets(window, cx);
 
         let badge = match &details {
             _ if self.notify.as_ref().is_some_and(|m| m.end.is_some()) => {
@@ -1325,11 +1347,12 @@ impl BonePropertiesPanel {
     ) -> Entity<InputState> {
         if let Some((input, _)) = self.state_inputs.get(&key) {
             let input = input.clone();
-            if !input.read(cx).focus_handle(cx).is_focused(window)
+            if (self.remote_changed || !input.read(cx).focus_handle(cx).is_focused(window))
                 && input.read(cx).value().as_ref() != current.as_str()
             {
-                input.update(cx, |input, cx| input.set_value(current, window, cx));
+                input.update(cx, |input, cx| input.set_value_silent(current, window, cx));
             }
+            self.caret(&input, &state_field(&key), window, cx);
             return input;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
@@ -1350,8 +1373,85 @@ impl BonePropertiesPanel {
                 }
             },
         );
+        self.caret(&input, &state_field(&key), window, cx);
         self.state_inputs.insert(key, (input.clone(), subscription));
         input
+    }
+
+    /// Show others' carets in the input of the asset field `name`.
+    fn caret(
+        &self,
+        input: &Entity<InputState>,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(share) = &self.share {
+            share.caret(input, name, window, cx);
+        }
+    }
+
+    /// Show `current` in `input` unless it is being typed in (others' changes
+    /// show even then), and others' carets on the field `name`.
+    fn follow(
+        &self,
+        input: &Entity<InputState>,
+        current: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if (self.remote_changed || !input.read(cx).focus_handle(cx).is_focused(window))
+            && input.read(cx).value().as_ref() != current
+        {
+            input.update(cx, |input, cx| {
+                input.set_value_silent(current.to_string(), window, cx)
+            });
+        }
+        self.caret(input, name, window, cx);
+    }
+
+    /// The name, time and class variable inputs of the selected marker.
+    fn follow_text_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(marker) = &self.notify else { return };
+        let list = if marker.end.is_some() {
+            "notify_states"
+        } else {
+            "notifies"
+        };
+        let scope = format!("{list}/@{}", marker.id);
+        if let Some((_, input)) = &self.notify_name_input {
+            self.follow(input, &marker.name, &format!("{scope}/name"), window, cx);
+        }
+        if let Some((_, input)) = &self.notify_time_input {
+            self.caret(input, &format!("{scope}/time"), window, cx);
+        }
+        if let (Some((_, input)), NotifyTarget::ClassVariable(target)) =
+            (&self.notify_target_input, &marker.target)
+        {
+            self.follow(input, target, &format!("{scope}/target"), window, cx);
+        }
+    }
+
+    /// Others' carets in the nine transform inputs, on whatever they edit.
+    fn bind_transform_carets(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(details) = &self.details else { return };
+        let scope = if details.socket {
+            format!("sockets/@{}", details.id)
+        } else {
+            match details.selected_key {
+                Some((_, frame, _)) => format!("tracks/@{}/{frame}", details.id),
+                None => format!("bones/@{}", details.id),
+            }
+        };
+        let inputs = details
+            .translation
+            .iter()
+            .chain(&details.rotation)
+            .chain(&details.scale);
+        for (index, input) in inputs.enumerate() {
+            self.caret(input, &format!("{scope}/transform/{index}"), window, cx);
+        }
     }
 
     fn notify_field_input(
@@ -1367,8 +1467,13 @@ impl BonePropertiesPanel {
             "{notify_id}:{index}:{}",
             if is_value { "value" } else { "name" }
         );
-        if let Some(input) = self.notify_field_inputs.get(&key) {
-            return input.clone();
+        let name = format!(
+            "notifies/@{notify_id}/fields/{index}/{}",
+            if is_value { "value" } else { "name" }
+        );
+        if let Some(input) = self.notify_field_inputs.get(&key).cloned() {
+            self.follow(&input, &initial, &name, window, cx);
+            return input;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
         let editor = self.editor.clone();
@@ -1392,10 +1497,17 @@ impl BonePropertiesPanel {
                 }
             },
         );
+        self.caret(&input, &name, window, cx);
         self.notify_field_inputs.insert(key.clone(), input.clone());
         self.notify_field_subscriptions.insert(key, subscription);
         input
     }
+}
+
+/// The field a marker's state input (`<id>:<what>`) edits.
+fn state_field(key: &str) -> String {
+    let (id, what) = key.split_once(':').unwrap_or((key, ""));
+    format!("notify_states/@{id}/{what}")
 }
 
 #[cfg(test)]

@@ -113,6 +113,10 @@ impl Joint {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterialSlot {
+    /// Keeps the slot the same one while others are added or removed around
+    /// it. Files written before it get one from the slot's position.
+    #[serde(default)]
+    pub id: u64,
     pub name: String,
     /// Stable material identity. The path below is retained as a cache and as
     /// a migration source for files written before material ids were added.
@@ -123,6 +127,27 @@ pub struct MaterialSlot {
     /// render paths can continue to resolve the material.
     #[serde(default)]
     pub material: Option<String>,
+}
+
+/// `slots` with an id each: the ones without (or repeating) one get one from
+/// their position, the same for everyone who reads the file.
+fn with_ids(mut slots: Vec<MaterialSlot>) -> Vec<MaterialSlot> {
+    let mut used = std::collections::HashSet::new();
+    let fresh: Vec<bool> = slots
+        .iter()
+        .map(|s| s.id == 0 || !used.insert(s.id))
+        .collect();
+    let mut next = 1;
+    for (index, slot) in slots.iter_mut().enumerate() {
+        if fresh[index] {
+            next = next.max(index as u64 + 1);
+            while !used.insert(next) {
+                next += 1;
+            }
+            slot.id = next;
+        }
+    }
+    slots
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -266,7 +291,7 @@ impl SkeletalMeshAsset {
             id: header.id,
             skeleton: header.skeleton,
             joints: header.joints,
-            material_slots: header.material_slots,
+            material_slots: with_ids(header.material_slots),
             lods,
         })
     }
@@ -613,6 +638,7 @@ mod tests {
                 },
             ],
             material_slots: vec![MaterialSlot {
+                id: 1,
                 name: "Body".into(),
                 material_id: None,
                 material: Some("mats/Body.mat".into()),
@@ -791,5 +817,16 @@ mod tests {
         let issues = validate_mesh(&mesh, Some(&skeleton()));
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].severity, Severity::Warning);
+    }
+
+    #[test]
+    fn material_slots_without_ids_get_the_same_ones_every_time() {
+        let slot = |id| MaterialSlot {
+            id,
+            ..Default::default()
+        };
+        let ids = |slots: Vec<MaterialSlot>| slots.iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids(with_ids(vec![slot(0), slot(0)])), [1, 2]);
+        assert_eq!(ids(with_ids(vec![slot(2), slot(0), slot(2)])), [2, 3, 4]);
     }
 }

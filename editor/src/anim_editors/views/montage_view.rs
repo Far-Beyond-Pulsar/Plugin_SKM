@@ -1639,6 +1639,17 @@ impl EditorHost for MontageEditor {
 
 impl EditorBody for MontageEditor {
     type Model = MontageModel;
+    fn mask_skeleton(&self) -> Option<String> {
+        let skeleton = self.model.asset().skeleton.as_ref();
+        skeleton.map(|s| s.as_str().to_string())
+    }
+    fn masks_changed(&mut self) {
+        self.preview = None;
+    }
+    fn after_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_refs();
+        self.after_change(window, cx);
+    }
     fn model(&self) -> &MontageModel {
         &self.model
     }

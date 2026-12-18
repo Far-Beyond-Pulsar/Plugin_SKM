@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::*;
+use ui::collab::{share_model, ModelShare};
 use ui::input::{InputEvent, NumberInputEvent, StepAction};
 
 use crate::core::assets::{
@@ -314,6 +315,10 @@ pub struct SkeletalAnimEditorPanel {
     pub(crate) subscriptions: Vec<Subscription>,
     /// Follows the engine file events for the skeleton and preview mesh files.
     pub(crate) file_watch: Option<Task<()>>,
+    /// Membership in shared editing.
+    pub(crate) share: Option<std::rc::Rc<ModelShare>>,
+    /// Counts others' changes taken in, so inputs being shown follow them.
+    pub(crate) remote: u64,
 }
 
 impl SkeletalAnimEditorPanel {
@@ -615,6 +620,12 @@ impl SkeletalAnimEditorPanel {
             clipboard: Vec::new(),
             subscriptions,
             file_watch: None,
+            share: Some(std::rc::Rc::new(share_model(
+                super::shared::shared_fields(mode),
+                window,
+                cx,
+            ))),
+            remote: 0,
         };
 
         if let Some(root_id) = root_id {
@@ -973,7 +984,7 @@ impl SkeletalAnimEditorPanel {
     /// bone and current playhead time: if the bone has a keyframe at the
     /// playhead, it becomes the (sole) selection; otherwise the keyframe
     /// selection is cleared. Does not touch `selected_bone` or notify.
-    fn resync_selected_keyframe(&mut self) {
+    pub(super) fn resync_selected_keyframe(&mut self) {
         let key = self.selected_bone.as_ref().and_then(|bone_id| {
             self.keyframe_at_playhead(bone_id)
                 .map(|idx| (bone_id.clone(), idx))

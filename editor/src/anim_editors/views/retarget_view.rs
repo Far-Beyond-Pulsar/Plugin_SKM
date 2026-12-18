@@ -504,6 +504,9 @@ impl EditorHost for RetargetProfileEditor {
 
 impl EditorBody for RetargetProfileEditor {
     type Model = RetargetProfileModel;
+    fn after_remote(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.reload_inputs();
+    }
     fn model(&self) -> &RetargetProfileModel {
         &self.model
     }
@@ -1672,6 +1675,9 @@ impl EditorHost for IkRetargetEditor {
 
 impl EditorBody for IkRetargetEditor {
     type Model = IkRetargetModel;
+    fn after_remote(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.reload_inputs();
+    }
     fn model(&self) -> &IkRetargetModel {
         &self.model
     }

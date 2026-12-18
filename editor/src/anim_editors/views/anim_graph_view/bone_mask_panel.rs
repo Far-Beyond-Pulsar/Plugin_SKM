@@ -48,6 +48,9 @@ fn update_library(
         None => Err("Pick the graph's skeleton first".into()),
     };
     editor.chrome.status = result.err();
+    if let Some((share, _)) = &editor.chrome.masks {
+        share.update(cx, |_, cx| cx.notify());
+    }
     editor.after_change(window, cx);
     editor.push_to_canvas(false, cx);
     cx.notify();

@@ -270,6 +270,19 @@ impl Render for HierarchyTools {
             self.name
                 .update(cx, |input, cx| input.set_value(name, window, cx));
         }
+        // Others' carets in the name of the selected bone or socket.
+        let renamed = match (&self.selection.socket, &self.selection.bone) {
+            (Some(socket), _) => Some(format!("sockets/@{socket}/name")),
+            (None, Some(bone)) => Some(format!("bones/@{bone}/name")),
+            (None, None) => None,
+        };
+        let share = self
+            .editor
+            .upgrade()
+            .and_then(|editor| editor.read(cx).share.clone());
+        if let (Some(share), Some(field)) = (share, renamed) {
+            share.caret(&self.name, &field, window, cx);
+        }
         let bone = self.selection.bone.clone();
         let has_children = bone
             .as_deref()

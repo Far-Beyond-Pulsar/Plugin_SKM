@@ -480,6 +480,7 @@ pub fn sample_mesh(skeleton: &SkeletonAsset) -> SkeletalMeshAsset {
         })
         .collect();
     mesh.material_slots = vec![MaterialSlot {
+        id: 1,
         name: "Body".to_string(),
         material_id: None,
         material: None,

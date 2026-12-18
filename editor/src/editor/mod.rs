@@ -11,6 +11,7 @@ pub use panel::{EditorMode, SkeletalAnimEditorPanel};
 
 pub(crate) mod hierarchy_edit;
 pub(crate) mod hierarchy_history;
+mod shared;
 
 #[cfg(test)]
 mod file_event_tests;

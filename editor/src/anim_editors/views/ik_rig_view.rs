@@ -1045,6 +1045,9 @@ impl EditorHost for IkRigEditor {
 
 impl EditorBody for IkRigEditor {
     type Model = IkRigModel;
+    fn after_remote(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.reload_skeleton();
+    }
     fn model(&self) -> &IkRigModel {
         &self.model
     }

@@ -8,6 +8,7 @@
 //! save is refused with [`SaveOutcome::Conflict`] until the user reloads or
 //! explicitly overwrites. Saves go through the store's atomic write.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,9 +22,12 @@ use skeletal_assets::retarget::RetargetProfileAsset;
 
 use super::store::DocStore;
 use plugin_editor_api::undo::{lock, SharedHistory, UndoEntry};
+use ui::collab::Change;
 
 /// What every animation asset kind offers the editor.
-pub trait AnimAsset: Clone + Send + 'static {
+pub trait AnimAsset: Clone + Send + serde::Serialize + 'static {
+    /// The saved fields that replicate between people editing the file.
+    const SHARED_FIELDS: &'static [&'static str];
     /// Parse and migrate. The flag is true when an id had to be assigned and
     /// the file should be written once so it stays stable.
     fn parse_text(text: &str) -> Result<(Self, bool), String>;
@@ -33,10 +37,11 @@ pub trait AnimAsset: Clone + Send + 'static {
     fn set_asset_name(&mut self, name: String);
 }
 
-/// One undoable change: the document on the other side of it. Edits that share
-/// a key and are not separated by [AnimDocument::end_gesture] are one step.
+/// One undoable change: the fields this person changed. Edits that share a key
+/// and are not separated by [AnimDocument::end_gesture] are one step.
 pub struct AnimEdit<A> {
-    other: A,
+    change: Change,
+    kind: std::marker::PhantomData<fn() -> A>,
     label: String,
     key: Option<String>,
 }
@@ -45,9 +50,32 @@ impl<A: Send + 'static> UndoEntry for AnimEdit<A> {
     fn label(&self) -> String {
         self.label.clone()
     }
-    /// The earliest entry of a run keeps the state before the whole run.
+    /// The earliest entry of a run takes the rest in, and undoes the whole run.
     fn merge(&mut self, next: &Self) -> bool {
-        self.key.is_some() && self.key == next.key
+        let same = self.key.is_some() && self.key == next.key;
+        if same {
+            self.change.merge(&next.change);
+        }
+        same
+    }
+}
+
+fn saved<A: AnimAsset>(value: &A) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or_default()
+}
+
+/// Undo or redo `change` on the document as it is now: fields others changed
+/// since keep their values.
+fn replay<A: AnimAsset>(value: &mut A, change: &Change, back: bool) {
+    let now = saved(value);
+    let next = if back {
+        change.revert(&now)
+    } else {
+        change.redo(&now)
+    };
+    match A::parse_text(&next.to_string()) {
+        Ok((replayed, _)) => *value = replayed,
+        Err(error) => tracing::warn!("couldn't undo or redo: {error}"),
     }
 }
 
@@ -80,7 +108,15 @@ pub struct AnimDocument<A: AnimAsset> {
     base_hash: Option<u64>,
     /// Bumped on every change to `value`, for views that cache derived data.
     generation: u64,
+    /// Others' edits are not in the undo history, but are not saved either.
+    remote_dirty: bool,
+    /// Hashes of states the shared document has been through: a file holding
+    /// one of them was saved by someone editing with us, not a conflict.
+    shared_states: VecDeque<u64>,
 }
+
+/// How many shared states are remembered.
+const SHARED_STATES: usize = 256;
 
 impl<A: AnimAsset> AnimDocument<A> {
     /// Open `path`. A missing or empty file starts from `default_text` and is
@@ -113,6 +149,8 @@ impl<A: AnimAsset> AnimDocument<A> {
                 Some(content_hash(&bytes))
             },
             generation: 0,
+            remote_dirty: false,
+            shared_states: VecDeque::new(),
         };
         if is_new || assigned {
             doc.write_current()
@@ -131,7 +169,46 @@ impl<A: AnimAsset> AnimDocument<A> {
         self.generation
     }
     pub fn is_dirty(&self) -> bool {
-        lock(&self.history).is_dirty()
+        self.remote_dirty || lock(&self.history).is_dirty()
+    }
+
+    /// The document as shared editing sees it.
+    pub fn shared_value(&self) -> Option<serde_json::Value> {
+        serde_json::to_value(&self.value).ok()
+    }
+
+    /// Take others' changes: no undo step. `false` if nothing differs.
+    pub fn apply_shared(&mut self, model: serde_json::Value) -> Result<bool, String> {
+        let before = self.shared_value();
+        let (value, _) = A::parse_text(&model.to_string())?;
+        if serde_json::to_value(&value).ok() == before {
+            return Ok(false);
+        }
+        self.remember_state();
+        self.value = value;
+        self.remember_state();
+        self.generation += 1;
+        self.remote_dirty = true;
+        Ok(true)
+    }
+
+    fn value_hash(&self) -> Option<u64> {
+        self.value
+            .to_text()
+            .ok()
+            .map(|text| content_hash(text.as_bytes()))
+    }
+
+    fn remember_state(&mut self) {
+        let Some(hash) = self.value_hash() else {
+            return;
+        };
+        if self.shared_states.back() != Some(&hash) {
+            self.shared_states.push_back(hash);
+            if self.shared_states.len() > SHARED_STATES {
+                self.shared_states.pop_front();
+            }
+        }
     }
     pub fn can_undo(&self) -> bool {
         lock(&self.history).can_undo()
@@ -165,7 +242,8 @@ impl<A: AnimAsset> AnimDocument<A> {
         let (changed, result) = change(&mut self.value);
         if changed {
             lock(&self.history).push(AnimEdit {
-                other: before,
+                change: Change::between(&saved(&before), &saved(&self.value)),
+                kind: Default::default(),
                 label: label.to_string(),
                 key: key.map(str::to_string),
             });
@@ -193,7 +271,7 @@ impl<A: AnimAsset> AnimDocument<A> {
         let history = self.history.clone();
         let value = &mut self.value;
         let done = lock(&history).undo(|edit| {
-            std::mem::swap(value, &mut edit.other);
+            replay(value, &edit.change, true);
             true
         });
         if done.is_some() {
@@ -206,7 +284,7 @@ impl<A: AnimAsset> AnimDocument<A> {
         let history = self.history.clone();
         let value = &mut self.value;
         let done = lock(&history).redo(|edit| {
-            std::mem::swap(value, &mut edit.other);
+            replay(value, &edit.change, false);
             true
         });
         if done.is_some() {
@@ -219,6 +297,7 @@ impl<A: AnimAsset> AnimDocument<A> {
         let text = self.value.to_text()?;
         self.store.write_atomic(&self.path, text.as_bytes())?;
         self.base_hash = Some(content_hash(text.as_bytes()));
+        self.remote_dirty = false;
         lock(&self.history).mark_saved();
         Ok(())
     }
@@ -227,17 +306,27 @@ impl<A: AnimAsset> AnimDocument<A> {
         Ok(self.store.read(&self.path)?.map(|b| content_hash(&b)))
     }
 
+    /// Whether a file holding `disk` was changed by someone else. What this
+    /// document holds, or held while shared, is not someone else's change.
+    fn is_foreign(&self, disk: u64) -> bool {
+        Some(disk) != self.base_hash
+            && !self.shared_states.contains(&disk)
+            && Some(disk) != self.value_hash()
+    }
+
     /// Whether the file changed since this document read or wrote it.
     pub fn changed_on_disk(&self) -> bool {
-        self.disk_hash()
-            .ok()
-            .is_some_and(|disk| disk != self.base_hash)
+        match self.disk_hash() {
+            Ok(Some(disk)) => self.is_foreign(disk),
+            Ok(None) => self.base_hash.is_some(),
+            Err(_) => false,
+        }
     }
 
     /// Write the document unless the file changed underneath it.
     pub fn save(&mut self) -> anyhow::Result<SaveOutcome> {
         if let Some(disk) = self.disk_hash()? {
-            if Some(disk) != self.base_hash {
+            if self.is_foreign(disk) {
                 return Ok(SaveOutcome::Conflict { disk_hash: disk });
             }
         }
@@ -262,6 +351,7 @@ impl<A: AnimAsset> AnimDocument<A> {
         let (value, _) = A::parse_text(&text)?;
         self.value = value;
         self.base_hash = Some(content_hash(&bytes));
+        self.remote_dirty = false;
         {
             let mut history = lock(&self.history);
             history.clear();
@@ -273,8 +363,9 @@ impl<A: AnimAsset> AnimDocument<A> {
 }
 
 macro_rules! migrating_asset {
-    ($ty:ty) => {
+    ($ty:ty, $($field:literal),+ $(,)?) => {
         impl AnimAsset for $ty {
+            const SHARED_FIELDS: &'static [&'static str] = &["version", "id", "name", $($field),+];
             fn parse_text(text: &str) -> Result<(Self, bool), String> {
                 <$ty>::parse_migrating(text)
                     .map(|(a, m)| (a, m.id_assigned))
@@ -297,8 +388,9 @@ macro_rules! migrating_asset {
 }
 
 macro_rules! plain_asset {
-    ($ty:ty) => {
+    ($ty:ty, $($field:literal),+ $(,)?) => {
         impl AnimAsset for $ty {
+            const SHARED_FIELDS: &'static [&'static str] = &["version", "id", "name", $($field),+];
             fn parse_text(text: &str) -> Result<(Self, bool), String> {
                 <$ty>::parse(text)
                     .map(|a| (a, false))
@@ -320,13 +412,75 @@ macro_rules! plain_asset {
     };
 }
 
-migrating_asset!(BlendSpaceAsset);
-migrating_asset!(AnimationMontageAsset);
-migrating_asset!(AnimationGraphAsset);
-plain_asset!(RetargetProfileAsset);
-plain_asset!(IkRigAsset);
-plain_asset!(IkRetargetAsset);
-plain_asset!(PoseDbAsset);
+migrating_asset!(
+    BlendSpaceAsset,
+    "skeleton",
+    "x_axis/**",
+    "y_axis/**",
+    "samples/**",
+    "sync/**",
+);
+migrating_asset!(
+    AnimationMontageAsset,
+    "skeleton",
+    "tracks/**",
+    "sections/**",
+    "blend_in/**",
+    "blend_out/**",
+    "blend_out_time",
+    "group",
+    "interrupt",
+    "priority",
+    "root_motion",
+    "notifies/**",
+    "notify_states/**",
+    "notify_schemas/**",
+);
+migrating_asset!(
+    AnimationGraphAsset,
+    "skeleton",
+    "parameters/**",
+    "main/**",
+    "subgraphs/**",
+);
+plain_asset!(
+    RetargetProfileAsset,
+    "source_skeleton",
+    "target_skeleton",
+    "source_rig",
+    "target_rig",
+    "chain_map/**",
+    "bone_map/**",
+    "source_pose/**",
+    "target_pose/**",
+    "root/**",
+);
+plain_asset!(
+    IkRigAsset,
+    "skeleton",
+    "retarget_root",
+    "chains/**",
+    "goals/**",
+    "solvers/**",
+    "joint_limits/**",
+);
+plain_asset!(
+    IkRetargetAsset,
+    "source_rig",
+    "target_rig",
+    "chains/**",
+    "source_pose/**",
+    "target_pose/**",
+    "root/**",
+);
+plain_asset!(
+    PoseDbAsset,
+    "skeleton",
+    "sources/**",
+    "channels/**",
+    "sampling/**",
+    "search/**",
+);
 
 #[cfg(test)]
 mod tests {
@@ -413,6 +567,24 @@ mod tests {
     }
 
     #[test]
+    fn undo_keeps_what_others_changed() {
+        let store = MemStore::default();
+        let mut doc = open(&store);
+        let was = doc.value().name.clone();
+        doc.apply("rename", |a| a.name = "Mine".into());
+        // Someone else then renames an axis.
+        let mut theirs = doc.shared_value().unwrap();
+        theirs["x_axis"]["name"] = serde_json::json!("theirs");
+        assert!(doc.apply_shared(theirs).unwrap());
+        assert!(doc.undo());
+        assert_eq!(doc.value().name, was);
+        assert_eq!(doc.shared_value().unwrap()["x_axis"]["name"], "theirs");
+        assert!(doc.redo());
+        assert_eq!(doc.value().name, "Mine");
+        assert_eq!(doc.shared_value().unwrap()["x_axis"]["name"], "theirs");
+    }
+
+    #[test]
     fn a_no_op_edit_is_not_an_edit() {
         let store = MemStore::default();
         let mut doc = open(&store);
@@ -455,5 +627,39 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(store.text("a.blendspace").unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn others_edits_apply_without_undo_and_their_save_is_no_conflict() {
+        let store = MemStore::default();
+        let mut mine = open(&store);
+        let mut theirs = open(&store);
+        theirs.apply("rename", |a| a.name = "Shared".into());
+        let value = theirs.shared_value().unwrap();
+        assert!(mine.apply_shared(value.clone()).unwrap());
+        assert!(mine.is_dirty() && !mine.can_undo());
+        assert_eq!(mine.shared_value().unwrap(), value);
+        assert_eq!(theirs.save().unwrap(), SaveOutcome::Saved);
+        assert!(!mine.changed_on_disk());
+        assert_eq!(mine.save().unwrap(), SaveOutcome::Saved);
+        assert!(!mine.is_dirty());
+    }
+
+    #[test]
+    fn every_saved_field_of_a_default_asset_is_shared() {
+        fn check<A: AnimAsset + Default>() {
+            let value = serde_json::to_value(A::default()).unwrap();
+            for key in value.as_object().unwrap().keys() {
+                assert!(
+                    A::SHARED_FIELDS
+                        .iter()
+                        .any(|f| f.trim_end_matches("/**") == key),
+                    "{key} is not shared"
+                );
+            }
+        }
+        check::<BlendSpaceAsset>();
+        check::<AnimationMontageAsset>();
+        check::<AnimationGraphAsset>();
     }
 }

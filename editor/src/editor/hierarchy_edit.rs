@@ -526,8 +526,12 @@ impl SkeletalAnimEditorPanel {
         drop(history);
         if changed.is_some() {
             if let Some(selected) = selection {
-                self.selected_bone = selected.bone;
-                self.selected_socket = selected.socket;
+                self.selected_bone = selected
+                    .bone
+                    .filter(|id| self.skeleton.bone(id).is_some());
+                self.selected_socket = selected
+                    .socket
+                    .filter(|id| self.sockets.get(id).is_some());
             }
             self.notice = None;
             self.hierarchy_revision += 1;

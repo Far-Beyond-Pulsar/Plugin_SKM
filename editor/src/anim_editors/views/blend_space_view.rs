@@ -490,6 +490,9 @@ impl EditorHost for BlendSpaceEditor {
 
 impl EditorBody for BlendSpaceEditor {
     type Model = BlendSpaceModel;
+    fn after_remote(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.refresh_refs();
+    }
     fn model(&self) -> &BlendSpaceModel {
         &self.model
     }

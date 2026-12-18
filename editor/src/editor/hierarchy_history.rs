@@ -4,6 +4,7 @@ use crate::core::skeleton::Bone;
 use crate::core::Skeleton;
 use plugin_editor_api::UndoEntry;
 use skeletal_assets::sockets::{Socket, Sockets};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Selection {
@@ -102,65 +103,65 @@ impl HierarchyEdit {
         })
     }
 
+    /// Undo or redo this edit on the hierarchy as it is now. Only what this
+    /// edit changed goes back: a field someone else changed since keeps their
+    /// value, and a bone they hung something on is not removed.
     pub fn apply(&self, skeleton: &mut Skeleton, sockets: &mut Sockets, redo: bool) -> Selection {
-        let (remove, insert) = if redo {
+        let (from, to) = if redo {
             (&self.before, &self.after)
         } else {
             (&self.after, &self.before)
         };
-        if remove.len() == 1
-            && insert.len() == 1
-            && remove[0].0 == insert[0].0
-            && remove[0].1.id == insert[0].1.id
-        {
-            skeleton.bones[insert[0].0] = insert[0].1.clone();
-        } else if !remove.is_empty() || !insert.is_empty() {
-            let removed_ids: std::collections::HashSet<_> =
-                remove.iter().map(|(_, b)| b.id.as_str()).collect();
-            let capacity = skeleton.bones.len() + insert.len();
-            let existing = std::mem::take(&mut skeleton.bones);
-            let mut remaining = existing
-                .into_iter()
-                .filter(|b| !removed_ids.contains(b.id.as_str()));
-            let mut changes = insert.iter().peekable();
-            let mut bones = Vec::with_capacity(capacity);
-            loop {
-                if let Some((index, bone)) = changes.peek() {
-                    if *index <= bones.len() {
-                        bones.push(bone.clone());
-                        changes.next();
-                        continue;
-                    }
+        let socket_sides = self.sockets.as_ref().map(|(before, after)| {
+            if redo {
+                (before, after)
+            } else {
+                (after, before)
+            }
+        });
+        if from.len() == 1 && to.len() == 1 && from[0].0 == to[0].0 && from[0].1.id == to[0].1.id {
+            let at = skeleton
+                .bones
+                .get(to[0].0)
+                .filter(|b| b.id == to[0].1.id)
+                .map(|_| to[0].0)
+                .or_else(|| skeleton.bones.iter().position(|b| b.id == to[0].1.id));
+            if let Some(at) = at {
+                let next = merge_bone(&skeleton.bones[at], &from[0].1, &to[0].1);
+                let parent = skeleton.bones[at].parent.clone();
+                let moved = next.parent != parent;
+                skeleton.bones[at] = next;
+                // Someone else's reparenting can make mine a cycle.
+                if moved && skeleton.validate().is_err() {
+                    skeleton.bones[at].parent = parent;
                 }
-                match remaining.next() {
-                    Some(bone) => bones.push(bone),
+            }
+        } else if !from.is_empty() || !to.is_empty() {
+            apply_bones(skeleton, sockets, from, to, socket_sides.map(|s| s.0));
+        }
+        if let Some((from, to)) = socket_sides {
+            for (_, socket) in from {
+                if !to.iter().any(|(_, s)| s.id == socket.id) {
+                    let _ = sockets.remove(&socket.id);
+                }
+            }
+            for (index, socket) in to {
+                match from.iter().find(|(_, s)| s.id == socket.id) {
+                    Some((_, was)) => set_socket(skeleton, sockets, was, socket),
                     None => {
-                        bones.extend(changes.map(|(_, b)| b.clone()));
-                        break;
+                        // Its bone or name may have been taken since.
+                        let _ = sockets.insert_at(skeleton, *index, socket.clone());
                     }
                 }
             }
-            skeleton.bones = bones;
         }
-        if let Some((before, after)) = &self.sockets {
-            let (remove, insert) = if redo {
+        if let Some((before, after)) = &self.socket_transform {
+            let (from, to) = if redo {
                 (before, after)
             } else {
                 (after, before)
             };
-            for (_, socket) in remove {
-                sockets.remove(&socket.id).expect("valid history socket");
-            }
-            for (index, socket) in insert {
-                sockets
-                    .insert_at(skeleton, *index, socket.clone())
-                    .expect("valid history socket");
-            }
-        }
-        if let Some((before, after)) = &self.socket_transform {
-            sockets
-                .set(skeleton, if redo { after } else { before }.clone())
-                .expect("valid history socket");
+            set_socket(skeleton, sockets, from, to);
         }
         if redo {
             &self.selection.1
@@ -168,6 +169,148 @@ impl HierarchyEdit {
             &self.selection.0
         }
         .clone()
+    }
+}
+
+/// `to`, unless someone else changed the value since it was `from`.
+fn keep<T: PartialEq + Clone>(now: &T, from: &T, to: &T) -> T {
+    if now == from {
+        to.clone()
+    } else {
+        now.clone()
+    }
+}
+
+fn merge_bone(now: &Bone, from: &Bone, to: &Bone) -> Bone {
+    Bone {
+        id: now.id.clone(),
+        name: keep(&now.name, &from.name, &to.name),
+        parent: keep(&now.parent, &from.parent, &to.parent),
+        bind_transform: keep(&now.bind_transform, &from.bind_transform, &to.bind_transform),
+    }
+}
+
+/// Take a socket back from `from` to `to`; one that is gone stays gone.
+fn set_socket(skeleton: &Skeleton, sockets: &mut Sockets, from: &Socket, to: &Socket) {
+    let Some(now) = sockets.get(&to.id) else {
+        return;
+    };
+    let next = Socket {
+        id: now.id.clone(),
+        name: keep(&now.name, &from.name, &to.name),
+        bone_id: keep(&now.bone_id, &from.bone_id, &to.bone_id),
+        local_transform: keep(
+            &now.local_transform,
+            &from.local_transform,
+            &to.local_transform,
+        ),
+    };
+    // Rejected only when others' changes make it invalid.
+    let _ = sockets.set(skeleton, next);
+}
+
+/// Replace the bones of `from` with those of `to`, each at its old position.
+fn apply_bones(
+    skeleton: &mut Skeleton,
+    sockets: &Sockets,
+    from: &[(usize, Bone)],
+    to: &[(usize, Bone)],
+    own_sockets: Option<&SocketEntries>,
+) {
+    let from_ids: HashMap<&str, &Bone> = from.iter().map(|(_, b)| (b.id.as_str(), b)).collect();
+    let to_ids: HashSet<&str> = to.iter().map(|(_, b)| b.id.as_str()).collect();
+    let now: HashMap<&str, &Bone> = skeleton.bones.iter().map(|b| (b.id.as_str(), b)).collect();
+
+    // What goes back in: changed bones that still exist, and removed ones.
+    let mut put: Vec<(usize, Bone)> = to
+        .iter()
+        .filter_map(|(index, bone)| {
+            let id = bone.id.as_str();
+            match (now.get(id), from_ids.get(id)) {
+                (Some(current), Some(from)) => Some((*index, merge_bone(current, from, bone))),
+                (None, None) => Some((*index, bone.clone())),
+                _ => None,
+            }
+        })
+        .collect();
+
+    // Bones this edit added go, unless someone else now depends on them.
+    let mut drop: HashSet<&str> = from_ids
+        .keys()
+        .copied()
+        .filter(|id| !to_ids.contains(id))
+        .collect();
+    loop {
+        let replaced = |id: &str| put.iter().any(|(_, b)| b.id == id);
+        let kept = skeleton
+            .bones
+            .iter()
+            .filter(|b| !drop.contains(b.id.as_str()) && !replaced(&b.id))
+            .filter_map(|b| b.parent.as_deref())
+            .chain(put.iter().filter_map(|(_, b)| b.parent.as_deref()))
+            .chain(
+                sockets
+                    .iter()
+                    .filter(|s| {
+                        !own_sockets.is_some_and(|own| own.iter().any(|(_, o)| o.id == s.id))
+                    })
+                    .map(|s| s.bone_id.as_str()),
+            )
+            .find_map(|id| drop.get(id).copied());
+        match kept {
+            Some(id) => drop.remove(id),
+            None => break,
+        };
+    }
+
+    // A removed bone whose parent someone else deleted stays removed.
+    loop {
+        let present: HashSet<&str> = skeleton
+            .bones
+            .iter()
+            .map(|b| b.id.as_str())
+            .filter(|id| !drop.contains(id))
+            .chain(put.iter().map(|(_, b)| b.id.as_str()))
+            .collect();
+        let orphan = put.iter().position(|(_, b)| {
+            !now.contains_key(b.id.as_str())
+                && b.parent.as_deref().is_some_and(|parent| !present.contains(parent))
+        });
+        std::mem::drop(present);
+        match orphan {
+            Some(at) => put.remove(at),
+            None => break,
+        };
+    }
+
+    let out: HashSet<String> = drop
+        .iter()
+        .map(|id| id.to_string())
+        .chain(put.iter().map(|(_, b)| b.id.clone()))
+        .collect();
+    let original = skeleton.bones.clone();
+    let mut remaining = std::mem::take(&mut skeleton.bones)
+        .into_iter()
+        .filter(|b| !out.contains(&b.id));
+    let mut changes = put.into_iter().peekable();
+    let mut bones = Vec::with_capacity(original.len() + to.len());
+    loop {
+        if changes.peek().is_some_and(|(index, _)| *index <= bones.len()) {
+            bones.extend(changes.next().map(|(_, b)| b));
+            continue;
+        }
+        match remaining.next() {
+            Some(bone) => bones.push(bone),
+            None => {
+                bones.extend(changes.map(|(_, b)| b));
+                break;
+            }
+        }
+    }
+    skeleton.bones = bones;
+    // Others' reparenting can make the result a cycle: leave it as it was.
+    if skeleton.validate().is_err() {
+        skeleton.bones = original;
     }
 }
 
@@ -509,5 +652,72 @@ mod allocation_tests {
             );
         }
         assert_eq!(history.len(), 100);
+    }
+}
+
+#[cfg(test)]
+mod shared_history_tests {
+    use super::*;
+    use crate::core::Transform;
+
+    fn bone(id: &str, parent: Option<&str>) -> Bone {
+        Bone {
+            id: id.into(),
+            name: id.into(),
+            parent: parent.map(str::to_owned),
+            bind_transform: Transform::IDENTITY,
+        }
+    }
+
+    fn selection() -> Selection {
+        Selection {
+            bone: None,
+            socket: None,
+        }
+    }
+
+    #[test]
+    fn undoing_a_move_keeps_their_rename() {
+        let mut skeleton = Skeleton {
+            bones: vec![bone("root", None)],
+        };
+        let before = skeleton.bones[0].clone();
+        skeleton.bones[0].bind_transform.translation.x = 2.0;
+        let edit =
+            HierarchyEdit::bone_transform(0, before, skeleton.bones[0].clone(), selection())
+                .unwrap();
+        // Someone else renames it and adds a bone in front.
+        skeleton.bones[0].name = "Hips".into();
+        skeleton.bones.insert(0, bone("theirs", Some("root")));
+        edit.apply(&mut skeleton, &mut Sockets::default(), false);
+        assert_eq!(skeleton.bones[1].name, "Hips");
+        assert_eq!(skeleton.bones[1].bind_transform, Transform::IDENTITY);
+        assert_eq!(skeleton.bones[0].id, "theirs");
+    }
+
+    #[test]
+    fn undoing_an_addition_keeps_a_bone_they_built_on() {
+        let before = Skeleton {
+            bones: vec![bone("root", None)],
+        };
+        let mut skeleton = before.clone();
+        skeleton.add_bone(bone("mine", Some("root"))).unwrap();
+        let sockets = Sockets::default();
+        let edit = HierarchyEdit::between(
+            "Add bone",
+            &before,
+            &skeleton,
+            None,
+            &sockets,
+            (selection(), selection()),
+        )
+        .unwrap();
+        skeleton.add_bone(bone("theirs", Some("mine"))).unwrap();
+        edit.apply(&mut skeleton, &mut Sockets::default(), false);
+        assert!(skeleton.bone("mine").is_some() && skeleton.bone("theirs").is_some());
+        skeleton.validate().unwrap();
+        skeleton.remove_subtree("theirs").unwrap();
+        edit.apply(&mut skeleton, &mut Sockets::default(), false);
+        assert!(skeleton.bone("mine").is_none());
     }
 }
