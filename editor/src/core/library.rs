@@ -31,16 +31,20 @@ const MAX_FILES: usize = 200_000;
 
 /// The project directory `file` belongs to: the nearest ancestor with a
 /// `Pulsar.toml`, else one with a `.pulsar` directory, else the file's own
-/// directory.
+/// directory. A folder that holds the system's temporary files (the user's
+/// home or application data) is never taken for a project by its `.pulsar`
+/// directory: stray data there would make every loose file below it scan it
+/// all.
 pub fn project_root(file: &Path) -> PathBuf {
     let start = file.parent().unwrap_or(file);
     start
         .ancestors()
         .find(|d| engine_fs::virtual_fs::is_file(&d.join("Pulsar.toml")))
         .or_else(|| {
-            start
-                .ancestors()
-                .find(|d| engine_fs::virtual_fs::is_dir(&d.join(".pulsar")))
+            let temp = std::env::temp_dir();
+            start.ancestors().find(|d| {
+                !temp.starts_with(d) && engine_fs::virtual_fs::is_dir(&d.join(".pulsar"))
+            })
         })
         .unwrap_or(start)
         .to_path_buf()
