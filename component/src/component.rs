@@ -1178,7 +1178,7 @@ fn reload_dependants(
 ) -> usize {
     let changed = animation_source_for_file(changed);
     let mut recompiled = 0;
-    for (_, player) in world.query::<&mut AnimationComponent>() {
+    for (_, player) in world.query_mut::<&mut AnimationComponent>() {
         player.anim.montages.clear();
         if player.graph_dependency_paths.contains(&changed) && recompile(player) {
             recompiled += 1;

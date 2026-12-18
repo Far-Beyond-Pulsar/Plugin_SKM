@@ -8,7 +8,7 @@ use pulsar_events::{
     gamma::EventDescriptor,
     gamma::{Channel, DynValue, SubscribeOptions},
 };
-use pulsar_scene_model::components::Transform;
+use pulsar_scene_model::components::{Transform, TransformValue};
 use pulsar_scenedb::World;
 use pulsar_world_registry::ComponentRuntimeState;
 use serde_json::json;
@@ -774,17 +774,17 @@ pub(super) fn owner_with_transform(world: &mut World) -> pulsar_scenedb::Entity 
     let owner = world.spawn();
     world.insert(
         owner,
-        Transform {
+        Transform::new(TransformValue {
             position: [10.0, 0.0, 0.0],
             rotation: [0.0, 90.0, 0.0],
             scale: [1.0; 3],
-        },
+        }),
     );
     owner
 }
 
 pub(super) fn owner_position(world: &World, owner: pulsar_scenedb::Entity) -> [f64; 3] {
-    world.get::<Transform>(owner).unwrap().position
+    world.get::<Transform>(owner).unwrap().load().position
 }
 
 #[test]

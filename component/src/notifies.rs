@@ -992,15 +992,17 @@ fn apply_root_motion(
     let Some(mut transform) = world.get_mut::<Transform>(owner) else {
         return;
     };
+    let current = transform.load();
     let (position, rotation) = skeletal_assets::runtime::rootmotion::advance_transform(
-        transform.position,
-        transform.rotation,
-        transform.scale,
+        current.position,
+        current.rotation,
+        current.scale,
         delta,
     );
-    if position != transform.position || rotation != transform.rotation {
-        transform.position = position;
-        transform.rotation = rotation;
+    if position != current.position || rotation != current.rotation {
+        let value = transform.get_mut();
+        value.position = position;
+        value.rotation = rotation;
     }
 }
 
