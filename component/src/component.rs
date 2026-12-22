@@ -49,7 +49,7 @@ use skeletal_assets::runtime::montage::{
     CompiledMontage, MontageEvent, MontageHandle, PlayRefused,
 };
 use skeletal_assets::runtime::playback::EndReason;
-use skeletal_assets::runtime::pose::{RootMotion, RuntimeSkeleton};
+use skeletal_assets::runtime::pose::{RootMotion, RuntimeSkeleton, keep_scale};
 use skeletal_assets::runtime::rootmotion::{RootMotionMode, RootMotionPolicy, RootRotation};
 use std::collections::HashMap;
 
@@ -681,10 +681,14 @@ impl AnimationComponent {
         let drawn = if self.physics_bone_overrides.is_empty() {
             mesh_space
         } else {
+            // A bone keeps the animation's scale under its body.
             let owned: Vec<(usize, glam::Mat4)> = self
                 .physics_bone_overrides
                 .iter()
-                .map(|(bone, m)| (*bone, glam::Mat4::from_cols_array_2d(m)))
+                .filter_map(|(bone, m)| {
+                    let held = *mesh_space.get(*bone)?;
+                    Some((*bone, keep_scale(glam::Mat4::from_cols_array_2d(m), held)))
+                })
                 .collect();
             runtime.to_mesh_space_with_overrides(&pose.bones, &owned)
         };
