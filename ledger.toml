@@ -39,3 +39,13 @@ disposition = "keep: binds a loaded skeleton, sequence or graph into AnimationCo
 target_contract = "SceneDB#84; 07-assets-and-runtime-lifecycle.md"
 test = "plugins/vendor/skm_editor/component/src/component.rs (animation_runtime_tests)"
 status = "unverified"
+
+[[site]]
+pattern = "asset-reload"
+file = "plugins/vendor/skm_editor/component/src/relink.rs"
+count = 1
+owner = "animation_component::component::relink (relink_animators)"
+disposition = "keep: a graph that compiled without an asset it names loads again once the file index knows that asset, for every animator running it"
+target_contract = "SceneDB#84; 07-assets-and-runtime-lifecycle.md"
+test = "plugins/vendor/skm_editor/tests/late_asset_id.rs (a_graph_compiles_again_when_a_sequence_it_names_is_indexed)"
+status = "unverified"
