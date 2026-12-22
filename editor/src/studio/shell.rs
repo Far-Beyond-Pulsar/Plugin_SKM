@@ -10,14 +10,13 @@ use std::time::{Duration, Instant};
 
 use editor_task_queue::{TaskDescription, TaskDuration};
 use gpui::*;
-use ui_common::in_task::InTask as _;
 use plugin_editor_api::{OpenAsset, Redo, Undo};
 use skeletal_assets::diagnostics::Diagnostic;
 use skeletal_assets::issue::Severity;
 use skeletal_assets::report::asset_report;
 use ui::button::{Button, ButtonVariants};
 use ui::collab::{share_model, ModelShare, SharedModel};
-use ui::confirm::ConfirmHost;
+use ui::confirm::{ConfirmHost, Confirmation};
 use ui::dock::{DockItem, DockPlacement, Panel, PanelControl, PanelEvent, PanelView};
 use ui::input::InputState;
 use ui::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
@@ -25,6 +24,7 @@ use ui::workspace::Workspace;
 use ui::{
     h_flex, v_flex, ActiveTheme, ContextModal, Disableable, Icon, IconName, Selectable, Sizable,
 };
+use ui_common::in_task::InTask as _;
 
 use super::assets::Assets;
 use super::clock::Clock;
@@ -566,6 +566,25 @@ fn overwrite<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
     cx.notify();
 }
 
+/// [`reload`], asking first when there are unsaved edits to lose.
+fn request_reload<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
+    if !this.model().is_dirty() {
+        reload(this, window, cx);
+        return;
+    }
+    let path = this.model().path();
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let name: SharedString = name.to_string_lossy().into_owned().into();
+    let confirm = this.shell().confirm.clone();
+    confirm.ask(
+        Confirmation::discard_unsaved(&[name]),
+        window,
+        cx,
+        reload::<E>,
+    );
+    cx.notify();
+}
+
 fn reload<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
     // What is read is not this person's edit: unsaved shared values go back
     // over it.
@@ -758,7 +777,7 @@ fn file_menu<E: Studio>(this: &E, cx: &mut Context<E>) -> impl IntoElement {
         .popup_menu(move |menu, window, cx| {
             let menu = menu
                 .item(entry(&me, "Save", save))
-                .item(entry(&me, "Reload from disk", reload))
+                .item(entry(&me, "Reload from disk", request_reload))
                 .separator();
             let files = |paths: Vec<PathBuf>, empty: &'static str| {
                 move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
@@ -1092,7 +1111,7 @@ pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
     let mut banners = Vec::new();
     if this.shell().external_change {
         let keep = cx.listener(|this: &mut E, _: &ClickEvent, w, cx| overwrite(this, w, cx));
-        let theirs = cx.listener(|this: &mut E, _: &ClickEvent, w, cx| reload(this, w, cx));
+        let theirs = cx.listener(|this: &mut E, _: &ClickEvent, w, cx| request_reload(this, w, cx));
         banners.push(banner(
             "This file changed on disk. Keep your version or load the new one.".into(),
             theme.yellow,
@@ -1198,7 +1217,10 @@ macro_rules! studio_panel {
         impl gpui::Focusable for $view {
             fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
                 let shell = $crate::studio::shell::Studio::shell(self);
-                shell.confirm.focus_handle(cx).unwrap_or_else(|| shell.focus.clone())
+                shell
+                    .confirm
+                    .focus_handle(cx)
+                    .unwrap_or_else(|| shell.focus.clone())
             }
         }
         impl gpui::Render for $view {
