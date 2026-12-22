@@ -1333,6 +1333,11 @@ impl AnimationComponent {
         if !seconds.is_finite() || seconds < 0.0 || seconds > f32::MAX as f64 {
             return Err("Animation seek time must be finite and nonnegative".into());
         }
+        if self.sequence_loading() {
+            // applied when the sequence has loaded; what shows now is the old one
+            self.pending_seek = Some(seconds);
+            return Ok(());
+        }
         self.reconcile_notify_playback();
         let looping = self.internal_looping();
         let duration = self
