@@ -30,6 +30,7 @@ pub use animation_component;
 #[cfg(feature = "editor")]
 pub use skeletal_animation_editor;
 
+mod asset_ids;
 mod examples;
 pub mod event_source;
 pub mod runtime;
@@ -49,6 +50,8 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
     });
     // The plugin's `examples/` folder, read-only (`examples`).
     p.add(examples::provider(p.origin()));
+    // How the cook finds the animation assets by id.
+    asset_ids::build(p);
     runtime::build(p);
     #[cfg(feature = "editor")]
     editor::build(p);
