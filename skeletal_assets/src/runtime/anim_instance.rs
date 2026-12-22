@@ -14,6 +14,7 @@ use crate::anim_graph::catalogue::{GraphKind, ParamType};
 use crate::diagnostics::Diagnostic;
 
 use super::clip::CompiledClip;
+use super::graph::machine::Live;
 use super::graph::instance::{GraphInstance, SyncRegistry};
 use super::graph::{
     CNode, CompiledGraph, Env, NodeKind, ParamDef, ParamError, ParamValues, PlaybackSpan, Program,
@@ -201,6 +202,15 @@ impl AnimInstance {
     }
 
     // ---- parameters ---------------------------------------------------------------
+
+    /// What the graph's state machines are doing now.
+    pub fn live(&self) -> Live {
+        let mut out = Live::default();
+        if let Some(root) = &self.root {
+            root.live(&mut out);
+        }
+        out
+    }
 
     pub fn parameters(&self) -> impl Iterator<Item = (&str, ParamType, &Value)> {
         self.param_defs

@@ -600,6 +600,35 @@ impl PoseIndex {
         }
     }
 
+    /// Take changed channel weights and cost biases; neither is in the index.
+    pub fn reweigh(&mut self, asset: &PoseDbAsset, clips: &mut [SearchClip]) {
+        self.spans = layout(asset);
+        for clip in clips {
+            let id = clip.source_id.split(['/', '~']).next().unwrap_or_default();
+            if let Some(source) = asset.sources.iter().find(|s| s.id == id) {
+                clip.cost_bias = source.cost_bias;
+            }
+        }
+    }
+
+    /// What every entry costs against `query`, in entry order, bias included.
+    pub fn costs(&self, clips: &[SearchClip], query: &[f32], out: &mut Vec<f32>) {
+        out.clear();
+        let mut scale = vec![0.0; self.dims];
+        for s in &self.spans {
+            for d in s.start..s.start + s.len {
+                let unit = if s.standardize { self.inv_std[d] } else { 1.0 };
+                scale[d] = unit * unit * s.weight / s.len as f32;
+            }
+        }
+        let rows = self.features.chunks_exact(self.dims.max(1));
+        out.extend(self.entries.iter().zip(rows).map(|(entry, row)| {
+            let parts = row.iter().zip(query).zip(&scale);
+            let cost: f32 = parts.map(|((a, b), k)| (a - b) * (a - b) * k).sum();
+            cost + clips[entry.clip as usize].cost_bias
+        }));
+    }
+
     /// Cost of one entry against `query`, with the contribution of each channel.
     pub fn cost(&self, entry: usize, query: &[f32]) -> (f32, Vec<f32>) {
         let row = &self.features[entry * self.dims..(entry + 1) * self.dims];
@@ -860,12 +889,14 @@ mod tests {
         let back = PoseIndex::from_payload(&db, &a.to_payload()).unwrap();
         assert_eq!(a, back);
         assert!(PoseIndex::from_payload(&db, &a.to_payload()[..20]).is_none());
-        // editing a search setting is not a build input; a channel is
+        // What a channel measures is a build input; its weight and the search
+        // settings only matter when searching.
         let mut changed = db.clone();
-        changed.channels[0].weight = 5.0;
+        changed.channels[0].normalization = Normalization::None;
         assert_ne!(db.settings_hash(), changed.settings_hash());
         let mut tuned = db.clone();
         tuned.search.blend_time = 9.0;
+        tuned.channels[0].weight = 5.0;
         assert_eq!(db.settings_hash(), tuned.settings_hash());
     }
 

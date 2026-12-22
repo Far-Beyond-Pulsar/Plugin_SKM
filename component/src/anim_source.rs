@@ -22,10 +22,7 @@ use skeletal_assets::blend_space::BlendSpaceAsset;
 use skeletal_assets::ik_retarget::IkRetargetAsset;
 use skeletal_assets::ik_rig::IkRigAsset;
 use skeletal_assets::montage::AnimationMontageAsset;
-use skeletal_assets::pose_db::{
-    INDEX_BUILDER_VERSION, IndexKey, IndexState, PoseDbAsset, check_index, derived_index_path,
-    encode_index,
-};
+use skeletal_assets::pose_db::{self, PoseDbAsset};
 use skeletal_assets::retarget::RetargetProfileAsset;
 use skeletal_assets::runtime::graph::compile::AssetSource;
 
@@ -149,38 +146,12 @@ impl AssetSource for ProjectAnimSource {
     }
 
     fn cached_pose_index(&self, database: &str, key: &str) -> Option<Vec<u8>> {
-        let id: AssetRef<PoseDatabaseAssetKind> = AssetRef::parse(database)?;
-        let want = IndexKey {
-            builder_version: INDEX_BUILDER_VERSION,
-            hash: key.to_string(),
-        };
-        let bytes =
-            engine_fs::virtual_fs::read_file(&derived_index_path(&self.root, &id, &want)).ok()?;
-        match check_index(&bytes, &want) {
-            IndexState::Current(payload) => Some(payload),
-            IndexState::Stale { .. } | IndexState::Corrupt => None,
-        }
+        pose_db::load_index(&self.root, database, key)
     }
 
     fn store_pose_index(&self, database: &str, key: &str, payload: &[u8]) {
-        let Some(id) = AssetRef::<PoseDatabaseAssetKind>::parse(database) else {
-            return;
-        };
-        let k = IndexKey {
-            builder_version: INDEX_BUILDER_VERSION,
-            hash: key.to_string(),
-        };
-        let path = derived_index_path(&self.root, &id, &k);
-        let write = || -> Result<(), String> {
-            // write beside the target and rename: a reader never sees half an index
-            // (`write_file` creates the folders)
-            let tmp = path.with_extension("tmp");
-            engine_fs::virtual_fs::write_file(&tmp, &encode_index(&k, payload))
-                .and_then(|()| engine_fs::virtual_fs::rename(&tmp, &path))
-                .map_err(|e| e.to_string())
-        };
-        if let Err(error) = write() {
-            tracing::warn!(%error, path = %path.display(), "could not store the derived pose index");
+        if let Err(error) = pose_db::store_index(&self.root, database, key, payload) {
+            tracing::warn!(%error, database, "could not store the derived pose index");
         }
     }
 }

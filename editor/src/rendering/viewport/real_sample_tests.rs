@@ -12,8 +12,8 @@ use crate::core::assets::{load_animseq_asset, load_skeleton_asset};
 use crate::core::skinning::{joint_matrices, joint_vertex_counts, skin_lod};
 use crate::core::skmesh::load_skmesh_asset;
 use crate::core::{evaluate_world_transforms, AnimationClip};
-use crate::editor::panel::ViewOptions;
 use crate::rendering::preview::{self, Gpu};
+use crate::rendering::viewport::scene::ViewOptions;
 use crate::style::Palette;
 
 use super::camera::OrbitCamera;
@@ -94,7 +94,6 @@ fn render_real_sample() {
                   bones: bool| {
         let view = ViewOptions {
             bones,
-            weights: selected.is_some(),
             ..ViewOptions::default()
         };
         let scene = |time| SceneInput {
@@ -113,7 +112,6 @@ fn render_real_sample() {
             }),
             physics: None,
             sockets: None,
-            transform_gizmo: None,
             world_override: None,
         };
         // Frame the whole animation, not just this pose, so frames compare.
@@ -154,8 +152,7 @@ fn render_real_sample() {
                     &SceneFrame {
                         uniforms: &uniforms,
                         mesh: &geo.mesh,
-                        transform_gizmo: &geo.transform_gizmo_mesh,
-                        skin: geo.skin.as_ref(),
+                        skins: geo.skin.as_slice(),
                         ghost: &geo.ghost,
                         ribbons: &geo.ribbons,
                         joints: &geo.joints,

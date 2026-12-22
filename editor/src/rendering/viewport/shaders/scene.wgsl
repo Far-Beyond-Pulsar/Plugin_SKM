@@ -53,9 +53,9 @@ fn shade(input: MeshVertexOut) -> vec3<f32> {
     let ndotv = max(dot(n, view), 0.0);
 
     // Hemisphere ambient taken from the backdrop so the rig sits in the scene.
-    let ambient = mix(u.sky_bottom.rgb, u.sky_top.rgb, n.y * 0.5 + 0.5) * 0.9 + vec3<f32>(0.10);
-    let diffuse = max(dot(n, key), 0.0) * 0.62 + max(dot(n, fill), 0.0) * 0.20;
-    let headlight = ndotv * 0.22;
+    let ambient = mix(u.sky_bottom.rgb, u.sky_top.rgb, n.y * 0.5 + 0.5) * 0.9 + vec3<f32>(0.24);
+    let diffuse = max(dot(n, key), 0.0) * 0.95 + max(dot(n, fill), 0.0) * 0.26;
+    let headlight = ndotv * 0.38;
     let half_v = safe_direction(key + view);
     let spec = pow(max(dot(n, half_v), 0.0), 56.0) * 0.30;
     let rim = pow(1.0 - ndotv, 3.0);
@@ -80,7 +80,7 @@ fn fs_xray(input: MeshVertexOut) -> @location(0) vec4<f32> {
     let view = safe_direction(u.eye.xyz - input.world);
     let n = safe_direction(input.normal);
     let edge = pow(1.0 - abs(dot(n, view)), 1.5);
-    return vec4<f32>(input.color.rgb * (0.7 + 0.5 * edge), (0.10 + 0.20 * edge) * input.color.a);
+    return vec4<f32>(input.color.rgb * (0.7 + 0.5 * edge), (0.42 + 0.25 * edge) * input.color.a);
 }
 
 // Translucent onion-skin poses.

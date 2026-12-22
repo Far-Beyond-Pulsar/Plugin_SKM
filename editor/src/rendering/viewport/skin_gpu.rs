@@ -38,6 +38,7 @@ pub fn palette_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+#[derive(Clone)]
 struct GpuLod {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -69,9 +70,10 @@ pub struct SkinGpu {
     #[cfg(test)]
     pub stats: UploadStats,
     layout: wgpu::BindGroupLayout,
-    resident: Option<ResidentSkin>,
+    /// One per character drawn, in the order they are drawn.
+    resident: Vec<Option<ResidentSkin>>,
     // remember failures until the mesh changes, so huge assets don't spam every frame.
-    rejected: Option<Arc<PreparedSkin>>,
+    rejected: Vec<Arc<PreparedSkin>>,
 }
 
 pub fn supported(limits: &wgpu::Limits) -> bool {
@@ -137,39 +139,48 @@ impl SkinGpu {
             #[cfg(test)]
             stats: UploadStats::default(),
             layout,
-            resident: None,
-            rejected: None,
+            resident: Vec::new(),
+            rejected: Vec::new(),
         }
     }
 
-    pub fn update(
+    pub fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frames: &[SkinFrame]) {
+        self.resident.resize_with(frames.len(), || None);
+        self.rejected
+            .retain(|m| frames.iter().any(|f| Arc::ptr_eq(m, &f.mesh)));
+        for (slot, frame) in frames.iter().enumerate() {
+            self.update_one(device, queue, slot, frame);
+        }
+    }
+
+    /// The geometry another character already uploaded for the same mesh.
+    fn shared_lods(&self, mesh: &Arc<PreparedSkin>) -> Vec<Option<GpuLod>> {
+        self.resident
+            .iter()
+            .flatten()
+            .find(|r| Arc::ptr_eq(&r.mesh, mesh))
+            .map(|r| r.lods.clone())
+            .unwrap_or_else(|| vec![None; mesh.lods.len()])
+    }
+
+    fn update_one(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        frame: Option<&SkinFrame>,
+        slot: usize,
+        frame: &SkinFrame,
     ) {
-        let Some(frame) = frame else {
-            self.resident = None;
-            self.rejected = None;
-            return;
-        };
-        if self
-            .rejected
-            .as_ref()
-            .is_some_and(|m| Arc::ptr_eq(m, &frame.mesh))
-        {
+        if self.rejected.iter().any(|m| Arc::ptr_eq(m, &frame.mesh)) {
             return;
         }
-        if self
-            .resident
+        if self.resident[slot]
             .as_ref()
             .is_none_or(|r| !Arc::ptr_eq(&r.mesh, &frame.mesh))
         {
-            self.resident = None;
-            self.rejected = None;
+            self.resident[slot] = None;
             if let Err(error) = validate_sizes(&frame.mesh, &device.limits()) {
                 log::warn!("cannot draw skeletal preview: {error}");
-                self.rejected = Some(frame.mesh.clone());
+                self.rejected.push(frame.mesh.clone());
                 return;
             }
             #[cfg(test)]
@@ -202,8 +213,9 @@ impl SkinGpu {
                     },
                 ],
             });
-            self.resident = Some(ResidentSkin {
-                lods: (0..frame.mesh.lods.len()).map(|_| None).collect(),
+            let lods = self.shared_lods(&frame.mesh);
+            self.resident[slot] = Some(ResidentSkin {
+                lods,
                 mesh: frame.mesh.clone(),
                 palette,
                 uniforms,
@@ -212,7 +224,7 @@ impl SkinGpu {
                 last_uniforms: None,
             });
         }
-        let Some(r) = &mut self.resident else {
+        let Some(r) = &mut self.resident[slot] else {
             return;
         };
         // queue writes precede this frame's submission, so bones and skin share one pose.
@@ -264,20 +276,19 @@ impl SkinGpu {
         }
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: Option<&SkinFrame>) {
-        let (Some(r), Some(frame)) = (&self.resident, frame) else {
-            return;
-        };
-        if !Arc::ptr_eq(&r.mesh, &frame.mesh) {
-            return;
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frames: &[SkinFrame]) {
+        for (r, frame) in self.resident.iter().zip(frames) {
+            let Some(r) = r.as_ref().filter(|r| Arc::ptr_eq(&r.mesh, &frame.mesh)) else {
+                continue;
+            };
+            let Some(lod) = &r.lods[frame.lod] else {
+                continue;
+            };
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(1, &r.bindings, &[]);
+            pass.set_vertex_buffer(0, lod.vertices.slice(..));
+            pass.set_index_buffer(lod.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..lod.count, 0, 0..1);
         }
-        let Some(lod) = &r.lods[frame.lod] else {
-            return;
-        };
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(1, &r.bindings, &[]);
-        pass.set_vertex_buffer(0, lod.vertices.slice(..));
-        pass.set_index_buffer(lod.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..lod.count, 0, 0..1);
     }
 }

@@ -38,16 +38,6 @@ pub enum NotifyKind {
 }
 
 impl NotifyView<'_> {
-    pub fn kind_of(&self, id: &str) -> Option<NotifyKind> {
-        if self.notifies.iter().any(|n| n.id == id) {
-            Some(NotifyKind::Notify)
-        } else if self.states.iter().any(|s| s.id == id) {
-            Some(NotifyKind::State)
-        } else {
-            None
-        }
-    }
-
     pub fn add_notify(&mut self, name: &str, time: f32, limit: f32) -> String {
         let mut notify =
             AnimationNotify::new(name.trim().to_string(), time.clamp(0.0, limit.max(0.0)));
@@ -311,22 +301,6 @@ impl NotifyView<'_> {
         Ok(changed)
     }
 
-    /// Drop payload fields the bound schema does not declare (the repair for
-    /// the "undeclared field" diagnostic).
-    pub fn remove_undeclared_fields(&mut self, id: &str) -> bool {
-        let Some(schema) = self.schema_of(id).cloned() else {
-            return false;
-        };
-        match self.fields_mut(id) {
-            Some(fields) => {
-                let before = fields.len();
-                fields.retain(|f| schema.fields.iter().any(|d| d.name == f.name));
-                before != fields.len()
-            }
-            None => false,
-        }
-    }
-
     // ---- payload schemas ----------------------------------------------
 
     pub fn add_schema(&mut self, name: &str) -> Result<String, String> {
@@ -341,25 +315,6 @@ impl NotifyView<'_> {
         let id = schema.id.clone();
         self.schemas.push(schema);
         Ok(id)
-    }
-
-    pub fn schema_in_use(&self, schema_id: &str) -> bool {
-        self.notifies
-            .iter()
-            .any(|n| n.schema.as_deref() == Some(schema_id))
-            || self
-                .states
-                .iter()
-                .any(|s| s.schema.as_deref() == Some(schema_id))
-    }
-
-    pub fn delete_schema(&mut self, schema_id: &str) -> Result<bool, String> {
-        if self.schema_in_use(schema_id) {
-            return Err("the schema is used by a notify; unbind it first".into());
-        }
-        let before = self.schemas.len();
-        self.schemas.retain(|s| s.id != schema_id);
-        Ok(before != self.schemas.len())
     }
 
     pub fn add_schema_field(
@@ -487,112 +442,6 @@ fn coerce(value: &NotifyValue, ty: NotifyFieldType) -> Option<NotifyValue> {
 
 // ---- lane layout ---------------------------------------------------------
 
-/// Layout input for one marker.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LaneEntry {
-    pub id: String,
-    pub kind: NotifyKind,
-    pub start: f32,
-    /// Seconds; equal to `start` for an instant notify.
-    pub end: f32,
-    pub label_chars: usize,
-}
-
-/// A marker with its stack row and horizontal extent in pixels.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LanePlacement {
-    pub id: String,
-    pub kind: NotifyKind,
-    pub row: usize,
-    /// Left edge and right edge of everything the marker occupies, label included.
-    pub x0: f32,
-    pub x1: f32,
-    /// Anchor x of the marker (the notify time, or a state's start).
-    pub anchor: f32,
-    /// Right edge of the range for a state, else the anchor.
-    pub range_end: f32,
-}
-
-/// Pixel size of a marker's label: `chars * char_px` plus the marker head.
-#[derive(Clone, Copy, Debug)]
-pub struct LaneMetrics {
-    pub px_per_second: f32,
-    pub char_px: f32,
-    pub head_px: f32,
-    pub gap_px: f32,
-    pub max_label_px: f32,
-}
-
-impl Default for LaneMetrics {
-    fn default() -> Self {
-        Self {
-            px_per_second: 200.0,
-            char_px: 6.5,
-            head_px: 14.0,
-            gap_px: 4.0,
-            max_label_px: 140.0,
-        }
-    }
-}
-
-/// Stack markers so labels never overlap: each marker takes the first row
-/// whose last occupant ends (plus a gap) before this one starts. Order is by
-/// time then id so the layout is stable while dragging a neighbour. Returns
-/// the placements and the number of rows used.
-pub fn lane_layout(entries: &[LaneEntry], metrics: &LaneMetrics) -> (Vec<LanePlacement>, usize) {
-    let mut order: Vec<&LaneEntry> = entries.iter().collect();
-    order.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.id.cmp(&b.id)));
-    let mut row_end: Vec<f32> = Vec::new();
-    let mut out = Vec::with_capacity(order.len());
-    for e in order {
-        let anchor = e.start * metrics.px_per_second;
-        let range_end = e.end * metrics.px_per_second;
-        let label = (e.label_chars as f32 * metrics.char_px).min(metrics.max_label_px);
-        // an instant notify occupies head + label to the right of its anchor;
-        // a state occupies at least its range, and its label if longer
-        let x0 = anchor - metrics.head_px * 0.5;
-        let x1 = match e.kind {
-            NotifyKind::Notify => anchor + metrics.head_px * 0.5 + label,
-            NotifyKind::State => range_end.max(anchor + label + metrics.head_px),
-        };
-        let row = row_end
-            .iter()
-            .position(|end| *end + metrics.gap_px <= x0)
-            .unwrap_or(row_end.len());
-        if row == row_end.len() {
-            row_end.push(x1);
-        } else {
-            row_end[row] = x1;
-        }
-        out.push(LanePlacement {
-            id: e.id.clone(),
-            kind: e.kind,
-            row,
-            x0,
-            x1,
-            anchor,
-            range_end,
-        });
-    }
-    let rows = row_end.len();
-    (out, rows)
-}
-
-/// Marker under a pixel position, nearest anchor first. `hit_px` is the
-/// half-width of the target; the row must match the pointer's row.
-#[cfg(test)]
-pub fn hit_marker<'a>(
-    placements: &'a [LanePlacement],
-    x: f32,
-    row: usize,
-    hit_px: f32,
-) -> Option<&'a LanePlacement> {
-    placements
-        .iter()
-        .filter(|p| p.row == row && x >= p.anchor - hit_px && x <= p.x1.max(p.anchor + hit_px))
-        .min_by(|a, b| (a.anchor - x).abs().total_cmp(&(b.anchor - x).abs()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,8 +486,6 @@ mod tests {
         );
         assert!(v.resize_state(&s, Some(1.9), Some(1.0), 2.0));
         assert!(v.states[0].end - v.states[0].start >= MIN_STATE_LENGTH - 1e-6);
-        assert_eq!(v.kind_of(&n), Some(NotifyKind::Notify));
-        assert_eq!(v.kind_of(&s), Some(NotifyKind::State));
         assert!(v.delete(&n) && v.delete(&s) && !v.delete(&s));
     }
 
@@ -704,13 +551,11 @@ mod tests {
                 .value,
             NotifyValue::Float(1.0)
         );
-        assert!(v.remove_undeclared_fields(&n));
         v.set_field(&n, "surface", NotifyValue::String("Stone".into()))
             .unwrap();
-        assert!(v.diagnostics(2.0).is_empty());
-        assert!(v.delete_schema(&schema).is_err(), "a used schema stays");
+        assert_eq!(v.diagnostics(2.0).len(), 1, "only the undeclared field is left to say");
         v.set_schema(&n, None).unwrap();
-        assert!(v.delete_schema(&schema).unwrap());
+        assert!(v.diagnostics(2.0).is_empty());
     }
 
     #[test]
@@ -749,97 +594,5 @@ mod tests {
             d.iter().any(|d| d.location.as_deref() == Some(n.as_str()))
                 && d.iter().any(|d| d.location.as_deref() == Some(s.as_str()))
         );
-    }
-
-    fn entry(id: &str, kind: NotifyKind, start: f32, end: f32, chars: usize) -> LaneEntry {
-        LaneEntry {
-            id: id.into(),
-            kind,
-            start,
-            end,
-            label_chars: chars,
-        }
-    }
-
-    #[test]
-    fn dense_markers_stack_instead_of_overlapping() {
-        let m = LaneMetrics {
-            px_per_second: 100.0,
-            char_px: 6.0,
-            head_px: 10.0,
-            gap_px: 2.0,
-            max_label_px: 100.0,
-        };
-        // three 8-char labels (48 px) within 0.1 s of each other must take three rows
-        let entries = [
-            entry("a", NotifyKind::Notify, 0.50, 0.50, 8),
-            entry("b", NotifyKind::Notify, 0.55, 0.55, 8),
-            entry("c", NotifyKind::Notify, 0.60, 0.60, 8),
-            entry("d", NotifyKind::Notify, 2.00, 2.00, 8),
-        ];
-        let (placed, rows) = lane_layout(&entries, &m);
-        assert_eq!(rows, 3);
-        let row = |id: &str| placed.iter().find(|p| p.id == id).unwrap().row;
-        assert_eq!((row("a"), row("b"), row("c")), (0, 1, 2));
-        assert_eq!(row("d"), 0, "far away markers reuse the first row");
-        // nothing on one row overlaps
-        for r in 0..rows {
-            let mut on: Vec<_> = placed.iter().filter(|p| p.row == r).collect();
-            on.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-            for pair in on.windows(2) {
-                assert!(pair[0].x1 <= pair[1].x0, "row {r} overlaps");
-            }
-        }
-    }
-
-    #[test]
-    fn states_occupy_their_range_and_layout_is_stable_for_equal_times() {
-        let m = LaneMetrics::default();
-        let entries = [
-            entry("s", NotifyKind::State, 0.2, 1.2, 4),
-            entry("n", NotifyKind::Notify, 0.5, 0.5, 4),
-            entry("z", NotifyKind::Notify, 0.5, 0.5, 4),
-        ];
-        let (placed, rows) = lane_layout(&entries, &m);
-        assert_eq!(
-            rows, 3,
-            "a notify inside a state's range cannot share its row"
-        );
-        let (again, _) = lane_layout(
-            &[entries[2].clone(), entries[0].clone(), entries[1].clone()],
-            &m,
-        );
-        let key = |v: &[LanePlacement]| {
-            let mut k: Vec<_> = v.iter().map(|p| (p.id.clone(), p.row)).collect();
-            k.sort();
-            k
-        };
-        assert_eq!(
-            key(&placed),
-            key(&again),
-            "input order does not change the layout"
-        );
-    }
-
-    #[test]
-    fn hit_testing_picks_the_marker_under_the_pointer_on_its_row() {
-        let m = LaneMetrics {
-            px_per_second: 100.0,
-            ..LaneMetrics::default()
-        };
-        let entries = [
-            entry("a", NotifyKind::Notify, 1.0, 1.0, 4),
-            entry("b", NotifyKind::Notify, 1.05, 1.05, 4),
-        ];
-        let (placed, _) = lane_layout(&entries, &m);
-        assert_eq!(
-            hit_marker(&placed, 101.0, 0, 8.0).map(|p| p.id.as_str()),
-            Some("a")
-        );
-        assert_eq!(
-            hit_marker(&placed, 106.0, 1, 8.0).map(|p| p.id.as_str()),
-            Some("b")
-        );
-        assert!(hit_marker(&placed, 300.0, 0, 8.0).is_none());
     }
 }

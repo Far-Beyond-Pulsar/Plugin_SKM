@@ -1,10 +1,8 @@
-pub mod timeline;
 pub mod viewport;
 
+#[cfg(test)]
 pub(crate) mod preview;
 
-pub use timeline::TimelinePanel;
-pub use viewport::ViewportPanel;
 #[cfg(test)]
 mod shader_tests {
     use naga::valid::{Capabilities, ValidationFlags, Validator};
@@ -14,8 +12,8 @@ mod shader_tests {
     #[test]
     fn every_shader_validates() {
         let mut sources: Vec<(&str, String)> = vec![(
-            "timeline",
-            include_str!("timeline/shaders/timeline.wgsl").to_string(),
+            "studio surface",
+            include_str!("../studio/surface.wgsl").to_string(),
         )];
         sources.extend(super::viewport::shaders::all());
         for (name, source) in sources {

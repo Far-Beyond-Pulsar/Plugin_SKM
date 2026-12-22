@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use skeletal_assets::anim_graph::AnimationGraphAsset;
+use skeletal_assets::assets::{AnimSeqAsset, SkeletonAsset};
 use skeletal_assets::blend_space::BlendSpaceAsset;
 use skeletal_assets::ik_retarget::IkRetargetAsset;
 use skeletal_assets::ik_rig::IkRigAsset;
@@ -35,6 +36,11 @@ pub trait AnimAsset: Clone + Send + serde::Serialize + 'static {
     fn asset_id(&self) -> String;
     fn asset_name(&self) -> String;
     fn set_asset_name(&mut self, name: String);
+    /// The saved fields as shared editing and undo compare them. An asset whose
+    /// list items have no id in the file gives them one here.
+    fn shared_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_default()
+    }
 }
 
 /// One undoable change: the fields this person changed. Edits that share a key
@@ -60,14 +66,18 @@ impl<A: Send + 'static> UndoEntry for AnimEdit<A> {
     }
 }
 
-fn saved<A: AnimAsset>(value: &A) -> serde_json::Value {
-    serde_json::to_value(value).unwrap_or_default()
+/// A keyed edit under way. It becomes one undo entry when it ends, so a drag
+/// over a long clip does not compare the whole document at every step.
+struct Gesture<A> {
+    before: A,
+    label: String,
+    key: String,
 }
 
 /// Undo or redo `change` on the document as it is now: fields others changed
 /// since keep their values.
 fn replay<A: AnimAsset>(value: &mut A, change: &Change, back: bool) {
-    let now = saved(value);
+    let now = value.shared_json();
     let next = if back {
         change.revert(&now)
     } else {
@@ -106,6 +116,9 @@ pub struct AnimDocument<A: AnimAsset> {
     /// Hash of the bytes last read or written; `None` for a file that does not
     /// exist yet.
     base_hash: Option<u64>,
+    gesture: Option<Gesture<A>>,
+    /// Edits are part of a [`group`](Self::begin_group) and not recorded alone.
+    grouped: bool,
     /// Bumped on every change to `value`, for views that cache derived data.
     generation: u64,
     /// Others' edits are not in the undo history, but are not saved either.
@@ -148,6 +161,8 @@ impl<A: AnimAsset> AnimDocument<A> {
             } else {
                 Some(content_hash(&bytes))
             },
+            gesture: None,
+            grouped: false,
             generation: 0,
             remote_dirty: false,
             shared_states: VecDeque::new(),
@@ -169,21 +184,22 @@ impl<A: AnimAsset> AnimDocument<A> {
         self.generation
     }
     pub fn is_dirty(&self) -> bool {
-        self.remote_dirty || lock(&self.history).is_dirty()
+        self.remote_dirty || self.gesture.is_some() || lock(&self.history).is_dirty()
     }
 
     /// The document as shared editing sees it.
     pub fn shared_value(&self) -> Option<serde_json::Value> {
-        serde_json::to_value(&self.value).ok()
+        Some(self.value.shared_json())
     }
 
     /// Take others' changes: no undo step. `false` if nothing differs.
     pub fn apply_shared(&mut self, model: serde_json::Value) -> Result<bool, String> {
         let before = self.shared_value();
         let (value, _) = A::parse_text(&model.to_string())?;
-        if serde_json::to_value(&value).ok() == before {
+        if Some(value.shared_json()) == before {
             return Ok(false);
         }
+        self.settle();
         self.remember_state();
         self.value = value;
         self.remember_state();
@@ -211,13 +227,16 @@ impl<A: AnimAsset> AnimDocument<A> {
         }
     }
     pub fn can_undo(&self) -> bool {
-        lock(&self.history).can_undo()
+        self.gesture.is_some() || lock(&self.history).can_undo()
     }
     pub fn can_redo(&self) -> bool {
-        lock(&self.history).can_redo()
+        self.gesture.is_none() && lock(&self.history).can_redo()
     }
     pub fn undo_label(&self) -> Option<String> {
-        lock(&self.history).undo_label()
+        match &self.gesture {
+            Some(gesture) => Some(gesture.label.clone()),
+            None => lock(&self.history).undo_label(),
+        }
     }
     pub fn redo_label(&self) -> Option<String> {
         lock(&self.history).redo_label()
@@ -238,20 +257,77 @@ impl<A: AnimAsset> AnimDocument<A> {
         key: Option<&str>,
         change: impl FnOnce(&mut A) -> (bool, R),
     ) -> R {
+        if self.grouped {
+            let before = self.value.clone();
+            let (changed, result) = change(&mut self.value);
+            if changed {
+                self.generation += 1;
+            } else {
+                self.value = before;
+            }
+            return result;
+        }
+        if self.gesture.as_ref().map(|g| g.key.as_str()) != key {
+            self.settle();
+        }
         let before = self.value.clone();
         let (changed, result) = change(&mut self.value);
         if changed {
-            lock(&self.history).push(AnimEdit {
-                change: Change::between(&saved(&before), &saved(&self.value)),
-                kind: Default::default(),
-                label: label.to_string(),
-                key: key.map(str::to_string),
-            });
+            match key {
+                Some(key) if self.gesture.is_none() => {
+                    self.gesture = Some(Gesture {
+                        before,
+                        label: label.to_string(),
+                        key: key.to_string(),
+                    });
+                }
+                Some(_) => {}
+                None => self.record(&before, label, None),
+            }
             self.generation += 1;
         } else {
             self.value = before;
         }
         result
+    }
+
+    /// Start edits that undo as one. `None` inside another group, which then
+    /// covers these too.
+    pub fn begin_group(&mut self) -> Option<A> {
+        if self.grouped {
+            return None;
+        }
+        self.settle();
+        self.grouped = true;
+        Some(self.value.clone())
+    }
+
+    /// End the group `before` began: one undo step, or no change at all.
+    pub fn end_group(&mut self, before: Option<A>, label: &str, keep: bool) {
+        let Some(before) = before else { return };
+        self.grouped = false;
+        if !keep {
+            self.value = before;
+            self.generation += 1;
+        } else if before.shared_json() != self.value.shared_json() {
+            self.record(&before, label, None);
+        }
+    }
+
+    fn record(&mut self, before: &A, label: &str, key: Option<String>) {
+        lock(&self.history).push(AnimEdit {
+            change: Change::between(&before.shared_json(), &self.value.shared_json()),
+            kind: Default::default(),
+            label: label.to_string(),
+            key,
+        });
+    }
+
+    /// Put the edit under way into the history.
+    fn settle(&mut self) {
+        if let Some(gesture) = self.gesture.take() {
+            self.record(&gesture.before, &gesture.label, Some(gesture.key));
+        }
     }
 
     /// Like [`edit`](Self::edit) for a change that always applies.
@@ -262,12 +338,19 @@ impl<A: AnimAsset> AnimDocument<A> {
         });
     }
 
+    /// Whether a keyed edit is under way.
+    pub fn in_gesture(&self) -> bool {
+        self.gesture.is_some()
+    }
+
     /// The mouse or key driving a keyed edit was released.
     pub fn end_gesture(&mut self) {
+        self.settle();
         lock(&self.history).seal();
     }
 
     pub fn undo(&mut self) -> bool {
+        self.settle();
         let history = self.history.clone();
         let value = &mut self.value;
         let done = lock(&history).undo(|edit| {
@@ -281,6 +364,7 @@ impl<A: AnimAsset> AnimDocument<A> {
     }
 
     pub fn redo(&mut self) -> bool {
+        self.settle();
         let history = self.history.clone();
         let value = &mut self.value;
         let done = lock(&history).redo(|edit| {
@@ -294,6 +378,7 @@ impl<A: AnimAsset> AnimDocument<A> {
     }
 
     fn write_current(&mut self) -> anyhow::Result<()> {
+        self.settle();
         let text = self.value.to_text()?;
         self.store.write_atomic(&self.path, text.as_bytes())?;
         self.base_hash = Some(content_hash(text.as_bytes()));
@@ -350,6 +435,7 @@ impl<A: AnimAsset> AnimDocument<A> {
         let text = String::from_utf8(bytes.clone()).map_err(|_| "not UTF-8 text".to_string())?;
         let (value, _) = A::parse_text(&text)?;
         self.value = value;
+        self.gesture = None;
         self.base_hash = Some(content_hash(&bytes));
         self.remote_dirty = false;
         {
@@ -410,6 +496,84 @@ macro_rules! plain_asset {
             }
         }
     };
+}
+
+impl AnimAsset for AnimSeqAsset {
+    const SHARED_FIELDS: &'static [&'static str] = &[
+        "version",
+        "id",
+        "skeleton",
+        "preview_mesh",
+        "name",
+        "duration",
+        "fps",
+        "tracks/**",
+        "notifies/**",
+        "notify_states/**",
+        "notify_schemas/**",
+        "curves/**",
+        "root_motion/**",
+    ];
+    fn parse_text(text: &str) -> Result<(Self, bool), String> {
+        Ok((Self::parse(text)?, Self::peek_id(text).is_none()))
+    }
+    fn to_text(&self) -> anyhow::Result<String> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+    fn asset_id(&self) -> String {
+        self.id.as_str().to_string()
+    }
+    fn asset_name(&self) -> String {
+        self.clip.name.clone()
+    }
+    fn set_asset_name(&mut self, name: String) {
+        self.clip.name = name;
+    }
+    /// Tracks and keys have no id in the file. Give them one (the bone, the
+    /// time), so two people keying different bones or times keep their keys.
+    /// Reading ignores it.
+    fn shared_json(&self) -> serde_json::Value {
+        let mut value = serde_json::to_value(self).unwrap_or_default();
+        let tracks = value.get_mut("tracks").and_then(|t| t.as_array_mut());
+        for track in tracks.into_iter().flatten().filter_map(|t| t.as_object_mut()) {
+            let bone = track.get("bone_id").cloned().unwrap_or_default();
+            track.insert("id".into(), bone);
+            let keys = track.get_mut("keyframes").and_then(|k| k.as_array_mut());
+            for key in keys.into_iter().flatten().filter_map(|k| k.as_object_mut()) {
+                let time = key.get("time").map(|t| t.to_string()).unwrap_or_default();
+                key.insert("id".into(), time.into());
+            }
+        }
+        value
+    }
+}
+
+impl AnimAsset for SkeletonAsset {
+    const SHARED_FIELDS: &'static [&'static str] =
+        &["id", "bones/**", "sockets/**", "preview_mesh", "masks/**"];
+    fn parse_text(text: &str) -> Result<(Self, bool), String> {
+        Ok((Self::parse(text)?, Self::peek_id(text).is_none()))
+    }
+    fn to_text(&self) -> anyhow::Result<String> {
+        Ok(SkeletonAsset::to_text(self))
+    }
+    fn asset_id(&self) -> String {
+        self.id.as_str().to_string()
+    }
+    fn asset_name(&self) -> String {
+        "Skeleton".into()
+    }
+    fn set_asset_name(&mut self, _: String) {}
+    /// A mask is its name, as in the other editors that share the library.
+    fn shared_json(&self) -> serde_json::Value {
+        let mut value = serde_json::to_value(self).unwrap_or_default();
+        let masks = value.get_mut("masks").and_then(|m| m.as_array_mut());
+        for mask in masks.into_iter().flatten().filter_map(|m| m.as_object_mut()) {
+            let name = mask.get("name").cloned().unwrap_or_default();
+            mask.insert("id".into(), name);
+        }
+        value
+    }
 }
 
 migrating_asset!(

@@ -207,8 +207,7 @@ fn skinning_render_benchmark() {
                         &SceneFrame {
                             uniforms: &uniforms,
                             mesh: &cpu,
-                            transform_gizmo: &[],
-                            skin: skin.as_ref(),
+                            skins: skin.as_slice(),
                             ghost: &[],
                             ribbons: &[],
                             joints: &[],

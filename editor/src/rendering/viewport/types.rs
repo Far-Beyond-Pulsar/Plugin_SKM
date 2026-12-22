@@ -163,7 +163,6 @@ pub struct JointInstance {
 /// Gizmo bubble kinds (see `fs_bubble`).
 pub const BUBBLE_FILLED: f32 = 0.0;
 pub const BUBBLE_HOLLOW: f32 = 1.0;
-pub const BUBBLE_BACKDROP: f32 = 2.0;
 
 /// One instanced billboard circle of the orientation gizmo.
 #[repr(C)]

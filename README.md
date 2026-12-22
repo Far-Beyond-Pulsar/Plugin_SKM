@@ -24,32 +24,29 @@ editor links it with. The editor crate still builds as a DLL plugin
 
 ## Controls
 
-**Viewport** — RMB drag: look · RMB held + WASD / Space / Shift: fly · MMB drag: pan · Alt+LMB drag: orbit ·
-Alt+RMB drag: dolly · scroll: zoom · click a joint: select · double-click: frame it · click a gizmo axis: snap
-the view · `F` / `Home`: frame selection / everything · `Space`: play.
+The status bar of every editor shows what the pointer and keys do there. These work everywhere:
 
-**Timeline** — click or drag the ruler: scrub (snaps to frames) · click / drag keys: select / move ·
-Shift+click: add to selection · drag empty space: marquee · scroll: zoom · Ctrl+scroll or MMB: pan ·
-Shift+scroll: scroll tracks · `←` `→`: step a frame (Shift = 10) · `[` `]`: previous / next key · `K`: key the
-selected bone · `Ctrl+A/C/X/V`: select all / copy / cut / paste · `Del`: delete · `F`: fit the play range ·
-`Esc`: cancel a key drag.
+**Viewport**: right drag looks, right drag with WASD flies, middle drag pans, a left drag on empty space
+orbits, the wheel zooms, a click picks a bone, double-click frames it, a click on an axis ball snaps the
+view, `F` frames everything.
 
-**Hierarchy** — arrow keys navigate, `←`/`→` collapse/expand, the filter box narrows the tree, hovering a row
-highlights the bone in the viewport.
+**Playback**: `Space` plays, `Left` and `Right` step a frame, with `Shift` ten, `Home` goes to the start.
 
-**Skeleton editing** — Add Root / Add Child build the hierarchy. Select a bone or socket to rename,
-change its parent, edit its local transform, or delete it. `Insert` adds a bone, `F2` focuses its name,
-`Enter` applies the name, and `Delete` removes a leaf or socket. Delete Subtree asks for confirmation.
-The Edit menu and standard undo/redo shortcuts restore hierarchy and socket edits. Referenced skeletons
-in sequence and mesh editors are read-only. See [the hierarchy design and compatibility notes](docs/skeleton-hierarchy.md)
-for bind-pose preservation, dependency checks, socket persistence and the proposed host follow-up.
+**Time lanes**: drag the ruler to scrub, drag keys, clips and events to move them, drag empty space to
+select several, `Shift`+click adds, `Ctrl`+wheel zooms, `Delete` removes. In a sequence `K` keys the
+selected bone and `Ctrl+A/C/X/V` work on keys.
+
+**Skeleton**: `Insert` adds a bone or socket, `Delete` removes one. Bones other assets use are locked. See
+[the hierarchy design and compatibility notes](docs/skeleton-hierarchy.md).
+
+How the editors are built: [docs/STUDIO.md](docs/STUDIO.md).
 
 ## Rendering
 
-Both canvases take their colors from the active engine theme (`style.rs`). The viewport draws an analytic
+Everything takes its colors from the active engine theme (`style.rs`). The viewport draws an analytic
 anti-aliased ground grid, lit bones with an x-ray ghost for occluded parts, onion-skin poses, a motion path for
-the selected bone, thick anti-aliased ribbon lines, and a temporally anti-aliased resolve. The timeline is a
-single SDF shape pipeline (diamonds, rounded rects, glow, hatch) with GPUI text on top for crisp labels.
+the selected bone, thick anti-aliased ribbon lines, and a temporally anti-aliased resolve. Time lanes, the
+blend space map and state machines share one SDF shape pipeline (`studio/surface.wgsl`) with GPUI text on top.
 
 Skeletal meshes use indexed vertex-stage GPU skinning with a cached bind-pose mesh
 and per-preview joint palette. See [skinning contracts, tests and benchmarks](docs/gpu-skinning-preview.md).
@@ -63,8 +60,7 @@ themselves when no GPU adapter is available:
 SKM_PREVIEW_DIR=./previews cargo test -p skeletal_animation_editor --lib
 ```
 
-With `SKM_PREVIEW_DIR` set, each render is also written out as a PNG (`timeline.png`, `viewport_dark.png`,
-`viewport_light.png`, …).
+With `SKM_PREVIEW_DIR` set, each render is also written out as a PNG (`viewport_dark.png`, `viewport_light.png`, …).
 
 ### Checking a real rigged model
 

@@ -212,6 +212,10 @@ pub fn solve_two_bone(
     let b_now = mesh_position(skel, bones, mid);
     let c_now = mesh_position(skel, bones, end);
     rotate_in_mesh_space(skel, bones, mid, arc(c_now - b_now, reached - b_now));
+    let free = bones[mid].rotation;
+    if limits.clamp(mid, &mut bones[mid]) && free.angle_between(bones[mid].rotation) > 2e-3 {
+        bend_within_limits(skel, bones, (upper, mid, end), axis, d, wanted, limits);
+    }
     if params.take_rotation {
         set_mesh_rotation(skel, bones, end, effector.rotation);
     }
@@ -225,6 +229,76 @@ pub fn solve_two_bone(
         out_of_reach,
         stretch,
     })
+}
+
+/// Reach for a target with a middle joint that cannot bend the way the free
+/// solve wants. The joint bends about the axis its limits leave most room on
+/// until the limb is `d` long, then the whole limb is aimed along `axis` and
+/// turned about it so the joint points toward `pole`.
+fn bend_within_limits(
+    skel: &RuntimeSkeleton,
+    bones: &mut [BoneTransform],
+    (upper, mid, end): (usize, usize, usize),
+    axis: Vec3,
+    d: f32,
+    pole: Option<Vec3>,
+    limits: &JointLimits,
+) {
+    const STEPS: usize = 24;
+    let Some((min, max)) = limits.0.get(&mid) else {
+        return;
+    };
+    let room = |i: usize| max[i] - min[i];
+    let hinge = (0..3).fold(0, |best, i| if room(i) > room(best) { i } else { best });
+    let (x, y, z) = bones[mid].rotation.to_euler(EulerRot::XYZ);
+    let held = [x, y, z];
+    let at = |deg: f32| {
+        let mut e = held;
+        e[hinge] = deg.to_radians();
+        Quat::from_euler(EulerRot::XYZ, e[0], e[1], e[2]).normalize()
+    };
+    // The end's distance from the limb's root depends on the middle joint alone.
+    let (mid_from_upper, middle) = (bones[mid].translation, bones[mid]);
+    let end_from_mid = bones[end].translation;
+    let scale = {
+        let now = mesh_position(skel, bones, end) - mesh_position(skel, bones, upper);
+        let local = mid_from_upper + middle.rotation * (middle.scale * end_from_mid);
+        now.length() / local.length().max(1e-6)
+    };
+    let miss = |deg: f32| {
+        let local = mid_from_upper + at(deg) * (middle.scale * end_from_mid);
+        (local.length() * scale - d).abs()
+    };
+    let step = room(hinge) / STEPS as f32;
+    let mut best = min[hinge];
+    for i in 1..=STEPS {
+        let deg = min[hinge] + step * i as f32;
+        if miss(deg) < miss(best) {
+            best = deg;
+        }
+    }
+    let mut span = step;
+    for _ in 0..12 {
+        span *= 0.5;
+        for deg in [best - span, best + span] {
+            if deg >= min[hinge] && deg <= max[hinge] && miss(deg) < miss(best) {
+                best = deg;
+            }
+        }
+    }
+    bones[mid].rotation = at(best);
+
+    let root = mesh_position(skel, bones, upper);
+    let toward = mesh_position(skel, bones, end) - root;
+    rotate_in_mesh_space(skel, bones, upper, arc(toward, axis));
+    if let Some(pole) = pole {
+        let out = mesh_position(skel, bones, mid) - root;
+        let out = out - axis * out.dot(axis);
+        if out.length_squared() > 1e-10 {
+            let turn = axis.dot(out.cross(pole)).atan2(out.dot(pole));
+            rotate_in_mesh_space(skel, bones, upper, Quat::from_axis_angle(axis, turn));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -553,6 +627,31 @@ pub(crate) mod tests {
             &JointLimits::default(),
         );
         assert!((tip(&skel, &far, 4) - Vec3::new(4.0, 0.0, 0.0)).length() < 1e-2);
+    }
+
+    #[test]
+    fn a_hinged_joint_still_reaches_a_target_off_its_bend_plane() {
+        let skel = limb(3, 1.0);
+        let mut limits = JointLimits::default();
+        limits.0.insert(1, ([0.0, 0.0, -140.0], [0.0, 0.0, 0.0]));
+        for pole in [None, Some(Vec3::X), Some(Vec3::Z)] {
+            for target in [Vec3::new(0.3, 0.6, 1.0), Vec3::new(-0.9, 0.2, -0.7)] {
+                let mut bones = skel.bind.clone();
+                solve_two_bone(
+                    &skel,
+                    &mut bones,
+                    2,
+                    &Effector::at(target),
+                    pole,
+                    &TwoBoneParams::default(),
+                    &limits,
+                );
+                let miss = (tip(&skel, &bones, 2) - target).length();
+                assert!(miss < 5e-3, "{pole:?} {target}: {miss}");
+                let (x, y, z) = bones[1].rotation.to_euler(EulerRot::XYZ);
+                assert!(x.abs() < 1e-3 && y.abs() < 1e-3 && z < 1e-3);
+            }
+        }
     }
 
     #[test]

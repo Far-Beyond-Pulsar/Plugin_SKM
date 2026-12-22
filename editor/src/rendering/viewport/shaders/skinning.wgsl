@@ -5,6 +5,7 @@ struct SkinJoint {
 struct SkinUniforms {
     color: vec4<f32>,
     params: vec4<u32>,
+    tint: vec4<f32>,
 };
 @group(1) @binding(0) var<storage, read> skin_joints: array<SkinJoint>;
 @group(1) @binding(1) var<uniform> skin: SkinUniforms;

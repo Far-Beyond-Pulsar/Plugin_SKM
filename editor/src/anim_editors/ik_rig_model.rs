@@ -1,9 +1,6 @@
-//! IK Rig editor model: chains, goals, the ordered solver stack and joint
-//! limits, authored over the rig's Skeleton.
-//!
-//! The skeleton is editor-resolved data (the view loads the referenced
-//! `.skeleton`); with it the model checks that a chain is a contiguous run of
-//! bones and produces the viewport overlay and hierarchy-tree rows.
+//! IK Rig editor model. The file keeps a limb as three things that point at
+//! each other: a chain of bones, the goal that pulls it and the solver that
+//! bends it. Here they are one [`Limb`], and an edit makes the parts it needs.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -18,52 +15,225 @@ use super::document::AnimDocument;
 use super::selection::AnimSelection;
 use super::store::DocStore;
 
-fn identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+/// "RightArm" as "Right Arm".
+pub fn words(name: &str) -> String {
+    let mut out = String::new();
+    let mut before = ' ';
+    let mut rest = name.chars().peekable();
+    while let Some(c) = rest.next() {
+        // "FootLPosition": a word starts after a small letter, and at the last
+        // capital of a run.
+        let starts = before.is_uppercase() && rest.peek().is_some_and(|n| n.is_lowercase());
+        if c.is_uppercase() && (before.is_lowercase() || starts) {
+            out.push(' ');
+        }
+        out.push(if c == '_' { ' ' } else { c });
+        before = c;
+    }
+    out
 }
 
-/// What the hierarchy tree shows next to a bone.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BoneBadges {
-    pub chains: Vec<String>,
-    pub goals: Vec<String>,
-    pub limited: bool,
-    pub is_retarget_root: bool,
+/// "right arm" as "RightArm": names in the file have no spaces.
+fn joined(text: &str) -> String {
+    let mut out = String::new();
+    let mut start = true;
+    for c in text.chars() {
+        if !(c.is_ascii_alphanumeric() || c == '_') {
+            start = true;
+            continue;
+        }
+        if out.is_empty() && c.is_ascii_digit() {
+            out.push('_');
+        }
+        if start {
+            out.extend(c.to_uppercase());
+        } else {
+            out.push(c);
+        }
+        start = false;
+    }
+    out
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct BoneRow {
-    pub id: String,
-    pub name: String,
-    pub depth: usize,
-    pub badges: BoneBadges,
+fn unique(name: String, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(&name) {
+        return name;
+    }
+    (2..)
+        .map(|i| format!("{name}{i}"))
+        .find(|n| !taken(n))
+        .unwrap_or(name)
 }
 
-/// A chain drawn over the skeleton viewport.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChainOverlay {
-    pub chain: String,
-    pub name: String,
-    pub bones: Vec<String>,
-    pub goal: Option<String>,
-    /// Position in the solver stack, if a solver drives this chain.
-    pub solver_order: Option<usize>,
-    pub valid: bool,
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SolverRow {
-    pub index: usize,
-    pub id: String,
-    pub name: String,
-    pub kind: &'static str,
-    pub chain: String,
-    pub goal: String,
-    pub enabled: bool,
+/// Which side of the body a bone's name says it is on.
+fn side(name: &str) -> &'static str {
+    let ends = |s: char| {
+        ["_", ".", " ", "-"]
+            .iter()
+            .any(|sep| name.ends_with(&format!("{sep}{s}")))
+    };
+    if name.contains("left") || ends('l') {
+        "Left"
+    } else if name.contains("right") || ends('r') {
+        "Right"
+    } else {
+        ""
+    }
+}
+
+/// The limb that ends in a bone called this.
+fn limb_name(bone: &str) -> Option<String> {
+    let name = bone.to_lowercase();
+    let has = |all: &[&str]| all.iter().any(|w| name.contains(w));
+    let part = if has(&["hand", "wrist"]) {
+        "Arm"
+    } else if has(&["foot", "ankle"]) {
+        "Leg"
+    } else if has(&["head"]) {
+        return Some("Spine".into());
+    } else {
+        return None;
+    };
+    Some(format!("{}{part}", side(&name)))
+}
+
+/// A chain with what drives it, in the order limbs are solved.
+#[derive(Clone, Copy)]
+pub struct Limb<'a> {
+    /// The solver's id, or the chain's while nothing solves it.
+    pub key: &'a str,
+    pub chain: &'a IkChain,
+    pub goal: Option<&'a IkGoal>,
+    pub solver: Option<&'a IkSolver>,
+}
+
+impl Limb<'_> {
+    pub fn on(&self) -> bool {
+        self.solver.is_some_and(|s| s.enabled)
+    }
+    pub fn two_bone(&self) -> bool {
+        matches!(
+            self.solver,
+            Some(IkSolver {
+                kind: SolverKind::TwoBone { .. },
+                ..
+            })
+        )
+    }
+    /// How strongly the end takes the goal's rotation.
+    pub fn rotation(&self) -> f32 {
+        let takes = self.solver.is_some_and(|s| match s.kind {
+            SolverKind::TwoBone {
+                take_goal_rotation, ..
+            }
+            | SolverKind::Fabrik {
+                take_goal_rotation, ..
+            } => take_goal_rotation,
+        });
+        self.goal
+            .filter(|_| takes)
+            .map_or(0.0, |g| g.rotation_alpha)
+    }
+}
+
+fn limbs(a: &IkRigAsset) -> Vec<Limb<'_>> {
+    let goal = |id: Option<&str>| a.goals.iter().find(|g| Some(g.id.as_str()) == id);
+    let solved = a.solvers.iter().filter_map(|s| {
+        Some(Limb {
+            key: &s.id,
+            chain: a.chains.iter().find(|c| c.id == s.kind.chain())?,
+            goal: goal(Some(s.kind.goal())),
+            solver: Some(s),
+        })
+    });
+    let loose = a.chains.iter().filter_map(|c| {
+        let used = a.solvers.iter().any(|s| s.kind.chain() == c.id);
+        (!used).then(|| Limb {
+            key: &c.id,
+            chain: c,
+            goal: goal(c.goal.as_deref()),
+            solver: None,
+        })
+    });
+    solved.chain(loose).collect()
+}
+
+fn solver_kind(two_bone: bool, chain: &str, goal: &str) -> SolverKind {
+    let (chain, goal) = (chain.to_string(), goal.to_string());
+    if two_bone {
+        SolverKind::TwoBone {
+            chain,
+            goal,
+            pole: None,
+            allow_stretch: false,
+            max_stretch: 1.25,
+            take_goal_rotation: false,
+        }
+    } else {
+        SolverKind::Fabrik {
+            chain,
+            goal,
+            precision: 0.001,
+            max_iterations: 10,
+            respect_joint_limits: true,
+            take_goal_rotation: false,
+        }
+    }
+}
+
+/// Places of a limb's chain, goal and solver.
+struct Parts {
+    chain: usize,
+    goal: usize,
+    solver: usize,
+}
+
+/// Find a limb's parts, making the goal and solver it lacks. A solver made
+/// here takes the chain's id as its own, so that the limb keeps its key.
+fn parts(a: &mut IkRigAsset, key: &str, bones: Option<usize>) -> Option<Parts> {
+    if let Some(solver) = a.solvers.iter().position(|s| s.id == key) {
+        let kind = &a.solvers[solver].kind;
+        return Some(Parts {
+            chain: a.chains.iter().position(|c| c.id == kind.chain())?,
+            goal: a.goals.iter().position(|g| g.id == kind.goal())?,
+            solver,
+        });
+    }
+    let chain = a.chains.iter().position(|c| c.id == key)?;
+    let c = a.chains[chain].clone();
+    let goal = c
+        .goal
+        .and_then(|id| a.goals.iter().position(|g| g.id == id));
+    let goal = goal.unwrap_or_else(|| {
+        let name = unique(format!("{}Goal", c.name), |n| {
+            a.goals.iter().any(|g| g.name == n)
+        });
+        a.goals.push(IkGoal {
+            id: new_id(),
+            name,
+            bone: c.end_bone.clone(),
+            position_alpha: 1.0,
+            rotation_alpha: 1.0,
+            default_offset: [0.0; 3],
+        });
+        a.goals.len() - 1
+    });
+    a.chains[chain].goal = Some(a.goals[goal].id.clone());
+    a.solvers.push(IkSolver {
+        id: c.id.clone(),
+        name: c.name,
+        enabled: true,
+        kind: solver_kind(bones == Some(3), &c.id, &a.goals[goal].id),
+    });
+    Some(Parts {
+        chain,
+        goal,
+        solver: a.solvers.len() - 1,
+    })
 }
 
 pub struct IkRigModel {
@@ -86,634 +256,368 @@ impl IkRigModel {
         self.doc.value()
     }
 
-    fn bone_known(&self, bone: &str) -> bool {
-        self.skeleton
+    pub fn limbs(&self) -> Vec<Limb<'_>> {
+        limbs(self.asset())
+    }
+
+    pub fn limb(&self, key: &str) -> Option<Limb<'_>> {
+        self.limbs().into_iter().find(|l| l.key == key)
+    }
+
+    pub fn picked(&self) -> Option<Limb<'_>> {
+        match &self.selection {
+            AnimSelection::IkLimb { id } => self.limb(id),
+            _ => None,
+        }
+    }
+
+    pub fn pick(&mut self, key: &str) {
+        self.selection = AnimSelection::IkLimb { id: key.into() };
+    }
+
+    /// The limb's bones from start to end; none if the ends are not on a line.
+    pub fn bones(&self, chain: &IkChain) -> Vec<String> {
+        let sk = self.skeleton.as_ref();
+        sk.and_then(|sk| self.asset().chain_bones(sk, chain))
+            .unwrap_or_default()
+    }
+
+    /// `a` and `b` ordered from the body outwards, and how many bones that is.
+    pub fn line(&self, a: &str, b: &str) -> Result<(String, String, usize), String> {
+        let sk = self
+            .skeleton
             .as_ref()
-            .map_or(true, |s| s.bone(bone).is_some())
-    }
-
-    pub fn chain_index(&self, id: &str) -> Option<usize> {
-        self.asset().chains.iter().position(|c| c.id == id)
-    }
-
-    // ---- selection --------------------------------------------------------
-
-    pub fn select_chain(&mut self, name: &str) -> bool {
-        if self.asset().chain(name).is_some() {
-            self.selection = AnimSelection::IkChain { name: name.into() };
-            true
-        } else {
-            false
-        }
-    }
-    pub fn select_goal(&mut self, name: &str) -> bool {
-        if self.asset().goals.iter().any(|g| g.name == name) {
-            self.selection = AnimSelection::IkGoal { name: name.into() };
-            true
-        } else {
-            false
-        }
-    }
-    pub fn select_solver(&mut self, index: usize) -> bool {
-        if index < self.asset().solvers.len() {
-            self.selection = AnimSelection::IkSolver { index };
-            true
-        } else {
-            false
-        }
-    }
-    /// Select whatever the bone is: a goal's bone selects the goal, a limited
-    /// bone its limit, otherwise the bone itself. This is the viewport pick.
-    pub fn pick_bone(&mut self, bone: &str) {
-        if let Some(g) = self.asset().goals.iter().find(|g| g.bone == bone) {
-            self.selection = AnimSelection::IkGoal {
-                name: g.name.clone(),
-            };
-        } else if self.asset().joint_limits.iter().any(|l| l.bone == bone) {
-            self.selection = AnimSelection::JointLimit { bone: bone.into() };
-        } else {
-            self.selection = AnimSelection::Bone { id: bone.into() };
-        }
-    }
-
-    // ---- chains -----------------------------------------------------------
-
-    fn chain_error(&self, name: &str, skip: Option<usize>) -> Option<String> {
-        if !identifier(name) {
-            return Some(
-                "a chain name is letters, digits and underscore, not starting with a digit".into(),
-            );
-        }
-        if self
-            .asset()
-            .chains
-            .iter()
-            .enumerate()
-            .any(|(i, c)| Some(i) != skip && c.name == name)
-        {
-            return Some(format!("a chain named `{name}` exists"));
-        }
-        None
-    }
-
-    /// The bones from `a` to `b` in chain order whichever was picked first, or
-    /// an error when they are not on one branch.
-    pub fn chain_between(&self, a: &str, b: &str) -> Result<(String, String), String> {
-        let Some(sk) = &self.skeleton else {
-            return Ok((a.to_string(), b.to_string()));
-        };
-        let probe = |s: &str, e: &str| {
-            let chain = IkChain {
+            .ok_or("The rig has no skeleton yet")?;
+        let count = |start: &str, end: &str| {
+            let probe = IkChain {
                 id: String::new(),
                 name: String::new(),
-                start_bone: s.into(),
-                end_bone: e.into(),
+                start_bone: start.into(),
+                end_bone: end.into(),
                 goal: None,
             };
-            self.asset().chain_bones(sk, &chain).is_some()
+            Some(self.asset().chain_bones(sk, &probe)?.len()).filter(|n| *n > 1)
         };
-        if probe(a, b) {
-            Ok((a.into(), b.into()))
-        } else if probe(b, a) {
-            Ok((b.into(), a.into()))
+        if let Some(n) = count(a, b) {
+            Ok((a.into(), b.into(), n))
+        } else if let Some(n) = count(b, a) {
+            Ok((b.into(), a.into(), n))
         } else {
-            Err(format!(
-                "`{a}` and `{b}` are not on one branch of the skeleton"
-            ))
+            Err("Those bones are not on one line of the skeleton".into())
         }
     }
 
-    /// Add a chain between two bones (in either pick order).
-    pub fn add_chain(&mut self, name: &str, bone_a: &str, bone_b: &str) -> Result<String, String> {
-        let name = name.trim();
-        if let Some(error) = self.chain_error(name, None) {
-            return Err(error);
-        }
-        if !self.bone_known(bone_a) || !self.bone_known(bone_b) {
-            return Err("pick bones of the rig's skeleton".into());
-        }
-        let (start, end) = self.chain_between(bone_a, bone_b)?;
-        let chain = IkChain {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: name.to_string(),
-            start_bone: start,
-            end_bone: end,
-            goal: None,
-        };
-        let id = chain.id.clone();
-        let sel = chain.name.clone();
-        self.doc.apply("Add chain", |a| a.chains.push(chain));
-        self.selection = AnimSelection::IkChain { name: sel };
-        Ok(id)
+    fn bone_name(&self, id: &str) -> String {
+        let bone = self.skeleton.as_ref().and_then(|s| s.bone(id));
+        bone.map_or(id.to_string(), |b| b.name.clone())
     }
 
-    pub fn rename_chain(&mut self, id: &str, name: &str) -> Result<(), String> {
-        let i = self.chain_index(id).ok_or("no such chain")?;
-        let name = name.trim();
-        if let Some(error) = self.chain_error(name, Some(i)) {
-            return Err(error);
-        }
-        let name = name.to_string();
-        let old = self.asset().chains[i].name.clone();
-        if matches!(&self.selection, AnimSelection::IkChain { name: n } if *n == old) {
-            self.selection = AnimSelection::IkChain { name: name.clone() };
-        }
-        self.doc
-            .edit("Rename chain", Some(&format!("cname:{id}")), |a| {
-                a.chains[i].name = name;
-                (true, ())
-            });
-        Ok(())
+    fn count(&self, key: &str) -> Option<usize> {
+        Some(self.bones(self.limb(key)?.chain).len())
     }
 
-    pub fn set_chain_bones(&mut self, id: &str, start: &str, end: &str) -> Result<(), String> {
-        let i = self.chain_index(id).ok_or("no such chain")?;
-        if !self.bone_known(start) || !self.bone_known(end) {
-            return Err("pick bones of the rig's skeleton".into());
-        }
-        let (s, e) = self.chain_between(start, end)?;
-        self.doc.apply("Set chain bones", |a| {
-            a.chains[i].start_bone = s;
-            a.chains[i].end_bone = e;
-        });
-        Ok(())
-    }
-
-    pub fn set_chain_goal(&mut self, id: &str, goal: Option<&str>) -> Result<(), String> {
-        let i = self.chain_index(id).ok_or("no such chain")?;
-        if let Some(g) = goal {
-            if !self.asset().goals.iter().any(|x| x.id == g) {
-                return Err("no such goal".into());
-            }
-        }
-        let goal = goal.map(str::to_string);
-        self.doc.edit("Set chain goal", None, |a| {
-            let changed = a.chains[i].goal != goal;
-            a.chains[i].goal = goal;
-            (changed, ())
-        });
-        Ok(())
-    }
-
-    /// Delete a chain and the solvers that solve it.
-    pub fn delete_chain(&mut self, id: &str) -> bool {
-        let Some(i) = self.chain_index(id) else {
-            return false;
-        };
-        let name = self.asset().chains[i].name.clone();
-        self.doc.apply("Delete chain", |a| {
-            a.chains.remove(i);
-            a.solvers.retain(|s| s.kind.chain() != id);
-        });
-        if matches!(&self.selection, AnimSelection::IkChain { name: n } if *n == name) {
-            self.selection = AnimSelection::None;
-        }
-        true
-    }
-
-    // ---- goals --------------------------------------------------------------
-
-    pub fn add_goal(&mut self, name: &str, bone: &str) -> Result<String, String> {
-        let name = name.trim();
-        if !identifier(name) {
-            return Err(
-                "a goal name is letters, digits and underscore, not starting with a digit".into(),
-            );
-        }
-        if self.asset().goals.iter().any(|g| g.name == name) {
-            return Err(format!("a goal named `{name}` exists"));
-        }
-        if !self.bone_known(bone) {
-            return Err("pick a bone of the rig's skeleton".into());
-        }
-        let goal = IkGoal {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: name.into(),
-            bone: bone.into(),
-            position_alpha: 1.0,
-            rotation_alpha: 1.0,
-            default_offset: [0.0; 3],
-        };
-        let id = goal.id.clone();
-        let sel = goal.name.clone();
-        self.doc.apply("Add goal", |a| a.goals.push(goal));
-        self.selection = AnimSelection::IkGoal { name: sel };
-        Ok(id)
-    }
-
-    fn goal_index(&self, id: &str) -> Option<usize> {
-        self.asset().goals.iter().position(|g| g.id == id)
-    }
-
-    pub fn rename_goal(&mut self, id: &str, name: &str) -> Result<(), String> {
-        let i = self.goal_index(id).ok_or("no such goal")?;
-        let name = name.trim();
-        if !identifier(name) {
-            return Err(
-                "a goal name is letters, digits and underscore, not starting with a digit".into(),
-            );
-        }
-        if self
-            .asset()
-            .goals
-            .iter()
-            .enumerate()
-            .any(|(j, g)| j != i && g.name == name)
-        {
-            return Err(format!("a goal named `{name}` exists"));
-        }
-        let name = name.to_string();
-        let old = self.asset().goals[i].name.clone();
-        if matches!(&self.selection, AnimSelection::IkGoal { name: n } if *n == old) {
-            self.selection = AnimSelection::IkGoal { name: name.clone() };
-        }
-        self.doc
-            .edit("Rename goal", Some(&format!("gname:{id}")), |a| {
-                a.goals[i].name = name;
-                (true, ())
-            });
-        Ok(())
-    }
-
-    pub fn set_goal_alpha(
+    /// Edit a limb with all its parts in place.
+    fn edit_limb(
         &mut self,
-        id: &str,
-        position: Option<f32>,
-        rotation: Option<f32>,
+        label: &str,
+        merge: Option<&str>,
+        key: &str,
+        f: impl FnOnce(&mut IkRigAsset, Parts),
     ) -> Result<(), String> {
-        let i = self.goal_index(id).ok_or("no such goal")?;
-        for v in [position, rotation].into_iter().flatten() {
-            if !v.is_finite() || !(0.0..=1.0).contains(&v) {
-                return Err("alpha must be between 0 and 1".into());
+        let bones = self.count(key).ok_or("That limb is gone")?;
+        let merge = merge.map(|m| format!("{m}:{key}"));
+        let done = self.doc.edit(label, merge.as_deref(), |a| {
+            let Some(p) = parts(a, key, Some(bones)) else {
+                return (false, false);
+            };
+            f(a, p);
+            (true, true)
+        });
+        done.then_some(())
+            .ok_or_else(|| "That limb has no goal in the file".into())
+    }
+
+    // ---- limbs ------------------------------------------------------------
+
+    /// Add a limb between two bones, given in either order.
+    pub fn add_limb(&mut self, a: &str, b: &str) -> Result<(), String> {
+        let (start, end, count) = self.line(a, b)?;
+        let bone = self.bone_name(&end);
+        let name = limb_name(&bone).unwrap_or_else(|| joined(&bone));
+        let name = unique(name, |n| self.asset().chain(n).is_some());
+        let id = new_id();
+        self.doc.apply("Add limb", |a| {
+            a.chains.push(IkChain {
+                id: id.clone(),
+                name,
+                start_bone: start,
+                end_bone: end,
+                goal: None,
+            });
+            parts(a, &id, Some(count));
+        });
+        self.pick(&id);
+        Ok(())
+    }
+
+    /// Add the arms, legs and spine the bones' names tell of, where no limb
+    /// ends there yet. Returns how many were added.
+    pub fn detect(&mut self) -> Result<usize, String> {
+        let sk = self
+            .skeleton
+            .as_ref()
+            .ok_or("The rig has no skeleton yet")?;
+        let parent = |id: &str| sk.bone(id).and_then(|b| b.parent.clone());
+        let mut found: Vec<(String, String, String)> = Vec::new();
+        for (bone, _) in sk.depth_first() {
+            let Some(name) = limb_name(&bone.name) else {
+                continue;
+            };
+            // A hand's fingers may be named after the hand; the hand comes first.
+            if found.iter().any(|f| f.0 == name) {
+                continue;
+            }
+            let start = if name == "Spine" {
+                let mut up = parent(&bone.id);
+                let mut first = None;
+                while let Some(id) = up {
+                    if self.bone_name(&id).to_lowercase().contains("spine") {
+                        first = Some(id.clone());
+                    }
+                    up = parent(&id);
+                }
+                first
+            } else {
+                parent(&bone.id).and_then(|id| parent(&id))
+            };
+            if let Some(start) = start {
+                found.push((name, start, bone.id.clone()));
             }
         }
-        self.doc
-            .edit("Set goal alpha", Some(&format!("galpha:{id}")), |a| {
-                if let Some(p) = position {
-                    a.goals[i].position_alpha = p;
-                }
-                if let Some(r) = rotation {
-                    a.goals[i].rotation_alpha = r;
-                }
-                (true, ())
-            });
-        Ok(())
-    }
-
-    pub fn set_goal_offset(&mut self, id: &str, offset: [f32; 3]) -> Result<(), String> {
-        let i = self.goal_index(id).ok_or("no such goal")?;
-        if offset.iter().any(|v| !v.is_finite()) {
-            return Err("offset must be numbers".into());
-        }
-        self.doc
-            .edit("Set goal offset", Some(&format!("goff:{id}")), |a| {
-                a.goals[i].default_offset = offset;
-                (true, ())
-            });
-        Ok(())
-    }
-
-    pub fn set_goal_bone(&mut self, id: &str, bone: &str) -> Result<(), String> {
-        let i = self.goal_index(id).ok_or("no such goal")?;
-        if !self.bone_known(bone) {
-            return Err("pick a bone of the rig's skeleton".into());
-        }
-        let bone = bone.to_string();
-        self.doc.edit("Set goal bone", None, |a| {
-            let changed = a.goals[i].bone != bone;
-            a.goals[i].bone = bone;
-            (changed, ())
-        });
-        Ok(())
-    }
-
-    /// Delete a goal, unlink it from chains and delete the solvers it drove.
-    pub fn delete_goal(&mut self, id: &str) -> bool {
-        let Some(i) = self.goal_index(id) else {
-            return false;
-        };
-        let name = self.asset().goals[i].name.clone();
-        self.doc.apply("Delete goal", |a| {
-            a.goals.remove(i);
-            for c in &mut a.chains {
-                if c.goal.as_deref() == Some(id) {
-                    c.goal = None;
-                }
-            }
-            a.solvers.retain(|s| s.kind.goal() != id);
-        });
-        if matches!(&self.selection, AnimSelection::IkGoal { name: n } if *n == name) {
-            self.selection = AnimSelection::None;
-        }
-        true
-    }
-
-    // ---- solver stack ---------------------------------------------------------
-
-    /// Append a solver. A two-bone solver needs a three-bone chain and a
-    /// FABRIK solver at least two bones when the skeleton is known.
-    pub fn add_solver(&mut self, two_bone: bool, chain: &str, goal: &str) -> Result<usize, String> {
-        let ci = self.chain_index(chain).ok_or("no such chain")?;
-        let g = self
-            .asset()
-            .goals
+        found.retain(|f| !self.asset().chains.iter().any(|c| c.end_bone == f.2));
+        let count = found.len();
+        let before = self.doc.begin_group();
+        let added = found
             .iter()
-            .find(|g| g.id == goal)
-            .ok_or("no such goal")?
-            .clone();
-        if let Some(sk) = &self.skeleton {
-            if let Some(bones) = self.asset().chain_bones(sk, &self.asset().chains[ci]) {
-                if two_bone && bones.len() != 3 {
-                    return Err(format!(
-                        "a two-bone solver needs a 3-bone chain; this one has {}",
-                        bones.len()
-                    ));
-                }
-                if !two_bone && bones.len() < 2 {
-                    return Err("a FABRIK solver needs at least 2 bones".into());
-                }
-            }
-        }
-        let name = format!(
-            "{} {}",
-            self.asset().chains[ci].name,
-            if two_bone { "Two-Bone" } else { "FABRIK" }
-        );
-        let kind = if two_bone {
-            SolverKind::TwoBone {
-                chain: chain.into(),
-                goal: g.id,
-                pole: None,
-                allow_stretch: false,
-                max_stretch: 1.25,
-                take_goal_rotation: false,
-            }
-        } else {
-            SolverKind::Fabrik {
-                chain: chain.into(),
-                goal: g.id,
-                precision: 0.001,
-                max_iterations: 10,
-                respect_joint_limits: true,
-                take_goal_rotation: false,
-            }
-        };
-        let solver = IkSolver {
-            id: uuid::Uuid::new_v4().to_string(),
-            name,
-            enabled: true,
-            kind,
-        };
-        let index = self.asset().solvers.len();
-        self.doc.apply("Add solver", |a| a.solvers.push(solver));
-        self.selection = AnimSelection::IkSolver { index };
-        Ok(index)
+            .try_for_each(|(_, start, end)| self.add_limb(start, end));
+        self.doc.end_group(before, "Detect limbs", added.is_ok());
+        added.map(|()| count)
     }
 
-    /// Move a solver earlier (negative) or later (positive) in the stack.
-    pub fn move_solver(&mut self, index: usize, delta: i32) -> bool {
-        let len = self.asset().solvers.len();
-        if index >= len {
-            return false;
+    pub fn rename_limb(&mut self, key: &str, text: &str) -> Result<(), String> {
+        let name = joined(text);
+        let limb = self.limb(key).ok_or("That limb is gone")?;
+        if name.is_empty() || name == limb.chain.name {
+            return Ok(());
         }
-        let to = (index as i32 + delta).clamp(0, len as i32 - 1) as usize;
-        if to == index {
-            return false;
+        if self.asset().chain(&name).is_some() {
+            return Err(format!("There is already a limb called {}", words(&name)));
         }
-        self.doc.apply("Reorder solver", |a| {
-            let s = a.solvers.remove(index);
-            a.solvers.insert(to, s);
-        });
-        if matches!(self.selection, AnimSelection::IkSolver { index: i } if i == index) {
-            self.selection = AnimSelection::IkSolver { index: to };
-        }
-        true
-    }
-
-    pub fn set_solver_enabled(&mut self, index: usize, enabled: bool) -> bool {
-        if index >= self.asset().solvers.len() {
-            return false;
-        }
-        self.doc.edit("Toggle solver", None, |a| {
-            let changed = a.solvers[index].enabled != enabled;
-            a.solvers[index].enabled = enabled;
-            (changed, changed)
+        self.edit_limb("Rename limb", None, key, |a, p| {
+            a.solvers[p.solver].name = name.clone();
+            a.chains[p.chain].name = name;
         })
     }
 
-    pub fn delete_solver(&mut self, index: usize) -> bool {
-        if index >= self.asset().solvers.len() {
-            return false;
+    /// Graphs reach a goal by this name.
+    pub fn rename_goal(&mut self, key: &str, text: &str) -> Result<(), String> {
+        let name = joined(text);
+        let limb = self.limb(key).ok_or("That limb is gone")?;
+        if name.is_empty() || limb.goal.is_some_and(|g| g.name == name) {
+            return Ok(());
         }
-        self.doc.apply("Delete solver", |a| {
-            a.solvers.remove(index);
+        if self.asset().goals.iter().any(|g| g.name == name) {
+            return Err(format!("There is already a goal called {name}"));
+        }
+        self.edit_limb("Rename goal", None, key, |a, p| a.goals[p.goal].name = name)
+    }
+
+    /// Put the limb between two other bones. Its goal moves along, and a limb
+    /// that no longer has three bones is solved as a chain.
+    pub fn set_ends(&mut self, key: &str, a: &str, b: &str) -> Result<(), String> {
+        let (start, end, count) = self.line(a, b)?;
+        self.edit_limb("Set limb bones", None, key, |a, p| {
+            a.goals[p.goal].bone = end.clone();
+            let chain = &mut a.chains[p.chain];
+            (chain.start_bone, chain.end_bone) = (start, end);
+            let solver = &mut a.solvers[p.solver].kind;
+            if count != 3 && matches!(solver, SolverKind::TwoBone { .. }) {
+                *solver = solver_kind(false, solver.chain(), solver.goal());
+            }
+        })
+    }
+
+    pub fn set_method(&mut self, key: &str, two_bone: bool) -> Result<(), String> {
+        let limb = self.limb(key).ok_or("That limb is gone")?;
+        if limb.solver.is_some() && limb.two_bone() == two_bone {
+            return Ok(());
+        }
+        let count = self.bones(limb.chain).len();
+        if two_bone && count != 3 {
+            return Err(format!(
+                "Two-bone needs exactly three bones; this limb has {count}"
+            ));
+        }
+        let turns = limb.rotation() > 0.0;
+        self.edit_limb("Set solver", None, key, |a, p| {
+            let kind = &mut a.solvers[p.solver].kind;
+            *kind = solver_kind(two_bone, kind.chain(), kind.goal());
+            take_rotation(kind, turns);
+        })
+    }
+
+    pub fn set_on(&mut self, key: &str, on: bool) -> Result<(), String> {
+        self.edit_limb(
+            if on { "Solve limb" } else { "Skip limb" },
+            None,
+            key,
+            |a, p| a.solvers[p.solver].enabled = on,
+        )
+    }
+
+    pub fn set_position(&mut self, key: &str, v: f32) -> Result<(), String> {
+        self.edit_limb("Set position strength", Some("position"), key, |a, p| {
+            a.goals[p.goal].position_alpha = v.clamp(0.0, 1.0)
+        })
+    }
+
+    pub fn set_rotation(&mut self, key: &str, v: f32) -> Result<(), String> {
+        self.edit_limb("Set rotation strength", Some("rotation"), key, |a, p| {
+            a.goals[p.goal].rotation_alpha = v.clamp(0.0, 1.0);
+            take_rotation(&mut a.solvers[p.solver].kind, v > 0.0);
+        })
+    }
+
+    /// Where the goal rests, from its bone, while nothing drives it.
+    pub fn set_rest(&mut self, key: &str, offset: [f32; 3]) -> Result<(), String> {
+        self.edit_limb("Set resting offset", Some("rest"), key, |a, p| {
+            a.goals[p.goal].default_offset = offset
+        })
+    }
+
+    pub fn set_pole(&mut self, key: &str, to: Option<PoleSettings>) -> Result<(), String> {
+        self.edit_limb("Set bend direction", None, key, |a, p| {
+            if let SolverKind::TwoBone { pole, .. } = &mut a.solvers[p.solver].kind {
+                *pole = to;
+            }
+        })
+    }
+
+    /// How far the limb may stretch: 1 is not at all.
+    pub fn set_stretch(&mut self, key: &str, to: Option<f32>) -> Result<(), String> {
+        self.edit_limb("Set stretch", Some("stretch"), key, |a, p| {
+            if let SolverKind::TwoBone {
+                allow_stretch,
+                max_stretch,
+                ..
+            } = &mut a.solvers[p.solver].kind
+            {
+                *allow_stretch = to.is_some();
+                *max_stretch = to.unwrap_or(*max_stretch).max(1.0);
+            }
+        })
+    }
+
+    pub fn set_limits_kept(&mut self, key: &str, on: bool) -> Result<(), String> {
+        self.edit_limb("Respect rotation limits", None, key, |a, p| {
+            if let SolverKind::Fabrik {
+                respect_joint_limits,
+                ..
+            } = &mut a.solvers[p.solver].kind
+            {
+                *respect_joint_limits = on;
+            }
+        })
+    }
+
+    /// Solve the limb at place `from` at place `to` instead.
+    pub fn reorder(&mut self, from: usize, to: usize) {
+        let order: Vec<String> = self.limbs().iter().map(|l| l.key.to_string()).collect();
+        if from == to || from >= order.len() || to >= order.len() {
+            return;
+        }
+        self.doc.apply("Reorder limbs", |a| {
+            // Limbs nothing solves yet come last; they need a place in the list.
+            for key in &order {
+                parts(a, key, None);
+            }
+            let solver = a.solvers.remove(from);
+            a.solvers.insert(to, solver);
+        });
+    }
+
+    /// Delete a limb, with its goal unless something else follows it.
+    pub fn delete_limb(&mut self, key: &str) -> Result<(), String> {
+        let limb = self.limb(key).ok_or("That limb is gone")?;
+        let (key, chain) = (key.to_string(), limb.chain.id.clone());
+        let goal = limb.goal.map(|g| g.id.clone());
+        self.doc.apply("Delete limb", |a| {
+            a.solvers.retain(|s| s.id != key);
+            if !a.solvers.iter().any(|s| s.kind.chain() == chain) {
+                a.chains.retain(|c| c.id != chain);
+            }
+            let used = a
+                .solvers
+                .iter()
+                .any(|s| Some(s.kind.goal()) == goal.as_deref())
+                || a.chains.iter().any(|c| c.goal == goal);
+            if !used {
+                a.goals.retain(|g| Some(&g.id) != goal.as_ref());
+            }
         });
         self.selection = AnimSelection::None;
-        true
-    }
-
-    /// Edit the parameters of a solver. Invalid values are refused.
-    pub fn edit_solver(
-        &mut self,
-        index: usize,
-        edit: impl FnOnce(&mut SolverKind),
-    ) -> Result<(), String> {
-        let mut candidate = self
-            .asset()
-            .solvers
-            .get(index)
-            .ok_or("no such solver")?
-            .clone();
-        edit(&mut candidate.kind);
-        match &candidate.kind {
-            SolverKind::TwoBone { max_stretch, .. }
-                if !max_stretch.is_finite() || *max_stretch < 1.0 =>
-            {
-                return Err("max stretch must be at least 1".into())
-            }
-            SolverKind::Fabrik { precision, .. } if !precision.is_finite() || *precision <= 0.0 => {
-                return Err("precision must be positive".into())
-            }
-            SolverKind::Fabrik { max_iterations, .. }
-                if *max_iterations == 0 || *max_iterations > 256 =>
-            {
-                return Err("iterations must be 1 to 256".into())
-            }
-            _ => {}
-        }
-        if let SolverKind::TwoBone {
-            pole: Some(PoleSettings { bone: Some(b), .. }),
-            ..
-        } = &candidate.kind
-        {
-            if !self.bone_known(b) {
-                return Err("the pole bone is not on the skeleton".into());
-            }
-        }
-        if candidate.kind.chain() != self.asset().solvers[index].kind.chain()
-            || candidate.kind.goal() != self.asset().solvers[index].kind.goal()
-        {
-            return Err("change the chain or goal by adding a new solver".into());
-        }
-        self.doc
-            .edit("Edit solver", Some(&format!("solver:{index}")), |a| {
-                a.solvers[index].kind = candidate.kind;
-                (true, ())
-            });
         Ok(())
     }
 
-    pub fn solver_rows(&self) -> Vec<SolverRow> {
-        let a = self.asset();
-        a.solvers
-            .iter()
-            .enumerate()
-            .map(|(index, s)| SolverRow {
-                index,
-                id: s.id.clone(),
-                name: s.name.clone(),
-                kind: match s.kind {
-                    SolverKind::TwoBone { .. } => "Two-Bone",
-                    SolverKind::Fabrik { .. } => "FABRIK",
-                },
-                chain: a
-                    .chains
-                    .iter()
-                    .find(|c| c.id == s.kind.chain())
-                    .map_or("?".into(), |c| c.name.clone()),
-                goal: a
-                    .goals
-                    .iter()
-                    .find(|g| g.id == s.kind.goal())
-                    .map_or("?".into(), |g| g.name.clone()),
-                enabled: s.enabled,
-            })
-            .collect()
+    // ---- bones ------------------------------------------------------------
+
+    pub fn limit(&self, bone: &str) -> Option<&JointLimit> {
+        self.asset().joint_limits.iter().find(|l| l.bone == bone)
     }
 
-    // ---- joint limits ---------------------------------------------------------
-
-    pub fn set_joint_limit(
-        &mut self,
-        bone: &str,
-        min: [f32; 3],
-        max: [f32; 3],
-    ) -> Result<(), String> {
-        if !self.bone_known(bone) {
-            return Err("pick a bone of the rig's skeleton".into());
-        }
-        for i in 0..3 {
-            if !min[i].is_finite() || !max[i].is_finite() {
-                return Err("limits must be numbers".into());
-            }
-            if min[i] > max[i] {
-                return Err("each minimum must not exceed its maximum".into());
-            }
-        }
-        let bone = bone.to_string();
-        self.doc
-            .edit("Set joint limit", Some(&format!("limit:{bone}")), |a| {
-                match a.joint_limits.iter_mut().find(|l| l.bone == bone) {
-                    Some(l) => {
-                        l.min_degrees = min;
-                        l.max_degrees = max;
+    /// Limit a bone's rotation in degrees about its axes, or free it.
+    pub fn set_limit(&mut self, bone: &str, to: Option<([f32; 3], [f32; 3])>) {
+        let merge = to.is_some().then(|| format!("limit:{bone}"));
+        self.doc.edit("Set rotation limit", merge.as_deref(), |a| {
+            let at = a.joint_limits.iter().position(|l| l.bone == bone);
+            match (to, at) {
+                (Some((min, max)), at) => {
+                    let limit = JointLimit {
+                        bone: bone.to_string(),
+                        min_degrees: [0, 1, 2].map(|i| min[i].min(max[i])),
+                        max_degrees: [0, 1, 2].map(|i| min[i].max(max[i])),
+                    };
+                    match at {
+                        Some(i) => a.joint_limits[i] = limit,
+                        None => a.joint_limits.push(limit),
                     }
-                    None => a.joint_limits.push(JointLimit {
-                        bone: bone.clone(),
-                        min_degrees: min,
-                        max_degrees: max,
-                    }),
                 }
-                (true, ())
-            });
-        self.selection = AnimSelection::JointLimit { bone: bone.clone() };
-        Ok(())
-    }
-
-    pub fn remove_joint_limit(&mut self, bone: &str) -> bool {
-        if !self.asset().joint_limits.iter().any(|l| l.bone == bone) {
-            return false;
-        }
-        self.doc.apply("Remove joint limit", |a| {
-            a.joint_limits.retain(|l| l.bone != bone)
-        });
-        true
-    }
-
-    pub fn set_retarget_root(&mut self, bone: Option<&str>) -> Result<(), String> {
-        if let Some(b) = bone {
-            if !self.bone_known(b) {
-                return Err("pick a bone of the rig's skeleton".into());
+                (None, Some(i)) => drop(a.joint_limits.remove(i)),
+                (None, None) => return (false, ()),
             }
-        }
+            (true, ())
+        });
+    }
+
+    /// The bone whose movement is the whole character's.
+    pub fn set_root(&mut self, bone: Option<&str>) {
         let bone = bone.map(str::to_string);
-        self.doc.edit("Set retarget root", None, |a| {
+        self.doc.edit("Set body root", None, |a| {
             let changed = a.retarget_root != bone;
             a.retarget_root = bone;
             (changed, ())
         });
-        Ok(())
     }
 
-    // ---- derived views ----------------------------------------------------------
-
-    /// Chains for the viewport overlay, in rig order.
-    pub fn chain_overlays(&self) -> Vec<ChainOverlay> {
-        let a = self.asset();
-        a.chains
-            .iter()
-            .map(|c| {
-                let bones = self.skeleton.as_ref().and_then(|sk| a.chain_bones(sk, c));
-                ChainOverlay {
-                    chain: c.id.clone(),
-                    name: c.name.clone(),
-                    valid: bones.is_some() || self.skeleton.is_none(),
-                    bones: bones.unwrap_or_else(|| vec![c.start_bone.clone(), c.end_bone.clone()]),
-                    goal: c
-                        .goal
-                        .as_ref()
-                        .and_then(|g| a.goals.iter().find(|x| &x.id == g))
-                        .map(|g| g.name.clone()),
-                    solver_order: a
-                        .solvers
-                        .iter()
-                        .position(|s| s.kind.chain() == c.id && s.enabled),
-                }
-            })
-            .collect()
-    }
-
-    /// Depth-first bone rows with chain/goal/limit badges, for the hierarchy tree.
-    pub fn bone_rows(&self) -> Vec<BoneRow> {
-        let Some(sk) = &self.skeleton else {
-            return Vec::new();
-        };
-        let overlays = self.chain_overlays();
-        sk.depth_first()
-            .into_iter()
-            .map(|(bone, depth)| BoneRow {
-                id: bone.id.clone(),
-                name: bone.name.clone(),
-                depth,
-                badges: BoneBadges {
-                    chains: overlays
-                        .iter()
-                        .filter(|o| o.bones.contains(&bone.id))
-                        .map(|o| o.name.clone())
-                        .collect(),
-                    goals: self
-                        .asset()
-                        .goals
-                        .iter()
-                        .filter(|g| g.bone == bone.id)
-                        .map(|g| g.name.clone())
-                        .collect(),
-                    limited: self.asset().joint_limits.iter().any(|l| l.bone == bone.id),
-                    is_retarget_root: self.asset().retarget_root.as_deref()
-                        == Some(bone.id.as_str()),
-                },
-            })
-            .collect()
+    pub fn rename(&mut self, name: &str) {
+        let name = name.trim().to_string();
+        self.doc.edit("Rename", None, |a| {
+            let changed = !name.is_empty() && a.name != name;
+            if changed {
+                a.name = name;
+            }
+            (changed, ())
+        });
     }
 
     pub fn validation(&self) -> Vec<Diagnostic> {
@@ -729,10 +633,14 @@ impl IkRigModel {
     }
 }
 
-#[cfg(test)]
-impl IkRigModel {
-    pub fn save(&mut self) -> anyhow::Result<super::document::SaveOutcome> {
-        self.doc.save()
+fn take_rotation(kind: &mut SolverKind, on: bool) {
+    match kind {
+        SolverKind::TwoBone {
+            take_goal_rotation, ..
+        }
+        | SolverKind::Fabrik {
+            take_goal_rotation, ..
+        } => *take_goal_rotation = on,
     }
 }
 
@@ -742,20 +650,12 @@ pub(crate) mod tests {
     use super::*;
     use skeletal_assets::skeleton::Bone;
 
-    /// root > pelvis > thigh > shin > foot, and root > spine
-    pub fn skeleton() -> Skeleton {
+    fn bones(all: &[(&str, Option<&str>)]) -> Skeleton {
         let mut s = Skeleton::default();
-        for (id, parent) in [
-            ("root", None),
-            ("pelvis", Some("root")),
-            ("thigh", Some("pelvis")),
-            ("shin", Some("thigh")),
-            ("foot", Some("shin")),
-            ("spine", Some("root")),
-        ] {
+        for (id, parent) in all {
             s.add_bone(Bone {
-                id: id.into(),
-                name: id.into(),
+                id: id.to_string(),
+                name: id.to_string(),
                 parent: parent.map(Into::into),
                 bind_transform: Default::default(),
             })
@@ -764,242 +664,163 @@ pub(crate) mod tests {
         s
     }
 
+    /// root > pelvis > thigh > shin > foot, and root > spine
+    pub fn skeleton() -> Skeleton {
+        bones(&[
+            ("root", None),
+            ("pelvis", Some("root")),
+            ("thigh", Some("pelvis")),
+            ("shin", Some("thigh")),
+            ("foot", Some("shin")),
+            ("spine", Some("root")),
+        ])
+    }
+
     fn model() -> IkRigModel {
-        let store = MemStore::default();
-        let mut m = IkRigModel::open(
-            Arc::new(store),
-            Path::new("r.ikrig"),
-            &IkRigAsset::new("Rig", None).to_text().unwrap(),
-        )
-        .unwrap();
+        let text = IkRigAsset::new("Rig", None).to_text().unwrap();
+        let store = Arc::new(MemStore::default());
+        let mut m = IkRigModel::open(store, Path::new("r.ikrig"), &text).unwrap();
         m.skeleton = Some(skeleton());
         m
     }
 
-    #[test]
-    fn chains_are_contiguous_in_either_pick_order_and_named_uniquely() {
-        let mut m = model();
-        let id = m.add_chain("Leg", "foot", "thigh").unwrap();
-        let c = &m.asset().chains[0];
-        assert_eq!(
-            (c.start_bone.as_str(), c.end_bone.as_str()),
-            ("thigh", "foot"),
-            "ordered start to end"
-        );
-        assert!(m.add_chain("Leg", "pelvis", "thigh").is_err());
-        assert!(m.add_chain("1bad", "pelvis", "thigh").is_err());
-        assert!(
-            m.add_chain("Cross", "foot", "spine").is_err(),
-            "not on one branch"
-        );
-        assert!(m.add_chain("Ghost", "nope", "foot").is_err());
-        m.rename_chain(&id, "LeftLeg").unwrap();
-        assert!(m.set_chain_bones(&id, "spine", "foot").is_err());
-        assert_eq!(
-            m.selection,
-            AnimSelection::IkChain {
-                name: "LeftLeg".into()
-            },
-            "selection follows a rename"
-        );
+    fn key(m: &IkRigModel, i: usize) -> String {
+        m.limbs()[i].key.to_string()
     }
 
     #[test]
-    fn solvers_check_chain_length_reorder_and_stay_consistent_on_delete() {
+    fn a_limb_is_made_whole_in_one_step_whichever_end_is_picked_first() {
         let mut m = model();
-        let leg = m.add_chain("Leg", "thigh", "foot").unwrap(); // 3 bones
-        let long = m.add_chain("Long", "pelvis", "foot").unwrap(); // 4 bones
-        let goal = m.add_goal("FootGoal", "foot").unwrap();
-        assert!(
-            m.add_solver(true, &long, &goal).is_err(),
-            "two-bone needs exactly 3 bones"
-        );
-        let s0 = m.add_solver(true, &leg, &goal).unwrap();
-        let s1 = m.add_solver(false, &long, &goal).unwrap();
-        assert_eq!((s0, s1), (0, 1));
-        assert!(m.move_solver(1, -1));
-        assert_eq!(m.solver_rows()[0].kind, "FABRIK");
-        assert_eq!(m.selection, AnimSelection::IkSolver { index: 0 });
-        assert!(!m.move_solver(0, -1));
-        assert!(m.set_solver_enabled(0, false));
-        let overlays = m.chain_overlays();
+        m.add_limb("foot", "thigh").unwrap();
+        let limb = m.picked().expect("the new limb is selected");
         assert_eq!(
-            overlays
-                .iter()
-                .find(|o| o.name == "Long")
-                .unwrap()
-                .solver_order,
-            None,
-            "a disabled solver is not in the order"
+            (&*limb.chain.start_bone, &*limb.chain.end_bone),
+            ("thigh", "foot")
         );
-        assert_eq!(
-            overlays
-                .iter()
-                .find(|o| o.name == "Leg")
-                .unwrap()
-                .solver_order,
-            Some(1)
-        );
-        assert_eq!(overlays[1].bones, ["pelvis", "thigh", "shin", "foot"]);
-        m.delete_chain(&leg);
-        assert_eq!(
-            m.asset().solvers.len(),
-            1,
-            "solvers of a deleted chain go with it"
-        );
-        m.delete_goal(&goal);
-        assert!(m.asset().solvers.is_empty());
+        assert_eq!(limb.chain.name, "Leg");
+        assert_eq!(limb.goal.unwrap().bone, "foot");
+        assert!(limb.two_bone() && limb.on());
         assert!(m.asset().validate_structure().is_ok());
+        assert!(m.add_limb("foot", "spine").is_err());
+        assert!(m.add_limb("foot", "foot").is_err());
+        m.doc.undo();
+        assert!(m.limbs().is_empty() && m.asset().goals.is_empty());
     }
 
     #[test]
-    fn solver_parameters_are_validated_and_chain_cannot_change() {
+    fn a_chain_without_goal_or_solver_gets_them_when_an_edit_needs_them() {
         let mut m = model();
-        let leg = m.add_chain("Leg", "thigh", "foot").unwrap();
-        let goal = m.add_goal("FootGoal", "foot").unwrap();
-        m.add_solver(true, &leg, &goal).unwrap();
-        assert!(m
-            .edit_solver(0, |k| if let SolverKind::TwoBone { max_stretch, .. } = k {
-                *max_stretch = 0.5
+        m.doc.apply("file", |a| {
+            a.chains.push(IkChain {
+                id: "c".into(),
+                name: "Leg".into(),
+                start_bone: "thigh".into(),
+                end_bone: "foot".into(),
+                goal: None,
             })
-            .is_err());
-        m.edit_solver(0, |k| {
-            if let SolverKind::TwoBone {
-                allow_stretch,
-                max_stretch,
-                pole,
-                ..
-            } = k
-            {
-                *allow_stretch = true;
-                *max_stretch = 1.5;
-                *pole = Some(PoleSettings {
-                    bone: Some("pelvis".into()),
-                    offset: [0.0, 1.0, 0.0],
-                    space: Default::default(),
-                });
-            }
-        })
-        .unwrap();
-        assert!(m
-            .edit_solver(0, |k| if let SolverKind::TwoBone { pole, .. } = k {
-                *pole = Some(PoleSettings {
-                    bone: Some("ghost".into()),
-                    offset: [0.0; 3],
-                    space: Default::default(),
-                })
-            })
-            .is_err());
-        assert!(m
-            .edit_solver(0, |k| if let SolverKind::TwoBone { chain, .. } = k {
-                *chain = "x".into()
-            })
-            .is_err());
-        m.add_solver(false, &leg, &goal).unwrap();
-        assert!(m
-            .edit_solver(
-                1,
-                |k| if let SolverKind::Fabrik { max_iterations, .. } = k {
-                    *max_iterations = 0
-                }
-            )
-            .is_err());
-        assert!(m
-            .edit_solver(1, |k| if let SolverKind::Fabrik { precision, .. } = k {
-                *precision = 0.0
-            })
-            .is_err());
-        m.edit_solver(1, |k| {
-            if let SolverKind::Fabrik { max_iterations, .. } = k {
-                *max_iterations = 32
-            }
-        })
-        .unwrap();
+        });
+        assert!(!m.limbs()[0].on());
+        m.pick("c");
+        m.set_position("c", 0.5).unwrap();
+        let limb = m.picked().expect("the limb keeps its key");
+        assert_eq!(limb.goal.unwrap().position_alpha, 0.5);
+        assert!(limb.on());
+        m.set_rotation("c", 0.25).unwrap();
+        assert_eq!(m.limb("c").unwrap().rotation(), 0.25);
+        m.set_rotation("c", 0.0).unwrap();
+        assert_eq!(m.limb("c").unwrap().rotation(), 0.0);
     }
 
     #[test]
-    fn goals_limits_and_the_viewport_pick() {
+    fn moving_an_end_takes_the_goal_along_and_picks_a_solver_that_can() {
         let mut m = model();
-        let g = m.add_goal("FootGoal", "foot").unwrap();
-        assert!(m.add_goal("FootGoal", "shin").is_err());
-        assert!(m.set_goal_alpha(&g, Some(1.5), None).is_err());
-        m.set_goal_alpha(&g, Some(0.5), Some(0.25)).unwrap();
-        m.set_goal_offset(&g, [0.0, 0.1, 0.0]).unwrap();
-        assert!(m.set_goal_offset(&g, [f32::NAN, 0.0, 0.0]).is_err());
-        m.set_joint_limit("shin", [0.0, 0.0, 0.0], [140.0, 0.0, 0.0])
-            .unwrap();
-        assert!(m
-            .set_joint_limit("shin", [10.0, 0.0, 0.0], [5.0, 0.0, 0.0])
-            .is_err());
-        assert!(m.set_joint_limit("ghost", [0.0; 3], [1.0; 3]).is_err());
-        m.pick_bone("foot");
-        assert_eq!(
-            m.selection,
-            AnimSelection::IkGoal {
-                name: "FootGoal".into()
-            }
-        );
-        m.pick_bone("shin");
-        assert_eq!(
-            m.selection,
-            AnimSelection::JointLimit {
-                bone: "shin".into()
-            }
-        );
-        m.pick_bone("spine");
-        assert_eq!(m.selection, AnimSelection::Bone { id: "spine".into() });
-        let rows = m.bone_rows();
-        assert_eq!(
-            rows.iter().find(|r| r.id == "shin").unwrap().badges.limited,
-            true
-        );
-        assert_eq!(
-            rows.iter().find(|r| r.id == "foot").unwrap().badges.goals,
-            ["FootGoal"]
-        );
-        assert!(m.remove_joint_limit("shin") && !m.remove_joint_limit("shin"));
-        m.set_retarget_root(Some("pelvis")).unwrap();
-        assert!(
-            m.bone_rows()
-                .iter()
-                .find(|r| r.id == "pelvis")
-                .unwrap()
-                .badges
-                .is_retarget_root
-        );
-        assert!(m.set_retarget_root(Some("ghost")).is_err());
+        m.add_limb("thigh", "foot").unwrap();
+        let k = key(&m, 0);
+        m.set_ends(&k, "pelvis", "foot").unwrap();
+        assert!(!m.limb(&k).unwrap().two_bone());
+        assert!(m.set_method(&k, true).is_err(), "four bones");
+        m.set_ends(&k, "pelvis", "shin").unwrap();
+        assert_eq!(m.limb(&k).unwrap().goal.unwrap().bone, "shin");
+        m.set_method(&k, true).unwrap();
+        assert!(m.limb(&k).unwrap().two_bone());
+        assert!(m.validation().iter().all(|d| d.code == "ikrig.no_skeleton"));
     }
 
     #[test]
-    fn validation_surfaces_a_solverless_goal_and_save_round_trips() {
-        let store = MemStore::default();
-        let mut m = IkRigModel::open(
-            Arc::new(store.clone()),
-            Path::new("r.ikrig"),
-            &IkRigAsset::new("Rig", None).to_text().unwrap(),
-        )
-        .unwrap();
-        m.skeleton = Some(skeleton());
-        let leg = m.add_chain("Leg", "thigh", "foot").unwrap();
-        let goal = m.add_goal("FootGoal", "foot").unwrap();
-        assert!(m.validation().iter().any(|d| d.code == "ikrig.unused_goal"));
-        assert!(m.validation().iter().any(|d| d.code == "ikrig.no_skeleton"));
-        m.set_chain_goal(&leg, Some(&goal)).unwrap();
-        m.add_solver(true, &leg, &goal).unwrap();
-        assert!(!m.validation().iter().any(|d| d.code == "ikrig.unused_goal"));
-        m.set_joint_limit("shin", [0.0; 3], [120.0, 0.0, 0.0])
-            .unwrap();
-        m.save().unwrap();
-        let r = IkRigModel::open(Arc::new(store), Path::new("r.ikrig"), "").unwrap();
+    fn limbs_reorder_and_delete_with_what_only_they_use() {
+        let mut m = model();
+        m.add_limb("thigh", "foot").unwrap();
+        m.add_limb("root", "spine").unwrap();
+        let (leg, spine) = (key(&m, 0), key(&m, 1));
+        m.reorder(1, 0);
+        assert_eq!((key(&m, 0), key(&m, 1)), (spine.clone(), leg.clone()));
+        m.reorder(0, 9);
+        assert_eq!(key(&m, 0), spine);
+        m.delete_limb(&leg).unwrap();
+        assert_eq!((m.asset().goals.len(), m.asset().chains.len()), (1, 1));
+        assert!(m.delete_limb(&leg).is_err());
+    }
+
+    #[test]
+    fn names_are_shown_as_words_and_kept_joined() {
+        assert_eq!(words("RightArm"), "Right Arm");
+        assert_eq!(joined("right arm 2"), "RightArm2");
+        assert_eq!(joined("3rd leg"), "_3rdLeg");
+        let mut m = model();
+        m.add_limb("thigh", "foot").unwrap();
+        m.add_limb("pelvis", "foot").unwrap();
+        assert_eq!(m.limbs()[1].chain.name, "Leg2");
+        let k = key(&m, 0);
+        assert!(m.rename_limb(&k, "leg2").is_err());
+        m.rename_limb(&k, "back leg").unwrap();
+        assert_eq!(m.limb(&k).unwrap().chain.name, "BackLeg");
+    }
+
+    #[test]
+    fn limbs_are_found_by_the_names_of_their_ends() {
+        let mut m = model();
+        m.skeleton = Some(bones(&[
+            ("hips", None),
+            ("spine", Some("hips")),
+            ("chest", Some("spine")),
+            ("Head", Some("chest")),
+            ("arm_l", Some("chest")),
+            ("elbow_l", Some("arm_l")),
+            ("hand_l", Some("elbow_l")),
+            ("hand_thumb_l", Some("hand_l")),
+            ("RightUpLeg", Some("hips")),
+            ("RightLeg", Some("RightUpLeg")),
+            ("RightFoot", Some("RightLeg")),
+        ]));
+        assert_eq!(m.detect(), Ok(3));
+        let found: Vec<_> = m
+            .limbs()
+            .iter()
+            .map(|l| (l.chain.name.clone(), l.chain.start_bone.clone()))
+            .collect();
         assert_eq!(
-            (
-                r.asset().chains.len(),
-                r.asset().goals.len(),
-                r.asset().solvers.len(),
-                r.asset().joint_limits.len()
-            ),
-            (1, 1, 1, 1)
+            found,
+            [
+                ("Spine", "spine"),
+                ("LeftArm", "arm_l"),
+                ("RightLeg", "RightUpLeg")
+            ]
+            .map(|(a, b)| (a.to_string(), b.to_string()))
         );
-        assert_eq!(r.asset().chains[0].goal.as_deref(), Some(goal.as_str()));
+        assert_eq!(m.detect(), Ok(0), "once is enough");
+        m.doc.undo();
+        assert!(m.limbs().is_empty(), "one undo step");
+    }
+
+    #[test]
+    fn limits_keep_their_order_and_the_root_can_be_cleared() {
+        let mut m = model();
+        m.set_limit("shin", Some(([10.0, 0.0, 0.0], [-90.0, 0.0, 0.0])));
+        assert_eq!(m.limit("shin").unwrap().min_degrees[0], -90.0);
+        m.set_limit("shin", None);
+        assert!(m.limit("shin").is_none());
+        m.set_root(Some("pelvis"));
+        m.set_root(None);
+        assert_eq!(m.asset().retarget_root, None);
     }
 }

@@ -65,10 +65,6 @@ pub fn validate(
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Preset {
-    /// Every bone takes the layer fully.
-    Everything,
-    /// No bone takes the layer.
-    Nothing,
     /// `bone` and everything below it takes the layer (an upper body from the spine).
     Subtree(String),
     /// Everything except `bone` and what is below it (a lower body).
@@ -78,16 +74,6 @@ pub enum Preset {
 
 pub fn apply_preset(spec: &mut BoneMaskSpec, preset: &Preset) {
     *spec = match preset {
-        Preset::Everything => BoneMaskSpec {
-            branches: Vec::new(),
-            default_weight: 1.0,
-            ..Default::default()
-        },
-        Preset::Nothing => BoneMaskSpec {
-            branches: Vec::new(),
-            default_weight: 0.0,
-            ..Default::default()
-        },
         Preset::Subtree(bone) => BoneMaskSpec {
             branches: vec![MaskBranch {
                 bone: bone.clone(),
@@ -139,25 +125,9 @@ pub fn remove_branch(spec: &mut BoneMaskSpec, index: usize) -> bool {
     }
 }
 
-/// Move a branch one place earlier or later; order decides which branch wins an overlap.
-pub fn move_branch(spec: &mut BoneMaskSpec, index: usize, later: bool) -> bool {
-    let to = if later {
-        index + 1
-    } else {
-        index.wrapping_sub(1)
-    };
-    if index < spec.branches.len() && to < spec.branches.len() {
-        spec.branches.swap(index, to);
-        true
-    } else {
-        false
-    }
-}
-
 /// What a branch field edits.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BranchField {
-    Bone(String),
     /// `None` is the whole subtree.
     Depth(Option<u32>),
     Weight(f32),
@@ -166,7 +136,6 @@ pub enum BranchField {
 pub fn set_branch(spec: &mut BoneMaskSpec, index: usize, field: BranchField) -> Result<(), String> {
     let branch = spec.branches.get_mut(index).ok_or("no such branch")?;
     match field {
-        BranchField::Bone(bone) => branch.bone = bone,
         BranchField::Depth(depth) => branch.depth = depth,
         BranchField::Weight(w) => {
             if !w.is_finite() || !(0.0..=1.0).contains(&w) {
@@ -184,47 +153,6 @@ pub fn set_default_weight(spec: &mut BoneMaskSpec, weight: f32) -> Result<(), St
     }
     spec.default_weight = weight;
     Ok(())
-}
-
-/// Swap what the mask takes and leaves: an upper-body mask becomes the lower body.
-pub fn invert(spec: &mut BoneMaskSpec) {
-    spec.default_weight = 1.0 - spec.default_weight;
-    for branch in &mut spec.branches {
-        branch.weight = 1.0 - branch.weight;
-    }
-}
-
-/// A bone of `skeleton` by id, or else by name ignoring case.
-pub fn resolve_bone(skeleton: &Skeleton, text: &str) -> Option<String> {
-    let text = text.trim();
-    skeleton
-        .bones
-        .iter()
-        .find(|b| b.id == text)
-        .or_else(|| {
-            skeleton
-                .bones
-                .iter()
-                .find(|b| b.name.eq_ignore_ascii_case(text))
-        })
-        .map(|b| b.id.clone())
-}
-
-/// The weight each bone ends up with, in skeleton order, as `(bone name, weight)`.
-pub fn effective(
-    spec: &BoneMaskSpec,
-    skeleton: &Skeleton,
-    library: &[NamedBoneMask],
-) -> Vec<(String, f32)> {
-    let weights = spec
-        .weights_in(skeleton, library)
-        .unwrap_or_else(|_| vec![0.0; skeleton.bones.len()]);
-    skeleton
-        .bones
-        .iter()
-        .zip(weights)
-        .map(|(b, w)| (b.name.clone(), w))
-        .collect()
 }
 
 /// How many bones have any weight, and how many there are, for the summary line.
@@ -275,7 +203,6 @@ mod tests {
         assert!(set_branch(&mut spec, 1, BranchField::Weight(2.0)).is_err());
         set_branch(&mut spec, 1, BranchField::Weight(0.25)).unwrap();
         set_branch(&mut spec, 1, BranchField::Depth(Some(1))).unwrap();
-        assert!(move_branch(&mut spec, 1, false) && !move_branch(&mut spec, 0, false));
         assert!(set_default_weight(&mut spec, f32::NAN).is_err());
         assert!(remove_branch(&mut spec, 2) && !remove_branch(&mut spec, 9));
 
@@ -302,16 +229,6 @@ mod tests {
         )
         .is_err());
         assert!(validate(&json!("nope"), None, &[]).is_err());
-        let mut flipped = spec.clone();
-        invert(&mut flipped);
-        invert(&mut flipped);
-        assert_eq!(flipped, spec, "inverting twice is the identity");
-        let name = skeleton.bones[1].name.to_uppercase();
-        assert_eq!(
-            resolve_bone(&skeleton, &name),
-            Some(skeleton.bones[1].id.clone())
-        );
-        assert_eq!(resolve_bone(&skeleton, "nobody"), None);
     }
 
     #[test]

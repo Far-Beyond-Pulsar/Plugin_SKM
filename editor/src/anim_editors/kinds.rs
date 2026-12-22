@@ -146,14 +146,6 @@ impl AnimationAssetEditorKind {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Arc<dyn PanelView>, PluginError> {
-        use super::views::{
-            anim_graph_view::AnimGraphEditor,
-            blend_space_view::BlendSpaceEditor,
-            ik_rig_view::IkRigEditor,
-            montage_view::MontageEditor,
-            pose_db_view::PoseDbEditor,
-            retarget_view::{IkRetargetEditor, RetargetProfileEditor},
-        };
         macro_rules! open {
             ($ty:ty) => {{
                 let entity = <$ty>::open(path, window, cx)?;
@@ -164,13 +156,18 @@ impl AnimationAssetEditorKind {
             }};
         }
         match self {
-            Self::BlendSpace => open!(BlendSpaceEditor),
-            Self::Montage => open!(MontageEditor),
-            Self::Graph => open!(AnimGraphEditor),
-            Self::RetargetProfile => open!(RetargetProfileEditor),
-            Self::IkRig => open!(IkRigEditor),
-            Self::IkRetarget => open!(IkRetargetEditor),
-            Self::PoseDb => open!(PoseDbEditor),
+            Self::BlendSpace => {
+                open!(crate::editors::blend_space::BlendSpaceEditor)
+            }
+            Self::Montage => {
+                open!(crate::editors::montage::MontageEditor)
+            }
+            Self::Graph => open!(crate::editors::graph::GraphEditor),
+            Self::RetargetProfile | Self::IkRetarget => {
+                open!(crate::editors::retarget::RetargetEditor)
+            }
+            Self::IkRig => open!(crate::editors::ik_rig::IkRigEditor),
+            Self::PoseDb => open!(crate::editors::pose_search::PoseSearchEditor),
         }
     }
 

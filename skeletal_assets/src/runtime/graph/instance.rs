@@ -29,7 +29,7 @@ use super::super::pose::{
     apply_additive, blend_weighted, make_additive, BoneTransform, Pose, RootMotion, RuntimeSkeleton,
 };
 use super::super::posesearch::{DesiredTrajectory, FrameFeatures};
-use super::machine::MachineState;
+use super::machine::{Live, MachineState};
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -481,8 +481,8 @@ impl GraphInstance {
                         *c = 0.0;
                     }
                 } else {
-                    st.x = smooth(st.x, tx, dt, cfg.space.x_axis.smoothing_time);
-                    st.y = smooth(
+                    st.x = super::super::blendspace::smooth(st.x, tx, dt, cfg.space.x_axis.smoothing_time);
+                    st.y = super::super::blendspace::smooth(
                         st.y,
                         ty,
                         dt,
@@ -1762,6 +1762,31 @@ impl GraphInstance {
         }
     }
 
+    /// What the state machines here and in nested graphs are doing.
+    pub fn live(&self, out: &mut Live) {
+        for (node, state) in self.program.nodes.iter().zip(&self.states) {
+            match (state, &node.kind) {
+                (NodeState::Machine(m), NodeKind::StateMachine(def)) => m.live(def, out),
+                (NodeState::Layer(i), _) => i.live(out),
+                _ => {}
+            }
+        }
+    }
+
+    /// How far the main clip is, 0 to 1.
+    pub fn progress(&self) -> Option<f32> {
+        let n = self.program.primary_player?;
+        match (&self.program.nodes[n].kind, &self.states[n]) {
+            (NodeKind::SequencePlayer(cfg), NodeState::Seq(st)) => {
+                Some((st.position / (cfg.clip.duration as f64).max(1e-6)).clamp(0.0, 1.0) as f32)
+            }
+            (NodeKind::BlendSpacePlayer(_), NodeState::Space(st)) => {
+                Some(st.phase.rem_euclid(1.0) as f32)
+            }
+            _ => None,
+        }
+    }
+
     /// Latest Pose Search query records of this graph and nested graphs.
     pub fn search_history(&self, out: &mut Vec<SearchRecord>) {
         for state in &self.states {
@@ -1775,14 +1800,6 @@ impl GraphInstance {
 }
 
 // ---- helpers ----------------------------------------------------------------------
-
-fn smooth(current: f32, target: f32, dt: f32, time: f32) -> f32 {
-    if time <= 1e-6 {
-        return target;
-    }
-    let k = 1.0 - (-3.0 * dt / time).exp();
-    current + (target - current) * k
-}
 
 fn sample_loops(cfg: &SpaceCfg, sample: &super::super::blendspace::CompiledSample) -> bool {
     match sample.looping {

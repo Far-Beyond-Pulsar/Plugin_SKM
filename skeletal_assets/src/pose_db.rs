@@ -373,22 +373,27 @@ impl PoseDbAsset {
     }
 
     /// Hash of every setting that changes the built index. Display name, search
-    /// settings and unknown fields are excluded: editing them never forces a
-    /// rebuild. Disabled sources are excluded too.
+    /// settings, channel weights, cost biases and unknown fields are excluded:
+    /// they apply when searching, so editing them never forces a rebuild.
+    /// Disabled sources are excluded too.
     pub fn settings_hash(&self) -> String {
         #[derive(Serialize)]
         struct Canonical<'a> {
             skeleton: Option<&'a str>,
-            sources: Vec<&'a PoseDbSource>,
-            channels: &'a [FeatureChannel],
+            sources: Vec<PoseDbSource>,
+            channels: Vec<FeatureChannel>,
             sampling: &'a Sampling,
         }
-        let mut sources: Vec<&PoseDbSource> = self.sources.iter().filter(|s| s.enabled).collect();
+        let mut sources: Vec<PoseDbSource> =
+            self.sources.iter().filter(|s| s.enabled).cloned().collect();
         sources.sort_by(|a, b| a.id.cmp(&b.id));
+        sources.iter_mut().for_each(|s| s.cost_bias = 0.0);
+        let mut channels = self.channels.clone();
+        channels.iter_mut().for_each(|c| c.weight = 0.0);
         let canonical = Canonical {
             skeleton: self.skeleton.as_ref().map(|s| s.as_str()),
             sources,
-            channels: &self.channels,
+            channels,
             sampling: &self.sampling,
         };
         sha256_hex(&serde_json::to_vec(&canonical).unwrap_or_default())
@@ -482,6 +487,46 @@ pub fn check_index(bytes: &[u8], key: &IndexKey) -> IndexState {
     } else {
         IndexState::Stale { found }
     }
+}
+
+/// The stored payload of `database` for the key `hash`, if there is one.
+pub fn load_index(project_root: &Path, database: &str, hash: &str) -> Option<Vec<u8>> {
+    let id = AssetRef::parse(database)?;
+    let key = IndexKey {
+        builder_version: INDEX_BUILDER_VERSION,
+        hash: hash.to_string(),
+    };
+    let path = derived_index_path(project_root, &id, &key);
+    match check_index(&engine_fs::virtual_fs::read_file(&path).ok()?, &key) {
+        IndexState::Current(payload) => Some(payload),
+        IndexState::Stale { .. } | IndexState::Corrupt => None,
+    }
+}
+
+/// Store a payload. A database keeps one index: those of its earlier settings
+/// are deleted, so editing it does not fill the disk.
+pub fn store_index(
+    project_root: &Path,
+    database: &str,
+    hash: &str,
+    payload: &[u8],
+) -> anyhow::Result<()> {
+    let id = AssetRef::parse(database).ok_or_else(|| anyhow::anyhow!("not a database id"))?;
+    let key = IndexKey {
+        builder_version: INDEX_BUILDER_VERSION,
+        hash: hash.to_string(),
+    };
+    let path = derived_index_path(project_root, &id, &key);
+    let folder = path.parent().expect("a file in the cache folder");
+    engine_fs::virtual_fs::create_dir_all(folder)?;
+    engine_fs::virtual_fs::write_file_atomically(&path, &encode_index(&key, payload))?;
+    let mine = format!("{database}-");
+    for old in engine_fs::virtual_fs::list_dir(folder)? {
+        if old.name.starts_with(&mine) && old.name.ends_with(".bin") && folder.join(&old.name) != path {
+            let _ = engine_fs::virtual_fs::delete_path(&folder.join(&old.name));
+        }
+    }
+    Ok(())
 }
 
 crate::asset_file_io!(PoseDbAsset, load_pose_db, save_pose_db);

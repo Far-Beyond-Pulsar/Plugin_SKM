@@ -11,12 +11,17 @@ use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
 
+use crate::animation::{BoneTrack, Keyframe};
+use crate::assets::AnimSeqAsset;
+use crate::ids::{AnimSequenceId, SkeletonId};
 use crate::diagnostics::Diagnostic;
 use crate::ik_retarget::IkRetargetAsset;
+use crate::math::Transform;
 use crate::retarget::{
     RetargetPose, RetargetProfileAsset, RootScale, RotationMode, TranslationMode,
 };
 
+use super::clip::CompiledClip;
 use super::ik::Effector;
 use super::ikrig::{CompiledIkRig, GoalSet};
 use super::pose::{slerp_short, BoneTransform, Pose, RootMotion, RuntimeSkeleton};
@@ -367,6 +372,62 @@ impl RetargetPlan {
         plan.target_rig = Some(target_rig);
         plan.source_rig = Some(source_rig);
         plan
+    }
+
+    /// Both characters as retargeting sees them at rest.
+    pub fn rest_poses(&self) -> (Pose, Pose) {
+        let pose = |bones: &Vec<BoneTransform>| Pose::from_bones(bones.clone());
+        (pose(&self.src_pose), pose(&self.tgt_pose))
+    }
+
+    /// `clip` as a new sequence of the target, one key per frame. Events and
+    /// curves come along; a bone that never moves keeps one key or none.
+    pub fn bake(&self, clip: &AnimSeqAsset, skeleton: SkeletonId, name: &str) -> AnimSeqAsset {
+        let compiled = CompiledClip::compile(clip, &self.source);
+        let fps = clip.clip.fps_clamped();
+        let frames = (clip.clip.duration * fps).round().max(1.0) as usize;
+        let mut keys: Vec<Vec<BoneTransform>> = vec![Vec::with_capacity(frames + 1); self.target.len()];
+        let time = |frame: usize| (frame as f32 / fps).min(clip.clip.duration);
+        for frame in 0..=frames {
+            let pose = self.retarget(&compiled.sample(&self.source, time(frame)));
+            for (all, bone) in keys.iter_mut().zip(pose.bones) {
+                all.push(bone);
+            }
+        }
+        let same = |a: &BoneTransform, b: &BoneTransform| {
+            a.translation.abs_diff_eq(b.translation, 1e-5)
+                && a.scale.abs_diff_eq(b.scale, 1e-5)
+                && a.rotation.dot(b.rotation).abs() > 1.0 - 1e-7
+        };
+        let mut out = clip.clone();
+        out.id = AnimSequenceId::new();
+        out.skeleton = Some(skeleton);
+        out.preview_mesh = None;
+        out.clip.name = name.to_string();
+        out.clip.tracks = Vec::new();
+        // The source names a bone the target may not have.
+        out.features.root_motion.source_bone = None;
+        for (i, mut all) in keys.into_iter().enumerate() {
+            if all.iter().all(|k| same(k, &all[0])) {
+                if same(&all[0], &self.target.bind[i]) {
+                    continue;
+                }
+                all.truncate(1);
+            }
+            let key = |(frame, b): (usize, &BoneTransform)| {
+                let rotation = b.rotation.to_array();
+                let to = Transform::from_trs(b.translation.to_array(), rotation, b.scale.to_array());
+                Keyframe {
+                    rotation_quaternion: Some(rotation),
+                    ..Keyframe::linear(time(frame), to)
+                }
+            };
+            out.clip.tracks.push(BoneTrack {
+                bone_id: self.target.ids[i].clone(),
+                keyframes: all.iter().enumerate().map(key).collect(),
+            });
+        }
+        out
     }
 
     /// The auto root scale (target size over source size).

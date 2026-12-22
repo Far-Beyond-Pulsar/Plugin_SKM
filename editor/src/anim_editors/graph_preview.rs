@@ -15,7 +15,7 @@ use pulsar_reflection::{
     BlendSpaceAssetKind, IkRetargeterAssetKind, IkRigAssetKind, PoseDatabaseAssetKind,
     RetargetProfileAssetKind, SkeletonAssetKind,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use skeletal_assets::anim_graph::catalogue::ParamType;
 use skeletal_assets::anim_graph::AnimationGraphAsset;
 use skeletal_assets::assets::{AnimSeqAsset, SkeletonAsset};
@@ -24,20 +24,24 @@ use skeletal_assets::diagnostics::{has_errors, Diagnostic};
 use skeletal_assets::ik_retarget::IkRetargetAsset;
 use skeletal_assets::ik_rig::IkRigAsset;
 use skeletal_assets::montage::AnimationMontageAsset;
-use skeletal_assets::pose_db::PoseDbAsset;
+use skeletal_assets::pose_db::{self, PoseDbAsset};
 use skeletal_assets::retarget::RetargetProfileAsset;
 use skeletal_assets::runtime::anim_instance::{AnimInstance, TimeStep, UpdateMode};
 use skeletal_assets::runtime::graph::compile::{compile_graph, AssetSource};
 use skeletal_assets::runtime::graph::Value as RuntimeValue;
-use skeletal_assets::runtime::pose::RuntimeSkeleton;
+use skeletal_assets::runtime::graph::machine::Live;
+use skeletal_assets::runtime::pose::Pose;
 
 use super::refs::ProjectRefIndex;
-use super::skeleton_proj::SkeletonProjection;
+use crate::core::asset_index;
+type Loaded = Option<Arc<dyn Any + Send + Sync>>;
 
 /// Loads the assets a graph references from the project, caching each by id.
 pub struct ProjectAssets {
     root: PathBuf,
-    cache: Mutex<HashMap<(String, String), Option<Arc<dyn Any + Send + Sync>>>>,
+    /// With the revision that was read: an asset that changed, or that was
+    /// missing and now exists, is read again.
+    cache: Mutex<HashMap<(String, String), (u64, Loaded)>>,
 }
 
 impl ProjectAssets {
@@ -55,15 +59,17 @@ impl ProjectAssets {
         parse: fn(&str) -> Option<T>,
     ) -> Option<Arc<T>> {
         let key = (kind.to_string(), id.to_string());
-        if let Some(hit) = self.cache.lock().ok()?.get(&key) {
-            return hit.clone().and_then(|a| a.downcast::<T>().ok());
+        let now = asset_index::revision(kind, id);
+        let known = self.cache.lock().ok()?.get(&key).cloned();
+        if let Some((_, hit)) = known.filter(|(at, _)| *at == now) {
+            return hit.and_then(|a| a.downcast::<T>().ok());
         }
         let loaded = (|| {
             let path = ProjectRefIndex::new(&self.root).locate_path(kind, id)?;
             let text = String::from_utf8(engine_fs::virtual_fs::read_file(&path).ok()?).ok()?;
             parse(&text).map(|v| Arc::new(v) as Arc<dyn Any + Send + Sync>)
         })();
-        self.cache.lock().ok()?.insert(key, loaded.clone());
+        self.cache.lock().ok()?.insert(key, (now, loaded.clone()));
         loaded.and_then(|a| a.downcast::<T>().ok())
     }
 }
@@ -112,25 +118,38 @@ impl AssetSource for ProjectAssets {
             PoseDbAsset::parse(t).ok()
         })
     }
-}
-
-/// A snapshot of what the runtime reports after the latest advance.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PreviewReport {
-    pub trace: Vec<String>,
-    pub curves: Vec<(String, f32)>,
-    pub root_motion_translation: [f32; 3],
-    pub time: f32,
+    fn cached_pose_index(&self, database: &str, key: &str) -> Option<Vec<u8>> {
+        pose_db::load_index(&self.root, database, key)
+    }
+    fn store_pose_index(&self, database: &str, key: &str, payload: &[u8]) {
+        if let Err(error) = pose_db::store_index(&self.root, database, key, payload) {
+            tracing::warn!(%error, database, "could not store the derived pose index");
+        }
+    }
 }
 
 pub struct GraphPreview {
     instance: AnimInstance,
-    projection: SkeletonProjection,
-    runtime: Arc<RuntimeSkeleton>,
     pub time: f32,
 }
 
 impl GraphPreview {
+    /// Take an edited graph and go on from where the preview is.
+    pub fn update(
+        &mut self,
+        asset: &AnimationGraphAsset,
+        source: &dyn AssetSource,
+    ) -> Result<(), Vec<Diagnostic>> {
+        let output = compile_graph(asset, source);
+        let graph = output.graph.filter(|_| !has_errors(&output.diagnostics));
+        let Some(graph) = graph else {
+            return Err(output.diagnostics);
+        };
+        self.instance
+            .set_graph(graph)
+            .map_err(|e| vec![Diagnostic::error("preview.instance", e)])
+    }
+
     /// Compile `asset` against `source` and make a transient instance of it.
     pub fn build(
         asset: &AnimationGraphAsset,
@@ -146,15 +165,12 @@ impl GraphPreview {
                         .repair("Pick the graph's skeleton"),
                 ]
             })?;
-        let skeleton = source
-            .skeleton(&skeleton_id)
-            .ok_or_else(|| {
-                vec![Diagnostic::error(
-                    "preview.skeleton_unavailable",
-                    "The graph's skeleton could not be loaded",
-                )]
-            })?
-            .skeleton();
+        source.skeleton(&skeleton_id).ok_or_else(|| {
+            vec![Diagnostic::error(
+                "preview.skeleton_unavailable",
+                "The graph's skeleton could not be loaded",
+            )]
+        })?;
         let output = compile_graph(asset, source);
         let Some(graph) = output.graph else {
             return Err(output.diagnostics);
@@ -162,15 +178,12 @@ impl GraphPreview {
         if has_errors(&output.diagnostics) {
             return Err(output.diagnostics);
         }
-        let runtime = graph.skeleton.clone();
-        let mut instance = AnimInstance::new(runtime.clone());
+        let mut instance = AnimInstance::new(graph.skeleton.clone());
         instance
             .set_graph(graph)
             .map_err(|e| vec![Diagnostic::error("preview.instance", e)])?;
         Ok(Self {
-            projection: SkeletonProjection::new(&skeleton),
             instance,
-            runtime,
             time: 0.0,
         })
     }
@@ -199,15 +212,16 @@ impl GraphPreview {
     }
 
     /// The preview's parameters with their current values.
+    #[cfg(test)]
     pub fn parameters(&self) -> Vec<(String, ParamType, Value)> {
         self.instance
             .parameters()
             .map(|(n, t, v)| {
                 let json = match v {
-                    RuntimeValue::Float(f) => json!(f),
-                    RuntimeValue::Int(i) => json!(i),
-                    RuntimeValue::Bool(b) => json!(b),
-                    RuntimeValue::Vector(v) => json!([v.x, v.y, v.z]),
+                    RuntimeValue::Float(f) => Value::from(*f),
+                    RuntimeValue::Int(i) => Value::from(*i),
+                    RuntimeValue::Bool(b) => Value::from(*b),
+                    RuntimeValue::Vector(v) => Value::from(vec![v.x, v.y, v.z]),
                     RuntimeValue::Transform(_) => Value::Null,
                 };
                 (n.to_string(), t, json)
@@ -229,27 +243,13 @@ impl GraphPreview {
         self.time += dt;
     }
 
-    /// The skeleton posed by the instance's latest pose.
-    pub fn projection(&self) -> SkeletonProjection {
-        self.projection
-            .with_pose(&self.runtime, &self.instance.pose().bones)
+    pub fn pose(&self) -> &Pose {
+        self.instance.pose()
     }
 
-    pub fn report(&self) -> PreviewReport {
-        let mut curves: Vec<(String, f32)> = self
-            .instance
-            .curves()
-            .iter()
-            .map(|(k, v)| (k.clone(), *v))
-            .collect();
-        curves.sort_by(|a, b| a.0.cmp(&b.0));
-        let rm = self.instance.report.root_motion.translation;
-        PreviewReport {
-            trace: self.instance.report.trace.clone(),
-            curves,
-            root_motion_translation: [rm.x, rm.y, rm.z],
-            time: self.time,
-        }
+    /// What the state machines are doing now.
+    pub fn live(&self) -> Live {
+        self.instance.live()
     }
 }
 
@@ -257,7 +257,6 @@ impl GraphPreview {
 mod tests {
     use super::super::anim_graph_model::AnimGraphModel;
     use super::super::ik_rig_model::tests::skeleton;
-    use super::super::skeleton_proj::tests::leg;
     use super::super::store::MemStore;
     use super::*;
     use serde_json::json;
@@ -299,7 +298,7 @@ mod tests {
     }
 
     fn fixture() -> (Mem, AnimationGraphAsset) {
-        let sk = Arc::new(SkeletonAsset::new(leg()));
+        let sk = Arc::new(SkeletonAsset::new(skeleton()));
         let seq = Arc::new(AnimSeqAsset::new(
             Some(sk.id.clone()),
             AnimationClip::bind_pose(),
@@ -327,7 +326,6 @@ mod tests {
             .id
             .clone();
         model.connect((&player, "pose"), (&out, "pose")).unwrap();
-        let _ = skeleton();
         (
             Mem {
                 skeleton: sk,
@@ -341,16 +339,10 @@ mod tests {
     fn a_valid_graph_compiles_runs_and_reports_through_the_real_runtime() {
         let (source, asset) = fixture();
         let mut preview = GraphPreview::build(&asset, &source).expect("compiles");
-        let before = preview.projection();
         preview.advance(0.1, false);
         preview.advance(0.1, true);
         assert!((preview.time - 0.2).abs() < 1e-5);
-        assert_eq!(preview.projection().bones.len(), before.bones.len());
-        assert!(preview
-            .report()
-            .root_motion_translation
-            .iter()
-            .all(|v| v.is_finite()));
+        assert_eq!(preview.pose().bones.len(), source.skeleton.skeleton().bones.len());
     }
 
     #[test]

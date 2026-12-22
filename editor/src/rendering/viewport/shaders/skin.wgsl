@@ -31,7 +31,8 @@ fn vs_skin(input: SkinVertexIn) -> MeshVertexOut {
     out.clip_pos = clip;
     out.normal = posed.normal;
     out.color = skin.color;
-    if skin.params.y != 0u { out.color = skin_weight_color(posed.weight); }
+    if skin.params.y == 1u { out.color = skin_weight_color(posed.weight); }
+    if skin.params.y == 2u { out.color = mix(skin.color, skin.tint, clamp(posed.weight, 0.0, 1.0)); }
     out.world = posed.position;
     out.glow = 0.0;
     return out;

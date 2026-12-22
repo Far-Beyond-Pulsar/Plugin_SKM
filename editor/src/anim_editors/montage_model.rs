@@ -19,32 +19,9 @@ use skeletal_assets::montage::{
 use skeletal_assets::notifies::{NotifyTarget, NotifyValue};
 
 use super::document::AnimDocument;
-use super::notify_edit::{
-    lane_layout, LaneEntry, LaneMetrics, LanePlacement, NotifyKind, NotifyView,
-};
+use super::notify_edit::NotifyView;
 use super::selection::AnimSelection;
 use super::store::DocStore;
-
-/// A drawn link from one section to the section it plays next.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SectionLink {
-    pub from: String,
-    pub to: String,
-    pub from_time: f32,
-    pub to_time: f32,
-    /// The link goes back in time (a loop).
-    pub backwards: bool,
-}
-
-/// What a slot track contributes at a montage time.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ActiveSegment {
-    pub track: String,
-    pub slot: String,
-    pub segment: String,
-    /// Time inside the source clip.
-    pub clip_time: f32,
-}
 
 pub struct MontageModel {
     pub doc: AnimDocument<AnimationMontageAsset>,
@@ -260,19 +237,35 @@ impl MontageModel {
 
     // ---- segments -------------------------------------------------------
 
+    /// Where the last segment of a track ends.
+    #[cfg(test)]
+    pub fn track_end(&self, track: &str) -> f32 {
+        let track = self.asset().tracks.iter().find(|t| t.id == track);
+        track
+            .into_iter()
+            .flat_map(|t| &t.segments)
+            .map(|s| self.segment_span(s).1)
+            .fold(0.0, f32::max)
+    }
+
     /// Append a segment to a track, after the last segment on it.
+    #[cfg(test)]
     pub fn add_segment(
         &mut self,
         track: &str,
         sequence: Option<AssetRef<AnimationSequenceAssetKind>>,
     ) -> Result<String, String> {
+        self.add_segment_at(track, sequence, self.track_end(track))
+    }
+
+    pub fn add_segment_at(
+        &mut self,
+        track: &str,
+        sequence: Option<AssetRef<AnimationSequenceAssetKind>>,
+        start: f32,
+    ) -> Result<String, String> {
         let index = self.track_index(track).ok_or("no such track")?;
-        let start = self.asset().tracks[index]
-            .segments
-            .iter()
-            .map(|s| self.segment_span(s).1)
-            .fold(0.0, f32::max);
-        let segment = MontageSegment::new(sequence, start);
+        let segment = MontageSegment::new(sequence, start.max(0.0));
         let id = segment.id.clone();
         self.doc
             .apply("Add segment", |a| a.tracks[index].segments.push(segment));
@@ -375,44 +368,6 @@ impl MontageModel {
 
     pub fn end_gesture(&mut self) {
         self.doc.end_gesture();
-    }
-
-    /// Change a segment's order within its track and repack the segments back
-    /// to back from the first segment's start (a ripple reorder).
-    pub fn reorder_segment(&mut self, segment: &str, new_index: usize) -> bool {
-        let Some((t, s)) = self.locate_segment(segment) else {
-            return false;
-        };
-        let count = self.asset().tracks[t].segments.len();
-        let new_index = new_index.min(count - 1);
-        if new_index == s {
-            return false;
-        }
-        let spans: Vec<f32> = self.asset().tracks[t]
-            .segments
-            .iter()
-            .map(|g| self.segment_span(g))
-            .map(|(a, b)| b - a)
-            .collect();
-        let origin = self.asset().tracks[t]
-            .segments
-            .iter()
-            .map(|g| g.start)
-            .fold(f32::MAX, f32::min);
-        let mut order: Vec<usize> = (0..count).collect();
-        let moved = order.remove(s);
-        order.insert(new_index, moved);
-        self.doc.apply("Reorder segment", |a| {
-            let old = std::mem::take(&mut a.tracks[t].segments);
-            let mut at = origin;
-            for i in order {
-                let mut seg = old[i].clone();
-                seg.start = at;
-                at += spans[i];
-                a.tracks[t].segments.push(seg);
-            }
-        });
-        true
     }
 
     /// Trim the source clip range of a segment. `clip_end: None` plays to the
@@ -540,29 +495,34 @@ impl MontageModel {
         true
     }
 
-    /// Split a segment at a montage time into two segments that play the same
-    /// clip range back to back.
-    pub fn split_segment(&mut self, segment: &str, at: f32) -> Result<String, String> {
-        let (t, s) = self.locate_segment(segment).ok_or("no such segment")?;
-        let seg = self.asset().tracks[t].segments[s].clone();
-        let (start, end) = self.segment_span(&seg);
-        if seg.loop_count != 1 {
-            return Err("a looping segment cannot be split; set loops to 1 first".into());
+    /// Cut every segment under a montage time in two, playing the same clip range
+    /// back to back. Returns the new second halves.
+    pub fn split_at(&mut self, at: f32) -> Result<Vec<String>, String> {
+        let mut cuts = Vec::new();
+        for (t, track) in self.asset().tracks.iter().enumerate() {
+            for (s, seg) in track.segments.iter().enumerate() {
+                let (start, end) = self.segment_span(seg);
+                if seg.loop_count == 1 && at > start + 1e-3 && at < end - 1e-3 {
+                    let clip_at = seg.clip_start + (at - start) * seg.play_rate;
+                    let mut second = MontageSegment::new(seg.sequence.clone(), at);
+                    second.clip_start = clip_at;
+                    second.clip_end = seg.clip_end;
+                    second.play_rate = seg.play_rate;
+                    cuts.push((t, s, clip_at, second));
+                }
+            }
         }
-        if !(at > start + 1e-3 && at < end - 1e-3) {
-            return Err("split inside the segment".into());
+        if cuts.is_empty() {
+            return Err("Move the playhead over a clip that plays once to split it.".into());
         }
-        let clip_at = seg.clip_start + (at - start) * seg.play_rate;
-        let mut second = MontageSegment::new(seg.sequence.clone(), at);
-        second.clip_start = clip_at;
-        second.clip_end = seg.clip_end;
-        second.play_rate = seg.play_rate;
-        let id = second.id.clone();
-        self.doc.apply("Split segment", |a| {
-            a.tracks[t].segments[s].clip_end = Some(clip_at);
-            a.tracks[t].segments.insert(s + 1, second);
+        let ids = cuts.iter().map(|c| c.3.id.clone()).collect();
+        self.doc.apply("Split clips", |a| {
+            for (t, s, clip_at, second) in cuts.into_iter().rev() {
+                a.tracks[t].segments[s].clip_end = Some(clip_at);
+                a.tracks[t].segments.insert(s + 1, second);
+            }
         });
-        Ok(id)
+        Ok(ids)
     }
 
     // ---- sections -------------------------------------------------------
@@ -578,6 +538,7 @@ impl MontageModel {
             .unwrap_or_else(|| base.to_string())
     }
 
+    #[cfg(test)]
     pub fn add_section(&mut self, name: &str, start: f32) -> String {
         let name = self.unique_section_name(if name.trim().is_empty() {
             "Section"
@@ -667,10 +628,11 @@ impl MontageModel {
             return false;
         };
         self.doc.apply("Delete section", |a| {
-            a.sections.remove(i);
+            // What played it goes on to what it played.
+            let gone = a.sections.remove(i);
             for s in &mut a.sections {
                 if s.next.as_deref() == Some(id) {
-                    s.next = None;
+                    s.next = gone.next.clone().filter(|n| n != id);
                 }
             }
         });
@@ -680,25 +642,47 @@ impl MontageModel {
         true
     }
 
-    /// Links to draw between section markers.
-    pub fn section_links(&self) -> Vec<SectionLink> {
+    /// Sections in time order: index into the asset, start and end.
+    pub fn section_spans(&self) -> Vec<(usize, f32, f32)> {
         let sections = &self.asset().sections;
-        sections
+        let mut order: Vec<usize> = (0..sections.len()).collect();
+        order.sort_by(|a, b| sections[*a].start.total_cmp(&sections[*b].start));
+        let end = self.length();
+        order
             .iter()
-            .filter_map(|s| {
-                let next = s
-                    .next
-                    .as_ref()
-                    .and_then(|n| sections.iter().find(|o| &o.id == n))?;
-                Some(SectionLink {
-                    from: s.id.clone(),
-                    to: next.id.clone(),
-                    from_time: s.start,
-                    to_time: next.start,
-                    backwards: next.start <= s.start,
-                })
+            .enumerate()
+            .map(|(n, &i)| {
+                let next = order.get(n + 1).map_or(end, |o| sections[*o].start);
+                (i, sections[i].start, next.max(sections[i].start))
             })
             .collect()
+    }
+
+    /// Start a section at a time: it takes over what the section before it
+    /// played next, so the montage still plays through.
+    pub fn cut_section(&mut self, at: f32) -> Result<String, String> {
+        let spans = self.section_spans();
+        if spans.iter().any(|s| (s.1 - at).abs() < 0.02) {
+            return Err("A section already starts here.".into());
+        }
+        let section = MontageSection {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: self.unique_section_name("Section"),
+            start: at.max(0.0),
+            next: None,
+            extra: Default::default(),
+        };
+        let id = section.id.clone();
+        let before = spans.iter().rev().find(|s| s.1 < at).map(|s| s.0);
+        self.doc.apply("Add section", |a| {
+            let mut section = section;
+            if let Some(before) = before.and_then(|i| a.sections.get_mut(i)) {
+                section.next = before.next.replace(section.id.clone());
+            }
+            a.sections.push(section);
+        });
+        self.selection = AnimSelection::MontageSection { id: id.clone() };
+        Ok(id)
     }
 
     /// Section names in play order from `from`.
@@ -876,6 +860,7 @@ impl MontageModel {
         })
     }
 
+    #[cfg(test)]
     pub fn add_notify(&mut self, name: &str, time: f32) -> String {
         let id = self.notify_edit("Add notify", None, |v, limit| {
             let id = v.add_notify(name, time, limit);
@@ -885,6 +870,7 @@ impl MontageModel {
         id
     }
 
+    #[cfg(test)]
     pub fn add_notify_state(&mut self, name: &str, start: f32, end: f32) -> String {
         let id = self.notify_edit("Add notify state", None, |v, limit| {
             let id = v.add_state(name, start, end, limit);
@@ -894,6 +880,7 @@ impl MontageModel {
         id
     }
 
+    #[cfg(test)]
     pub fn move_notify(&mut self, id: &str, time: f32) -> bool {
         self.notify_edit("Move notify", Some(&format!("nmove:{id}")), |v, limit| {
             let c = v.move_to(id, time, limit);
@@ -901,6 +888,7 @@ impl MontageModel {
         })
     }
 
+    #[cfg(test)]
     pub fn resize_notify_state(&mut self, id: &str, start: Option<f32>, end: Option<f32>) -> bool {
         self.notify_edit(
             "Resize notify state",
@@ -912,64 +900,7 @@ impl MontageModel {
         )
     }
 
-    pub fn lane(&self, metrics: &LaneMetrics) -> (Vec<LanePlacement>, usize) {
-        let a = self.asset();
-        let mut entries: Vec<LaneEntry> = a
-            .notifies
-            .iter()
-            .map(|n| LaneEntry {
-                id: n.id.clone(),
-                kind: NotifyKind::Notify,
-                start: n.time,
-                end: n.time,
-                label_chars: n.name.chars().count(),
-            })
-            .collect();
-        entries.extend(a.notify_states.iter().map(|s| LaneEntry {
-            id: s.id.clone(),
-            kind: NotifyKind::State,
-            start: s.start,
-            end: s.end,
-            label_chars: s.name.chars().count(),
-        }));
-        lane_layout(&entries, metrics)
-    }
-
     // ---- preview data ----------------------------------------------------
-
-    /// Segments that play at montage time `t`, with their clip time. This is the
-    /// authored layout; the animated preview itself runs the real montage
-    /// runtime on a transient component.
-    pub fn active_segments(&self, t: f32) -> Vec<ActiveSegment> {
-        let mut out = Vec::new();
-        for track in &self.asset().tracks {
-            for seg in &track.segments {
-                let (start, end) = self.segment_span(seg);
-                if t >= start && t < end {
-                    let into = (t - start) * seg.play_rate;
-                    let clip_len = seg
-                        .sequence
-                        .as_ref()
-                        .and_then(|q| self.duration_of(q))
-                        .map_or(f32::MAX, |d| {
-                            seg.clip_end.unwrap_or(d).min(d) - seg.clip_start
-                        });
-                    let local = if clip_len > 0.0 && clip_len < f32::MAX {
-                        into % clip_len
-                    } else {
-                        into
-                    };
-                    out.push(ActiveSegment {
-                        track: track.id.clone(),
-                        slot: track.slot.clone(),
-                        segment: seg.id.clone(),
-                        clip_time: seg.clip_start + local,
-                    });
-                }
-            }
-        }
-        out
-    }
 
     pub fn validation(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
@@ -1219,27 +1150,16 @@ mod tests {
     }
 
     #[test]
-    fn segments_move_between_tracks_and_reorder_with_ripple() {
+    fn segments_move_between_tracks() {
         let (mut m, _) = model();
         let t1 = m.add_track("UpperBody", "DefaultGroup").unwrap();
         let t2 = m.add_track("LowerBody", "DefaultGroup").unwrap();
-        let (a, b, c) = (seq(&mut m, 1.0), seq(&mut m, 2.0), seq(&mut m, 0.5));
-        let s1 = m.add_segment(&t1, Some(a)).unwrap();
+        let (a, b) = (seq(&mut m, 1.0), seq(&mut m, 2.0));
+        m.add_segment(&t1, Some(a)).unwrap();
         let s2 = m.add_segment(&t1, Some(b)).unwrap();
-        let s3 = m.add_segment(&t1, Some(c)).unwrap();
-        assert!(m.reorder_segment(&s3, 0));
-        let order: Vec<_> = m.asset().tracks[0]
-            .segments
-            .iter()
-            .map(|s| (s.id.clone(), s.start))
-            .collect();
-        assert_eq!(
-            order,
-            vec![(s3.clone(), 0.0), (s1.clone(), 0.5), (s2.clone(), 1.5)]
-        );
         assert!(m.move_segment(&s2, 0.0, Some(&t2), false));
         assert_eq!(m.asset().tracks[1].segments.len(), 1);
-        assert_eq!(m.asset().tracks[0].segments.len(), 2);
+        assert_eq!(m.asset().tracks[0].segments.len(), 1);
         assert_eq!(
             m.selection,
             AnimSelection::MontageSegment { track: t2, id: s2 }
@@ -1252,8 +1172,8 @@ mod tests {
         let t = m.add_track("UpperBody", "DefaultGroup").unwrap();
         let a = seq(&mut m, 2.0);
         let s1 = m.add_segment(&t, Some(a)).unwrap();
-        assert!(m.split_segment(&s1, 5.0).is_err());
-        let s2 = m.split_segment(&s1, 0.5).unwrap();
+        assert!(!s1.is_empty() && m.split_at(5.0).is_err());
+        let s2 = m.split_at(0.5).unwrap().remove(0);
         let segs = &m.asset().tracks[0].segments;
         assert_eq!(
             (segs[0].clip_end, segs[1].clip_start, segs[1].start),
@@ -1294,9 +1214,6 @@ mod tests {
             ["Start", "Reload", "End"],
             "a loop is walked once"
         );
-        let links = m.section_links();
-        assert_eq!(links.len(), 3);
-        assert!(links.iter().find(|l| l.from == end).unwrap().backwards);
         assert!(m.rename_section(&end, "Reload").is_err());
         m.rename_section(&end, "Finish").unwrap();
         assert!(m.delete_section(&reload));
@@ -1308,6 +1225,21 @@ mod tests {
             "links to a deleted section are cleared"
         );
         m.link_section(&start, None).unwrap();
+    }
+
+    #[test]
+    fn a_section_cut_into_another_keeps_the_montage_playing_through() {
+        let (mut m, _) = model();
+        let start = m.add_section("Start", 0.0);
+        let end = m.add_section("End", 1.0);
+        m.link_section(&start, Some(&end)).unwrap();
+        assert!(m.cut_section(0.01).is_err(), "one already starts there");
+        let middle = m.cut_section(0.5).unwrap();
+        assert_eq!(m.play_order(&start), ["Start", "Section", "End"]);
+        let order: Vec<f32> = m.section_spans().iter().map(|s| s.1).collect();
+        assert_eq!(order, [0.0, 0.5, 1.0]);
+        m.delete_section(&middle);
+        assert_eq!(m.play_order(&start), ["Start", "End"]);
     }
 
     #[test]
@@ -1363,25 +1295,8 @@ mod tests {
             .set_notify_field(&n, "bad name", NotifyValue::Bool(true))
             .is_err());
         assert!(m.set_state_disabled(&s, true));
-        let (placed, rows) = m.lane(&LaneMetrics::default());
-        assert_eq!((placed.len(), rows >= 1), (2, true));
         assert!(m.delete_notify(&n) && m.selection != AnimSelection::Notify { id: n });
         // every notify field survives save and reopen
-    }
-
-    #[test]
-    fn active_segments_report_the_clip_time_for_layering() {
-        let (mut m, _) = model();
-        let t1 = m.add_track("UpperBody", "DefaultGroup").unwrap();
-        let t2 = m.add_track("LowerBody", "DefaultGroup").unwrap();
-        let (a, b) = (seq(&mut m, 2.0), seq(&mut m, 2.0));
-        let s = m.add_segment(&t1, Some(a)).unwrap();
-        m.add_segment(&t2, Some(b)).unwrap();
-        m.trim_segment(&s, 0.5, None).unwrap();
-        let at = m.active_segments(0.25);
-        assert_eq!(at.len(), 2);
-        assert!((at.iter().find(|x| x.slot == "UpperBody").unwrap().clip_time - 0.75).abs() < 1e-5);
-        assert!(m.active_segments(10.0).is_empty());
     }
 
     #[test]
