@@ -810,6 +810,8 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
         .map(|(entity, _)| entity)
         .collect();
     let meshes = helio_component::skinning::skinned_mesh_access();
+    // The meshes any animator drives: the others hold their own pose.
+    let mut animated = std::collections::HashSet::new();
     for instance in players {
         let link = world
             .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
@@ -823,6 +825,7 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
             Some((leader, (access.binding)(world, leader)))
         });
         let driven_set = driven.map(|d| d.meshes).unwrap_or_default();
+        animated.extend(driven_set.iter().copied());
         let Some(mut player) = world.get_mut::<AnimationComponent>(instance) else {
             continue;
         };
@@ -854,6 +857,9 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
         if let (Some(delta), Some((_, owner))) = (moved, link) {
             apply_root_motion(world, owner, &delta);
         }
+    }
+    if let Some(access) = meshes {
+        (access.set_animated)(world, &animated);
     }
 }
 

@@ -63,6 +63,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(SkeletalPoseAccess {
         origin: p.origin(),
         name: "animation.animator_pose",
+        of_mesh: false,
         component: pulsar_scenedb::component_id::<AnimationComponent>,
         pose: |world, instance| {
             let animator = world.get::<AnimationComponent>(instance)?;
