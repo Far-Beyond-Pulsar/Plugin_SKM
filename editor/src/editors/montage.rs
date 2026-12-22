@@ -37,6 +37,7 @@ use crate::studio::clock::{tool, transport};
 use crate::studio::fields::{Item, Num, Ui};
 use crate::studio::lanes::{LaneEv, Lanes, Row, RULER};
 use crate::studio::rig::{self, RigSlot};
+use crate::studio::reading::{unread, with_read};
 use crate::studio::shell::{edit, entry, open_asset, used_by, Kind, Shell, Studio};
 use crate::studio::stage::{Actor, Scene, Stage, StageEv, StageSpec, World};
 use crate::studio::surface::{
@@ -90,6 +91,8 @@ pub struct MontageEditor {
     time: Entity<Canvas2d<Self>>,
     lanes: Lanes,
     source: ProjectAssets,
+    /// The clips being read.
+    reading: Option<Task<()>>,
     clips: HashMap<String, Clip>,
     /// The clip playing underneath, by id. Not part of the asset.
     base: Option<(String, String)>,
@@ -159,6 +162,7 @@ impl MontageEditor {
                 time,
                 lanes: Lanes::new("Frames", 200.0),
                 source,
+                reading: None,
                 clips: HashMap::new(),
                 base: None,
                 chose_base: false,
@@ -173,7 +177,7 @@ impl MontageEditor {
                 dropping: None,
             };
             this.follow_rig(cx);
-            this.refresh();
+            this.catch_up(cx);
             this
         }))
     }
@@ -190,7 +194,7 @@ impl MontageEditor {
                 e.built = None;
                 e.clips.clear();
                 e.choose_base();
-                e.refresh();
+                e.catch_up(cx);
                 if e.rig.fresh {
                     e.stage.update(cx, |s, _| s.refit());
                 }
@@ -210,19 +214,48 @@ impl MontageEditor {
             .find(|(_, name)| name.to_lowercase().contains("idle"));
     }
 
-    /// Follow the document: its clips, the preview and the tinted bones.
-    fn refresh(&mut self) {
-        let used: Vec<String> = self
-            .model
+    /// Refresh with what is read, then again when the rest has been.
+    fn catch_up(&mut self, cx: &mut Context<Self>) {
+        self.refresh();
+        let wanted = self.unread_clips();
+        if wanted.is_empty() {
+            self.reading = None;
+            return;
+        }
+        self.reading = with_read(|e| Some(&e.source), self, wanted, cx, |e, _| {
+            e.built = None;
+            e.refresh();
+        });
+    }
+
+    /// The clips the montage and its base play.
+    fn used_clips(&self) -> Vec<String> {
+        self.model
             .asset()
             .segments()
             .filter_map(|s| Some(s.sequence.as_ref()?.as_str().to_string()))
+            .collect()
+    }
+
+    fn unread_clips(&self) -> Vec<(&'static str, String)> {
+        let base = self.base.as_ref().map(|b| b.0.clone());
+        let wanted = self
+            .used_clips()
+            .into_iter()
+            .chain(base)
+            .map(|id| (pulsar_reflection::AnimationSequenceAssetKind::KIND, id))
             .collect();
-        for id in used {
+        unread(&self.source, wanted)
+    }
+
+    /// Follow the document: its clips, the preview and the tinted bones.
+    fn refresh(&mut self) {
+        for id in self.used_clips() {
             self.know(&id);
         }
         let generation = self.model.doc.generation();
-        if self.built != Some(generation) {
+        // The preview is built once its clips are read, not before.
+        if self.built != Some(generation) && self.unread_clips().is_empty() {
             self.built = Some(generation);
             self.rebuild();
         }
@@ -231,7 +264,11 @@ impl MontageEditor {
     }
 
     fn know(&mut self, id: &str) {
-        if self.clips.contains_key(id) {
+        if self.clips.contains_key(id)
+            || !self
+                .source
+                .is_read(pulsar_reflection::AnimationSequenceAssetKind::KIND, id)
+        {
             return;
         }
         let Some(asset) = self.source.sequence(id) else {
@@ -344,7 +381,8 @@ impl MontageEditor {
                         let on = clip.as_ref().map(|c| &c.0) == now.as_ref();
                         Item::new(label, move |e: &mut Self, _, cx| {
                             e.base = clip.clone();
-                            e.rebuild();
+                            e.built = None;
+                            e.catch_up(cx);
                             e.pose();
                             cx.notify();
                         })
@@ -1886,7 +1924,7 @@ impl Studio for MontageEditor {
 
     fn after_change(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.follow_rig(cx);
-        self.refresh();
+        self.catch_up(cx);
         let (length, _) = self.span();
         let t = self.shell.clock.t;
         self.shell.clock.seek(t, length);

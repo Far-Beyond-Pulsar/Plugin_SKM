@@ -45,6 +45,13 @@ impl RigSlot {
         self.wanted = None;
     }
 
+    /// Say the character is on its way while what names it is still being read.
+    pub fn await_document(&mut self) {
+        if self.wanted.is_none() {
+            self.loading = true;
+        }
+    }
+
     /// The revision of the files this character comes from.
     fn revision_now(&self) -> u64 {
         let of = |kind, id: Option<&str>| id.map_or(0, |id| asset_index::revision(kind, id));

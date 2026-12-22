@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use editor_task_queue::{TaskDescription, TaskDuration};
 use gpui::*;
+use ui_common::in_task::InTask as _;
 use plugin_editor_api::{OpenAsset, Redo, Undo};
 use skeletal_assets::diagnostics::Diagnostic;
 use skeletal_assets::issue::Severity;
@@ -123,6 +125,9 @@ pub struct Derived {
     pub problems: Vec<Diagnostic>,
     pub used_by: Vec<Referrer>,
     pub deps: Vec<DepNode>,
+    /// The project has been read for this document at least once: until then
+    /// an empty `used_by` does not mean nothing uses it.
+    pub read: bool,
 }
 
 impl Derived {
@@ -148,6 +153,7 @@ impl Derived {
             problems,
             used_by: index.used_by(kind, id),
             deps: refs::dependency_tree(&index, kind, id, 5),
+            read: true,
         }
     }
 }
@@ -177,6 +183,9 @@ pub struct Shell<E> {
     /// The time the previews were last posed at.
     posed_at: f32,
     derived_at: Option<u64>,
+    /// The problems and referrers being worked out; replaced, and so dropped,
+    /// by a newer change.
+    deriving: Option<Task<()>>,
     workspace: Option<Entity<Workspace>>,
     live: Vec<Wake>,
     /// The transport's time, which changes every frame while playing.
@@ -206,6 +215,7 @@ impl<E: Studio> Shell<E> {
             statuses: RefCell::default(),
             posed_at: -1.0,
             derived_at: None,
+            deriving: None,
             workspace: None,
             live: Vec::new(),
             time: None,
@@ -321,12 +331,21 @@ impl<E: Studio> Render for DockView<E> {
 /// reference: until then they all seem missing.
 fn index_project<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
     let root = this.shell().root.clone();
-    if asset_index::is_indexed(&root) {
-        return;
-    }
+    let indexed = asset_index::is_indexed(&root);
     cx.spawn_in(window, async move |this, cx| {
-        let scan = async move { asset_index::ensure_indexed(&root) };
-        cx.background_executor().spawn(scan).await;
+        // Later editors read the files again: they may have changed while no
+        // editor was watching.
+        let scan = async move {
+            if indexed {
+                asset_index::refresh_descriptions(&root)
+            } else {
+                asset_index::ensure_indexed(&root);
+                true
+            }
+        };
+        if !cx.background_executor().spawn(scan).await {
+            return;
+        }
         let _ = this.update_in(cx, |this, window, cx| {
             look_again(this, window, cx);
         });
@@ -1008,20 +1027,28 @@ pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
     }
     follow_masks(this, window, cx);
     let generation = this.model().generation();
-    // Derived data waits for the end of a drag: it reads the project.
+    // Derived data waits for the end of a drag: it reads the project, in a task.
     if this.shell().derived_at != Some(generation) && !this.model().in_gesture() {
         let model = this.model();
-        let derived = Derived::read(
-            &this.shell().root,
-            model.kind(),
-            &model.asset_id(),
-            &model.asset_text(),
-            model.validation(),
+        let root = this.shell().root.clone();
+        let (kind, id) = (model.kind(), model.asset_id());
+        let (bytes, found) = (model.asset_text(), model.validation());
+        // A document just opened is what is on disk.
+        let external = this.shell().derived_at.is_some() && model.changed_on_disk();
+        let deriving = cx.in_task(
+            TaskDescription::new("Check animation asset", "animation", TaskDuration::Short),
+            move |ctx| {
+                ctx.set_phase("Reading references");
+                Derived::read(&root, kind, &id, &bytes, found)
+            },
+            |this: &mut E, derived, cx| {
+                this.shell_mut().derived = derived;
+                cx.notify();
+            },
         );
-        let external = this.model().changed_on_disk();
         let shell = this.shell_mut();
         shell.statuses.borrow_mut().clear();
-        shell.derived = derived;
+        shell.deriving = Some(deriving);
         shell.derived_at = Some(generation);
         shell.external_change |= external;
     }

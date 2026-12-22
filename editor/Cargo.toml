@@ -26,6 +26,8 @@ ui      = { workspace = true }
 plugin_editor_api = { workspace = true, features = ["editor"] }
 skeletal_assets   = { workspace = true }
 ui_common         = { workspace = true }
+# Assets are read in editor tasks.
+editor_task_queue = { workspace = true }
 engine_fs         = { workspace = true }
 # The asset reference property editors (`asset_ref_editors`) are GPUI-typed.
 pulsar_reflection = { workspace = true, features = ["prims-gpui"] }

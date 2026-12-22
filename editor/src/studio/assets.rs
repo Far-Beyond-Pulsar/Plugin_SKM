@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use pulsar_reflection::{AnimationSequenceAssetKind, AssetKind};
+use pulsar_reflection::{AnimationSequenceAssetKind, AssetKind, SkeletonAssetKind};
 use skeletal_assets::runtime::graph::compile::AssetSource;
 use ui::button::{Button, ButtonVariants};
 use ui::input::InputState;
@@ -15,10 +15,12 @@ use ui::menu::DropdownMenu;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Sizable};
 
 use super::fields;
+use super::reading::with_read;
 use super::shell::{entry, open_asset, Studio};
 use super::surface::AssetDrag;
 use crate::anim_editors::graph_preview::ProjectAssets;
 use crate::anim_editors::refs::{self, ProjectRefIndex, RefIndex};
+use crate::core::asset_index;
 use crate::core::assets::AnimSeqAsset;
 use crate::core::{evaluate_world_transforms, Skeleton, Vec3};
 use skeletal_assets::picker::Compat;
@@ -39,7 +41,12 @@ pub struct Assets {
     skeleton: Option<Skeleton>,
     pub cards: Vec<Card>,
     hover: Option<(usize, f32)>,
+    /// The skeleton and clips being read for the cards.
+    reading: Option<Task<()>>,
 }
+
+/// How many clips one read task takes, so cards fill in as they arrive.
+const BATCH: usize = 8;
 
 impl Assets {
     /// Follow the editor's skeleton.
@@ -48,10 +55,8 @@ impl Assets {
             return;
         }
         let source = ProjectAssets::new(root);
-        self.skeleton = skeleton
-            .as_deref()
-            .and_then(|id| source.skeleton(id))
-            .map(|s| s.skeleton());
+        self.skeleton = None;
+        self.reading = None;
         let mut cards: Vec<Card> = ProjectRefIndex::new(root)
             .candidates(AnimationSequenceAssetKind::KIND)
             .into_iter()
@@ -74,22 +79,35 @@ impl Assets {
         self.source = None;
     }
 
-    /// Read at most `budget` clips not read yet. Whether any are left.
-    fn load(&mut self, shown: &[usize], mut budget: usize) -> bool {
+    /// Fill the cards with what has been read. Returns what to read next, if
+    /// nothing is being read now.
+    fn take_read(&mut self, shown: &[usize]) -> Vec<(&'static str, String)> {
         let Some(source) = &self.source else {
-            return false;
+            return Vec::new();
         };
-        for i in shown {
-            let card = &mut self.cards[*i];
-            if card.clip.is_none() {
-                if budget == 0 {
-                    return true;
-                }
-                budget -= 1;
-                card.clip = Some(source.sequence(&card.id));
+        let mut wanted = Vec::new();
+        if let (None, Some(id)) = (&self.skeleton, &self.skeleton_id) {
+            if source.is_read(SkeletonAssetKind::KIND, id) {
+                self.skeleton = source.skeleton(id).map(|s| s.skeleton());
+            } else {
+                wanted.push((SkeletonAssetKind::KIND, id.clone()));
             }
         }
-        false
+        for i in shown {
+            let card = &mut self.cards[*i];
+            if card.clip.is_some() {
+                continue;
+            }
+            if source.is_read(AnimationSequenceAssetKind::KIND, &card.id) {
+                card.clip = Some(source.sequence(&card.id));
+            } else if wanted.len() < BATCH {
+                wanted.push((AnimationSequenceAssetKind::KIND, card.id.clone()));
+            }
+        }
+        if self.reading.is_some() {
+            wanted.clear();
+        }
+        wanted
     }
 }
 
@@ -256,12 +274,19 @@ pub fn gallery<E: Studio>(
     let shown: Vec<usize> = (0..assets.cards.len())
         .filter(|i| query.is_empty() || assets.cards[*i].name.to_lowercase().contains(&query))
         .collect();
-    if assets.load(&shown, 2) {
-        let me = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
-            let _ = me.update(cx, |_, cx| cx.notify());
-        });
+    let wanted = assets.take_read(&shown);
+    if !wanted.is_empty() {
+        let task = with_read(
+            |e: &E| e.shell().assets.source.as_ref(),
+            this,
+            wanted,
+            cx,
+            |e, _| e.shell_mut().assets.reading = None,
+        );
+        this.shell_mut().assets.reading = task;
     }
+    let listed = asset_index::is_indexed(&root);
+    let assets = &this.shell().assets;
     let cards: Vec<AnyElement> = shown
         .iter()
         .map(|&i| {
@@ -311,7 +336,10 @@ pub fn gallery<E: Studio>(
                         .child(
                             div()
                                 .text_color(theme.muted_foreground)
-                                .child(format!("{duration:.2} s")),
+                                .child(match card.clip {
+                                    Some(_) => format!("{duration:.2} s"),
+                                    None => "\u{2026}".to_string(),
+                                }),
                         ),
                 )
                 .child(
@@ -379,7 +407,11 @@ pub fn gallery<E: Studio>(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("No clips for this skeleton yet."),
+                            .child(if listed {
+                                "No clips for this skeleton yet."
+                            } else {
+                                "Reading clips\u{2026}"
+                            }),
                     )
                 })
                 .child(div().w_full().grid().grid_cols(2).gap_2().children(cards)),

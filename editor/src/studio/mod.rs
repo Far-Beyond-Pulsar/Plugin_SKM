@@ -6,6 +6,7 @@ pub mod clock;
 pub mod fields;
 pub mod lanes;
 pub mod model;
+pub mod reading;
 pub mod rig;
 #[macro_use]
 pub mod shell;

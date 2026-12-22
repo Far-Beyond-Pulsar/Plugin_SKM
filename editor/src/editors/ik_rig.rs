@@ -28,6 +28,7 @@ use crate::studio::bones::{self, TreeSpec};
 use crate::studio::clock::{choices, play_bar, tool, Choice};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
 use crate::studio::rig::{self, RigSlot};
+use crate::studio::reading::with_read;
 use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio};
 use crate::studio::stage::{Actor, Mark, Scene, Stage, StageEv, StageSpec, World};
 use crate::studio::surface::{alpha, hex, to_hsla, HitKey};
@@ -83,6 +84,8 @@ pub struct IkRigEditor {
     rig: RigSlot,
     stage: Entity<Stage<Self>>,
     source: ProjectAssets,
+    /// The clip being read to be tried on.
+    reading: Option<Task<()>>,
     compiled: Option<(u64, CompiledIkRig)>,
     trying: Option<Try>,
     world: World,
@@ -138,6 +141,7 @@ impl IkRigEditor {
                 rig: RigSlot::default(),
                 stage,
                 source,
+                reading: None,
                 compiled: None,
                 trying: None,
                 world: World::new(),
@@ -168,7 +172,7 @@ impl IkRigEditor {
                 let idle = assets::sequences(e)
                     .into_iter()
                     .find(|(_, name)| name.to_lowercase().contains("idle"));
-                e.try_on(idle.as_ref().map(|c| c.0.as_str()));
+                e.try_on(idle.as_ref().map(|c| c.0.as_str()), cx);
                 if e.rig.fresh {
                     e.stage.update(cx, |s, _| s.refit());
                 }
@@ -178,7 +182,15 @@ impl IkRigEditor {
     }
 
     /// Pose the character by a clip, or stand it in its reference pose.
-    fn try_on(&mut self, clip: Option<&str>) {
+    fn try_on(&mut self, clip: Option<&str>, cx: &mut Context<Self>) {
+        let id = clip.map(str::to_string);
+        let wanted = id.iter().map(|id| (pulsar_reflection::AnimationSequenceAssetKind::KIND, id.clone())).collect();
+        self.reading = with_read(|e| Some(&e.source), self, wanted, cx, move |e, _| {
+            e.wear_clip(id.as_deref())
+        });
+    }
+
+    fn wear_clip(&mut self, clip: Option<&str>) {
         let rig = self.rig.rig.clone();
         self.trying = rig.zip(clip).and_then(|(rig, id)| {
             let asset = self.source.sequence(id)?;
@@ -1139,7 +1151,7 @@ impl Studio for IkRigEditor {
         let pose = assets::pose_menu(
             self,
             self.trying.as_ref().map(|t| (t.id.clone(), t.name.clone())),
-            |e, id, _| e.try_on(id),
+            |e, id, cx| e.try_on(id, cx),
             cx,
         );
         v_flex()

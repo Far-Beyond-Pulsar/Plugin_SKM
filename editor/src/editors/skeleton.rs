@@ -32,6 +32,7 @@ use crate::studio::clock::{choices, play_bar, tool, Choice};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
 use crate::studio::model::EditorModel;
 use crate::studio::rig::{self, bind_world, RigSlot};
+use crate::studio::reading::with_read;
 use crate::studio::shell::{edit, entry, links, used_by, Kind, Shell, Studio};
 use crate::studio::stage::{
     move_in_world, rotate_in_world, Actor, Mark, Scene, Stage, StageEv, StageSpec, Tool, World,
@@ -63,6 +64,8 @@ pub struct SkeletonEditor {
     /// The mesh drawn over the bones. The bones are the document's own.
     rig: RigSlot,
     files: ProjectAssets,
+    /// The clip being read to be tried on.
+    reading: Option<Task<()>>,
     stage: Entity<Stage<Self>>,
     tab: Tab,
     /// The document's bones, for the generation they were read from.
@@ -106,6 +109,7 @@ impl SkeletonEditor {
                 shell,
                 rig: RigSlot::default(),
                 files,
+                reading: None,
                 stage,
                 tab: Tab::Bones,
                 clip: None,
@@ -164,7 +168,16 @@ impl SkeletonEditor {
         .detach();
     }
 
-    fn try_on(&mut self, clip: Option<&str>) {
+    /// Show the bones in `clip` once it is read.
+    fn try_on(&mut self, clip: Option<&str>, cx: &mut Context<Self>) {
+        let id = clip.map(str::to_string);
+        let wanted = id.iter().map(|id| (pulsar_reflection::AnimationSequenceAssetKind::KIND, id.clone())).collect();
+        self.reading = with_read(|e| Some(&e.files), self, wanted, cx, move |e, _| {
+            e.wear_clip(id.as_deref())
+        });
+    }
+
+    fn wear_clip(&mut self, clip: Option<&str>) {
         self.clip = clip.and_then(|id| Some((id.to_string(), self.files.sequence(id)?)));
         self.shell.clock.t = 0.0;
         self.shell.clock.playing = self.clip.is_some();
@@ -187,7 +200,7 @@ impl SkeletonEditor {
 
     /// Whether clips or meshes hold on to the bones' rest pose.
     fn locked(&self) -> bool {
-        !self.shell.derived.used_by.is_empty()
+        !self.shell.derived.read || !self.shell.derived.used_by.is_empty()
     }
 
     fn name(&self, bone: &str) -> String {
@@ -1243,7 +1256,7 @@ impl Studio for SkeletonEditor {
             .clip
             .as_ref()
             .map(|c| (c.0.clone(), c.1.clip.name.clone()));
-        let pose = assets::pose_menu(self, now, |e, id, _| e.try_on(id), cx);
+        let pose = assets::pose_menu(self, now, |e, id, cx| e.try_on(id, cx), cx);
         v_flex()
             .size_full()
             .child(div().flex_1().min_h_0().child(self.stage.clone()))

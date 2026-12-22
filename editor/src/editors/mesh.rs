@@ -28,6 +28,7 @@ use crate::studio::clock::play_bar;
 use crate::studio::fields::{self, Ui};
 use crate::studio::model::EditorModel;
 use crate::studio::rig::{self, bind_world, RigSlot};
+use crate::studio::reading::with_read;
 use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio};
 use crate::studio::stage::{Actor, Scene, Stage, StageEv, StageSpec, World};
 use crate::studio::surface::{hex, ORANGE};
@@ -37,6 +38,8 @@ pub struct MeshEditor {
     shell: Shell<Self>,
     rig: RigSlot,
     files: ProjectAssets,
+    /// The clip being read to be tried on.
+    reading: Option<Task<()>>,
     stage: Entity<Stage<Self>>,
     clip: Option<(String, Arc<AnimSeqAsset>)>,
     world: World,
@@ -83,6 +86,7 @@ impl MeshEditor {
                 shell,
                 rig: RigSlot::default(),
                 files,
+                reading: None,
                 stage,
                 clip: None,
                 world: World::new(),
@@ -112,7 +116,7 @@ impl MeshEditor {
             |e, cx| {
                 e.model.skeleton = e.rig.rig.as_ref().map(|r| r.skeleton.clone());
                 e.shell.recheck();
-                e.try_on(None);
+                e.try_on(None, cx);
                 if e.rig.fresh {
                     e.stage.update(cx, |s, _| s.refit());
                 }
@@ -169,7 +173,16 @@ impl MeshEditor {
         tools
     }
 
-    fn try_on(&mut self, clip: Option<&str>) {
+    /// Show the character in `clip` once it is read.
+    fn try_on(&mut self, clip: Option<&str>, cx: &mut Context<Self>) {
+        let id = clip.map(str::to_string);
+        let wanted = id.iter().map(|id| (pulsar_reflection::AnimationSequenceAssetKind::KIND, id.clone())).collect();
+        self.reading = with_read(|e| Some(&e.files), self, wanted, cx, move |e, _| {
+            e.wear_clip(id.as_deref())
+        });
+    }
+
+    fn wear_clip(&mut self, clip: Option<&str>) {
         self.clip = clip.and_then(|id| Some((id.to_string(), self.files.sequence(id)?)));
         self.shell.clock.t = 0.0;
         self.shell.clock.playing = self.clip.is_some();
@@ -485,7 +498,7 @@ impl Studio for MeshEditor {
             .clip
             .as_ref()
             .map(|c| (c.0.clone(), c.1.clip.name.clone()));
-        let pose = assets::pose_menu(self, now, |e, id, _| e.try_on(id), cx);
+        let pose = assets::pose_menu(self, now, |e, id, cx| e.try_on(id, cx), cx);
         v_flex()
             .size_full()
             .child(div().flex_1().min_h_0().child(self.stage.clone()))

@@ -52,6 +52,40 @@ impl ProjectAssets {
         }
     }
 
+    /// An empty cache of the same project, to read into off the UI thread and
+    /// [`adopt`](Self::adopt) back.
+    pub fn fork(&self) -> Self {
+        Self::new(&self.root)
+    }
+
+    /// Take over what `other` read.
+    pub fn adopt(&self, other: Self) {
+        let read = other.cache.into_inner().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.extend(read);
+        }
+    }
+
+    /// Whether asking for `(kind, id)` is answered from memory.
+    pub fn is_read(&self, kind: &str, id: &str) -> bool {
+        let now = asset_index::revision(kind, id);
+        let key = (kind.to_string(), id.to_string());
+        self.cache
+            .lock()
+            .is_ok_and(|c| c.get(&key).is_some_and(|(at, _)| *at == now))
+    }
+
+    /// Read `(kind, id)` into the cache. Only the kinds editors wait for.
+    pub fn read(&self, kind: &str, id: &str) {
+        if kind == AnimationSequenceAssetKind::KIND {
+            self.sequence(id);
+        } else if kind == SkeletonAssetKind::KIND {
+            self.skeleton(id);
+        } else if kind == IkRigAssetKind::KIND {
+            self.ik_rig(id);
+        }
+    }
+
     fn load<T: Send + Sync + 'static>(
         &self,
         kind: &str,
