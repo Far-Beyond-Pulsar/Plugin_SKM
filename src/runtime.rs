@@ -37,6 +37,8 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // An animator's events, for scripts, are the notifies its animation
     // assets declare.
     p.add(crate::event_source::source(p.origin()));
+    p.add(crate::event_source::sequence_source(p.origin()));
+    p.add(crate::event_source::legacy_sequence_slot(p.origin()));
 
     // A changed animation asset file recompiles the running graphs that
     // depend on it (a sequence, Blend Space, rig or Montage the graph names).
