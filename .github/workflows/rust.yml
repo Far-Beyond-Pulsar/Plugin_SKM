@@ -8,6 +8,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # The implementation libraries the engine loads at run time (`just test-crate` in Pulsar-Native):
+  # `cargo test` alone does not build them, and they must come from the same package selection.
+  IMPL: -p profiling_impl -p scenedb_impl -p pulsar_workspace_hack --features scenedb_impl/gpu
+  PACKAGES: -p skeletal_animation_plugin -p animation_component -p skeletal_animation_editor -p skeletal_assets
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -46,10 +50,14 @@ jobs:
       run: cargo build -p skeletal_animation_plugin --features skeletal_animation_plugin/editor --verbose
     - name: Run tests
       working-directory: pulsar
-      run: cargo test -p skeletal_animation_plugin -p animation_component -p skeletal_animation_editor -p skeletal_assets --verbose -- --test-threads=1
+      run: |
+        cargo build $IMPL $PACKAGES --lib
+        cargo test --no-fail-fast $IMPL $PACKAGES -- --test-threads=1
     - name: GPU skinning parity and resource lifecycle (software Vulkan)
       working-directory: pulsar
       env:
         WGPU_BACKEND: vulkan
         XDG_RUNTIME_DIR: /tmp
-      run: cargo test -p skeletal_animation_editor --lib -- --ignored --skip skinning_geometry_benchmark --skip skinning_render_benchmark --nocapture --test-threads=1
+      run: |
+        cargo build $IMPL -p skeletal_animation_editor --lib
+        cargo test $IMPL -p skeletal_animation_editor --lib -- --ignored --skip skinning_geometry_benchmark --skip skinning_render_benchmark --nocapture --test-threads=1
