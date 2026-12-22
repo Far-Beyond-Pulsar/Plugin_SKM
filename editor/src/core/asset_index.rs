@@ -223,6 +223,17 @@ pub fn ensure_indexed(root: &Path) {
     });
 }
 
+/// Describe the one asset at `path` for a picker, reading only that file.
+pub fn picker_candidate(root: &Path, path: &Path) -> Option<PickerCandidate> {
+    let bytes = engine_fs::virtual_fs::read_file(path).ok()?;
+    let relative = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    describe(&relative, &bytes)
+}
+
 /// Describe every indexed asset of `kind` for a picker. Unreadable files are
 /// skipped; a picker shows what it can use.
 pub fn picker_candidates(root: &Path, kind: &str) -> Vec<PickerCandidate> {
@@ -234,14 +245,6 @@ pub fn picker_candidates(root: &Path, kind: &str) -> Vec<PickerCandidate> {
         .assets_of_kind(kind)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|(_, path)| {
-            let bytes = engine_fs::virtual_fs::read_file(&path).ok()?;
-            let relative = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            describe(&relative, &bytes)
-        })
+        .filter_map(|(_, path)| picker_candidate(root, &path))
         .collect()
 }
