@@ -356,9 +356,9 @@ impl SkeletalAnimationPlugin {
         } else if named(core::skmesh::SKMESH_EXTENSION) {
             open!(editors::mesh::MeshEditor, file_path)
         } else if core::migrate::is_legacy_folder(&file_path) {
-            let made = core::migrate::migrate_folder(&file_path)
-                .map_err(|error| PluginError::Other { message: error.to_string() })?;
-            open!(editors::sequence::SequenceEditor, made.sequence_path)
+            let editor =
+                editors::sequence::SequenceEditor::open_legacy(file_path, undo.cloned(), cx)?;
+            Ok(Arc::new(editor) as Arc<dyn PanelView>)
         } else {
             Err(PluginError::Other {
                 message: format!("{} is not an animation asset", file_path.display()),

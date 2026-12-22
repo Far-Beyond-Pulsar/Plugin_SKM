@@ -51,6 +51,12 @@ pub trait Studio: SharedModel + EventEmitter<PanelEvent> + Focusable + Render {
     type Model: EditorModel;
     const KIND: Kind;
 
+    /// Why there is no document to show: nothing of the editor is built until
+    /// there is one, so nothing can be edited or saved.
+    fn unloaded(&self) -> Option<&Unloaded> {
+        None
+    }
+
     fn model(&self) -> &Self::Model;
     fn model_mut(&mut self) -> &mut Self::Model;
     fn shell(&self) -> &Shell<Self>;
@@ -117,6 +123,13 @@ pub trait Studio: SharedModel + EventEmitter<PanelEvent> + Focusable + Render {
         self.masks_changed();
         self.after_remote(window, cx);
     }
+}
+
+/// A document that is not in the editor.
+pub enum Unloaded {
+    /// Being read; what is being done.
+    Reading(&'static str),
+    Failed(String),
 }
 
 /// Problems, referrers and dependencies, recomputed when the document changes.
@@ -1022,6 +1035,24 @@ fn on_key<E: Studio>(this: &mut E, e: &KeyDownEvent, window: &mut Window, cx: &m
 
 /// Lay out the whole editor. An editor's `render` is this call.
 pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) -> AnyElement {
+    if let Some(state) = this.unloaded() {
+        let theme = cx.theme();
+        let (text, color) = match state {
+            Unloaded::Reading(what) => (format!("{what}\u{2026}"), theme.muted_foreground),
+            Unloaded::Failed(error) => (format!("Could not open this file: {error}"), theme.danger),
+        };
+        return v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .bg(theme.background)
+            .track_focus(&this.shell().focus)
+            .text_sm()
+            .text_color(color)
+            .child(text)
+            .into_any_element();
+    }
     if this.shell().workspace.is_none() {
         mount(this, window, cx);
     }

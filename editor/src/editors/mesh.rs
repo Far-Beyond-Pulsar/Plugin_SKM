@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use editor_task_queue::{TaskDescription, TaskDuration};
 use gpui::*;
+use ui_common::in_task::InTask as _;
 use physics_api::SkeletalPhysicsAsset;
 use plugin_editor_api::PluginError;
 use pulsar_reflection::{AssetKind, SkeletonAssetKind};
@@ -29,7 +31,7 @@ use crate::studio::fields::{self, Ui};
 use crate::studio::model::EditorModel;
 use crate::studio::rig::{self, bind_world, RigSlot};
 use crate::studio::reading::with_read;
-use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio};
+use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio, Unloaded};
 use crate::studio::stage::{Actor, Scene, Stage, StageEv, StageSpec, World};
 use crate::studio::surface::{hex, ORANGE};
 
@@ -54,6 +56,8 @@ pub struct MeshEditor {
     show_physics: bool,
     /// One for each material slot, in order.
     pickers: Vec<(Entity<AssetPicker>, Subscription)>,
+    unloaded: Option<Unloaded>,
+    load: Option<Task<()>>,
 }
 
 studio_panel!(MeshEditor, "skeletal-mesh-editor");
@@ -61,10 +65,10 @@ studio_panel!(MeshEditor, "skeletal-mesh-editor");
 impl MeshEditor {
     pub fn open(
         path: PathBuf,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut App,
     ) -> Result<Entity<Self>, PluginError> {
-        let model = MeshModel::open(Arc::new(FsStore), &path)
+        let model = MeshModel::placeholder(&path)
             .map_err(|message| PluginError::Other { message })?;
         Ok(cx.new(|cx| {
             let me = cx.entity();
@@ -98,12 +102,36 @@ impl MeshEditor {
                 physics: None,
                 show_physics: false,
                 pickers: Vec::new(),
+                unloaded: Some(Unloaded::Reading("Reading the mesh")),
+                load: None,
             };
-            this.make_pickers(window, cx);
-            this.follow(cx);
-            this.find_physics(cx);
+            this.load = Some(Self::read_document(path, cx));
             this
         }))
+    }
+
+    /// Read and decode the mesh off the UI thread.
+    fn read_document(path: PathBuf, cx: &mut Context<Self>) -> Task<()> {
+        cx.in_task(
+            TaskDescription::new("Read skeletal mesh", "animation", TaskDuration::Short),
+            move |ctx| {
+                ctx.set_phase("Decoding");
+                MeshModel::open(Arc::new(FsStore), &path)
+            },
+            |this: &mut Self, read, cx| {
+                match read {
+                    Ok(mut model) => {
+                        model.doc.adopt_history(this.model.doc.history());
+                        this.model = model;
+                        this.unloaded = None;
+                        this.follow(cx);
+                        this.find_physics(cx);
+                    }
+                    Err(error) => this.unloaded = Some(Unloaded::Failed(error)),
+                }
+                cx.notify();
+            },
+        )
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -447,6 +475,10 @@ impl Studio for MeshEditor {
         assets: false,
     };
 
+    fn unloaded(&self) -> Option<&Unloaded> {
+        self.unloaded.as_ref()
+    }
+
     fn model(&self) -> &MeshModel {
         &self.model
     }
@@ -506,7 +538,10 @@ impl Studio for MeshEditor {
             .into_any_element()
     }
 
-    fn right(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn right(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.pickers.len() != self.model.settings().material_slots.len() {
+            self.make_pickers(window, cx);
+        }
         let ui = Ui::new(self, cx);
         let rows = match self.model.selection.clone() {
             AnimSelection::Bone { id } => self.bone_properties(&id, &ui, cx),

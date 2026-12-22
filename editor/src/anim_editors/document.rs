@@ -248,6 +248,12 @@ impl<A: AnimAsset> AnimDocument<A> {
         self.history.clone()
     }
 
+    /// Keep the history the host already holds, when a document replaces the
+    /// placeholder it was opened with.
+    pub fn adopt_history(&mut self, history: SharedHistory<AnimEdit<A>>) {
+        self.history = history;
+    }
+
     /// Apply an edit. `change` returns whether it changed anything plus a
     /// result; a no-op leaves history and dirty state alone. `key` joins
     /// consecutive edits of one gesture into a single undo step.

@@ -36,6 +36,19 @@ impl DocStore for FsStore {
     }
 }
 
+/// Stands in for a document that is still being read: its models can be built
+/// but never saved, so nothing is written over the file.
+pub struct Placeholder(pub Vec<u8>);
+
+impl DocStore for Placeholder {
+    fn read(&self, _: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(Some(self.0.clone()))
+    }
+    fn write_atomic(&self, _: &Path, _: &[u8]) -> anyhow::Result<()> {
+        anyhow::bail!("the document is not loaded yet")
+    }
+}
+
 #[cfg(test)]
 pub use memory::MemStore;
 

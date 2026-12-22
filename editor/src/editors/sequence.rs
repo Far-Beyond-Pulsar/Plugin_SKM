@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use editor_task_queue::{TaskDescription, TaskDuration};
 use gpui::*;
+use plugin_editor_api::UndoService;
+use ui_common::in_task::InTask as _;
 use plugin_editor_api::PluginError;
 use pulsar_reflection::{AssetKind, SkeletalMeshAssetKind, SkeletonAssetKind};
 use skeletal_assets::curves::{CurveInterpolation, CurveValue};
@@ -28,7 +31,8 @@ use crate::studio::clock::{choices, tool, transport, Choice};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
 use crate::studio::lanes::{LaneEv, Lanes, Row, RULER};
 use crate::studio::rig::{self, RigSlot};
-use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio};
+use crate::core::migrate;
+use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio, Unloaded};
 use crate::studio::stage::{rotate_in_world, Actor, Scene, Stage, StageEv, StageSpec, Tool, World};
 use crate::studio::surface::{
     alpha, hex, mix, Align, Canvas2d, CanvasSpec, Ev, HitKey, Painter, Pointer, Pt, Rgba4,
@@ -108,6 +112,8 @@ pub struct SequenceEditor {
     plot: Plot,
     held: Held,
     grab: f32,
+    unloaded: Option<Unloaded>,
+    load: Option<Task<()>>,
 }
 
 studio_panel!(SequenceEditor, "animation-sequence-editor");
@@ -116,6 +122,53 @@ impl SequenceEditor {
     pub fn open(path: PathBuf, _: &mut Window, cx: &mut App) -> Result<Entity<Self>, PluginError> {
         let model = SequenceModel::open(Arc::new(FsStore), &path)
             .map_err(|message| PluginError::Other { message })?;
+        Self::build(path, model, true, cx)
+    }
+
+    /// The editor for an old `.skelanim` folder: it is converted off the UI
+    /// thread, then the sequence made from it is opened in this tab.
+    pub fn open_legacy(
+        folder: PathBuf,
+        undo: Option<UndoService>,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, PluginError> {
+        let model = SequenceModel::placeholder(&folder)
+            .map_err(|message| PluginError::Other { message })?;
+        let editor = Self::build(folder.clone(), model, false, cx)?;
+        editor.update(cx, |this, cx| {
+            this.unloaded = Some(Unloaded::Reading("Converting the old animation folder"));
+            this.load = Some(cx.in_task(
+                TaskDescription::new("Convert .skelanim folder", "animation", TaskDuration::Short),
+                move |ctx| {
+                    ctx.set_phase("Converting");
+                    let made = migrate::migrate_folder(&folder).map_err(|e| e.to_string())?;
+                    SequenceModel::open(Arc::new(FsStore), &made.sequence_path)
+                },
+                move |this: &mut Self, read, cx| {
+                    match read {
+                        Ok(model) => {
+                            this.model = model;
+                            this.unloaded = None;
+                            if let Some(undo) = &undo {
+                                this.adopt_undo(undo);
+                            }
+                            this.follow_rig(cx);
+                        }
+                        Err(error) => this.unloaded = Some(Unloaded::Failed(error)),
+                    }
+                    cx.notify();
+                },
+            ));
+        });
+        Ok(editor)
+    }
+
+    fn build(
+        path: PathBuf,
+        model: SequenceModel,
+        read: bool,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, PluginError> {
         Ok(cx.new(|cx| {
             let me = cx.entity();
             let stage = Stage::new(
@@ -168,8 +221,13 @@ impl SequenceEditor {
                 plot: Plot::default(),
                 held: Held::None,
                 grab: 0.0,
+                unloaded: None,
+                load: None,
             };
-            this.follow_rig(cx);
+            // A converting folder's clip is followed once it is made.
+            if read {
+                this.follow_rig(cx);
+            }
             this
         }))
     }
@@ -1745,6 +1803,10 @@ impl Studio for SequenceEditor {
         bottom: Some(("Timeline", 316.0)),
         assets: true,
     };
+
+    fn unloaded(&self) -> Option<&Unloaded> {
+        self.unloaded.as_ref()
+    }
 
     fn model(&self) -> &SequenceModel {
         &self.model
