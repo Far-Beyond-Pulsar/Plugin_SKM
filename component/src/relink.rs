@@ -1,12 +1,14 @@
 //! Animators whose asset links resolve to something else since they attached:
-//! a graph, sequence or skeleton renamed, or indexed after the animator.
+//! a graph, sequence or skeleton renamed, or indexed after the animator. So
+//! are the graphs that compiled without an asset they name, once it is indexed.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 
 use pulsar_reflection::{AssetKind, AssetRef};
 use pulsar_scenedb::{AssetId, Entity, World};
 
-use super::{asset_id_for_ref, AnimationComponent};
+use super::{AnimationComponent, asset_id_for_ref};
 
 /// Ids by (kind, reference), for one pass: many animators share their links.
 type Resolved = HashMap<(&'static str, String), AssetId>;
@@ -20,14 +22,42 @@ fn resolve<K: AssetKind>(resolved: &mut Resolved, reference: Option<&AssetRef<K>
         .or_insert_with(|| asset_id_for_ref(reference))
 }
 
+/// Whether the file index knows one of `missing` now. `known` keeps the
+/// answers for one pass.
+fn any_indexed(
+    known: &mut HashMap<(&'static str, String), bool>,
+    missing: &[(&'static str, String)],
+) -> bool {
+    if missing.is_empty() {
+        return false;
+    }
+    let Some(root) = engine_state::get_project_path() else {
+        return false;
+    };
+    let Ok(Some(index)) = engine_fs::open_project_file_index(Path::new(&root)) else {
+        return false;
+    };
+    missing.iter().any(|(kind, id)| {
+        *known
+            .entry((*kind, id.clone()))
+            .or_insert_with(|| matches!(index.path_for_asset_id_kind(kind, id), Ok(Some(_))))
+    })
+}
+
 /// Attach again every animator with a link that now resolves to another file.
 ///
 /// A link that stopped resolving (its file removed, or gone for the moment of a
 /// rename) keeps what it resolved to, so a playing animator keeps what it has
 /// loaded until the link is written or the level loads again.
+///
+/// A graph missing an asset that is indexed now is queued to compile again,
+/// once for every animator running it. Returns how many animators attached and
+/// graphs were queued.
 pub fn relink_animators(world: &mut World) -> usize {
     let mut resolved = Resolved::new();
     let mut moved: Vec<Entity> = Vec::new();
+    let mut incomplete: BTreeSet<String> = BTreeSet::new();
+    let mut known = HashMap::new();
     for (entity, animator) in world.query::<&AnimationComponent>() {
         let links = [
             (
@@ -49,13 +79,22 @@ pub fn relink_animators(world: &mut World) -> usize {
         {
             moved.push(entity);
         }
+        if let Some(source) = &animator.graph_source_path {
+            if any_indexed(&mut known, &animator.graph_unresolved) {
+                incomplete.insert(source.clone());
+            }
+        }
     }
     for &entity in &moved {
         if let Some(mut animator) = world.get_mut::<AnimationComponent>(entity) {
             animator.attach_assets();
         }
     }
-    moved.len()
+    let queued: usize = incomplete
+        .iter()
+        .map(|source| world.asset_source_changed(source))
+        .sum();
+    moved.len() + queued
 }
 
 #[cfg(test)]

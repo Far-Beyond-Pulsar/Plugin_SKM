@@ -81,6 +81,9 @@ pub struct LoadedAnimationSequence(pub Arc<skeletal_assets::assets::AnimSeqAsset
 pub struct LoadedAnimationGraph {
     pub graph: Option<Arc<CompiledGraph>>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Assets the graph names that the file index did not know when it
+    /// compiled.
+    pub unresolved: Vec<(&'static str, String)>,
 }
 
 /// Which loaded assets the current animation instance was built from.
@@ -323,6 +326,10 @@ pub struct AnimationComponent {
     graph_dependency_paths: Vec<String>,
     #[serde(skip)]
     graph_source_path: Option<String>,
+    /// The graph's [`LoadedAnimationGraph::unresolved`]: once one is indexed,
+    /// [`relink_animators`] has the graph compiled again.
+    #[serde(skip)]
+    graph_unresolved: Vec<(&'static str, String)>,
     /// Per-component animation state: the instance, parameters and Montages.
     #[serde(skip)]
     anim: AnimRuntime,
@@ -394,6 +401,7 @@ impl AnimationComponent {
         if self.animation_graph_id.is_zero() {
             self.loaded_graph = None;
             self.graph_diagnostics.clear();
+            self.graph_unresolved.clear();
         }
         if self.animation_asset_id.is_zero() {
             self.loaded_animation = None;
@@ -1139,6 +1147,7 @@ fn compile_graph_file(
     Ok(LoadedAnimationGraph {
         graph: out.graph,
         diagnostics: out.diagnostics,
+        unresolved: project.unresolved(),
     })
 }
 
@@ -1255,6 +1264,7 @@ impl AnimationComponent {
             Ok(loaded) => {
                 let compiled = loaded.graph.is_some();
                 self.graph_diagnostics = loaded.diagnostics;
+                self.graph_unresolved = loaded.unresolved;
                 if compiled {
                     self.graph_dependency_paths = loaded
                         .graph
@@ -1641,6 +1651,7 @@ fn bind_animation_graph(component: &mut AnimationComponent, view: &AssetView) {
         Some(loaded) => {
             component.loaded_graph = loaded.graph.clone();
             component.graph_diagnostics = loaded.diagnostics.clone();
+            component.graph_unresolved = loaded.unresolved.clone();
             component.graph_dependency_paths = loaded
                 .graph
                 .as_deref()
@@ -1652,6 +1663,7 @@ fn bind_animation_graph(component: &mut AnimationComponent, view: &AssetView) {
             component.loaded_graph = None;
             component.graph_diagnostics.clear();
             component.graph_dependency_paths.clear();
+            component.graph_unresolved.clear();
         }
     }
     component.refresh_pose();
