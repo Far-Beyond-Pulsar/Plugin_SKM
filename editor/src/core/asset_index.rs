@@ -102,6 +102,7 @@ pub fn record_asset(root: &Path, path: &Path) {
                 index.clear_asset_deps(path)?;
             }
         }
+        remember(path, describe_bytes(root, path, &bytes));
         Ok(())
     })();
     if let Err(error) = result {
@@ -223,25 +224,103 @@ pub fn ensure_indexed(root: &Path) {
     });
 }
 
+/// What a picker shows for each file, so listings and reference rows are drawn
+/// from memory. Filled by whatever reads an asset ([`record_asset`],
+/// [`refresh_descriptions`], or the first [`picker_candidate`] of a file).
+fn descriptions() -> &'static Mutex<HashMap<PathBuf, Option<PickerCandidate>>> {
+    static KNOWN: OnceLock<Mutex<HashMap<PathBuf, Option<PickerCandidate>>>> = OnceLock::new();
+    KNOWN.get_or_init(Default::default)
+}
+
+fn remember(path: &Path, described: Option<PickerCandidate>) {
+    let mut known = descriptions().lock().unwrap_or_else(|e| e.into_inner());
+    known.insert(path.to_path_buf(), described);
+}
+
+/// The description read earlier this run, if the file was read.
+fn remembered(path: &Path) -> Option<Option<PickerCandidate>> {
+    let known = descriptions().lock().unwrap_or_else(|e| e.into_inner());
+    known.get(path).cloned()
+}
+
+fn describe_bytes(root: &Path, path: &Path, bytes: &[u8]) -> Option<PickerCandidate> {
+    let relative = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    describe(&relative, bytes)
+}
+
+fn read_description(root: &Path, path: &Path) -> Option<PickerCandidate> {
+    let bytes = engine_fs::virtual_fs::read_file(path).ok()?;
+    describe_bytes(root, path, &bytes)
+}
+
+/// Describe the one asset at `path` for a picker, reading only that file, and
+/// only the first time.
+pub fn picker_candidate(root: &Path, path: &Path) -> Option<PickerCandidate> {
+    remembered(path).unwrap_or_else(|| {
+        let described = read_description(root, path);
+        remember(path, described.clone());
+        described
+    })
+}
+
+/// Read every animation file's description again: files may have changed while
+/// no editor watched them. Returns whether any did. Call it off the UI thread.
+pub fn refresh_descriptions(root: &Path) -> bool {
+    let mut changed = false;
+    for extension in KINDS.into_iter().filter_map(extension_of) {
+        for path in super::library::collect(root, extension) {
+            let described = read_description(root, &path);
+            if remembered(&path).as_ref() != Some(&described) {
+                changed = true;
+                remember(&path, described);
+            }
+        }
+    }
+    changed
+}
+
 /// Describe every indexed asset of `kind` for a picker. Unreadable files are
-/// skipped; a picker shows what it can use.
+/// skipped; a picker shows what it can use. Until the project has been read
+/// ([`ensure_indexed`]) only files read already are listed: this is called on
+/// the UI thread, which must not read every file of a kind.
 pub fn picker_candidates(root: &Path, kind: &str) -> Vec<PickerCandidate> {
     let Some(source) = ProjectAssetSource::open(root) else {
         return Vec::new();
     };
+    let indexed = is_indexed(root);
     source
         .index()
         .assets_of_kind(kind)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(_, path)| {
-            let bytes = engine_fs::virtual_fs::read_file(&path).ok()?;
-            let relative = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            describe(&relative, &bytes)
+            if indexed {
+                picker_candidate(root, &path)
+            } else {
+                remembered(&path).flatten()
+            }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_description_is_served_from_memory_until_it_is_refreshed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Hero.skeleton");
+        let asset = skeletal_assets::assets::SkeletonAsset::new(Default::default());
+        skeletal_assets::assets::save_skeleton_asset(&path, &asset).unwrap();
+        let first = picker_candidate(dir.path(), &path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(picker_candidate(dir.path(), &path), Some(first));
+        remember(&path, None);
+        assert_eq!(picker_candidate(dir.path(), &path), None);
+    }
 }

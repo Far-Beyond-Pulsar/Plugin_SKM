@@ -15,6 +15,7 @@ use skeletal_assets::skmesh::{validate_mesh, MaterialSlot, SkeletalMeshAsset};
 use super::document::{AnimAsset, AnimDocument};
 use super::selection::AnimSelection;
 use super::store::DocStore;
+use super::store::Placeholder;
 use crate::core::Skeleton;
 
 /// The part of a mesh file that is edited here.
@@ -125,6 +126,13 @@ impl MeshModel {
         })
     }
 
+    /// An empty model to show a tab with while [`open`](Self::open) reads
+    /// `path` off the UI thread.
+    pub fn placeholder(path: &Path) -> Result<Self, String> {
+        let empty = SkeletalMeshAsset::new(None).encode();
+        Self::open(Arc::new(Placeholder(empty)), path)
+    }
+
     pub fn settings(&self) -> &MeshSettings {
         self.doc.value()
     }
@@ -187,6 +195,13 @@ mod tests {
             *self.0.lock().unwrap() = bytes.to_vec();
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_placeholder_cannot_be_saved() {
+        let mut model = MeshModel::placeholder(Path::new("a.skmesh")).unwrap();
+        assert!(!model.is_dirty());
+        assert!(model.save_overwrite().is_err());
     }
 
     #[test]

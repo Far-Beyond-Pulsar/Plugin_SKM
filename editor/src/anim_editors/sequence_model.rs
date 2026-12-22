@@ -12,6 +12,7 @@ use super::document::AnimDocument;
 use super::notify_edit::{NotifyKind, NotifyView};
 use super::selection::AnimSelection;
 use super::store::DocStore;
+use super::store::Placeholder;
 use crate::core::animation::{quaternion_from_euler, KeyframeTangent};
 use crate::core::assets::AnimSeqAsset;
 use crate::core::{AnimationClip, BoneTrack, KeyInterpolation, Keyframe, Skeleton, Transform};
@@ -131,6 +132,19 @@ impl SequenceModel {
             clipboard: Vec::new(),
             moving: None,
         })
+    }
+
+    /// An empty model to show a tab with while the clip at `path` is made and
+    /// read off the UI thread.
+    pub fn placeholder(path: &Path) -> Result<Self, String> {
+        let clip = AnimationClip {
+            name: String::new(),
+            duration: 1.0,
+            fps: 30.0,
+            tracks: Vec::new(),
+        };
+        let empty = AnimSeqAsset::new(None, clip).to_text();
+        Self::open(Arc::new(Placeholder(empty.into_bytes())), path)
     }
 
     pub fn asset(&self) -> &AnimSeqAsset {
@@ -856,6 +870,12 @@ mod tests {
     fn busiest(m: &SequenceModel) -> String {
         let t = m.clip().tracks.iter().max_by_key(|t| t.keyframes.len());
         t.unwrap().bone_id.clone()
+    }
+
+    #[test]
+    fn a_placeholder_cannot_be_saved() {
+        let mut model = SequenceModel::placeholder(std::path::Path::new("Old.skelanim")).unwrap();
+        assert!(model.doc.save_overwrite().is_err());
     }
 
     #[test]

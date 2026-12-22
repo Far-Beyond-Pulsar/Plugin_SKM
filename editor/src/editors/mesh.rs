@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use editor_task_queue::{TaskDescription, TaskDuration};
 use gpui::*;
+use ui_common::in_task::InTask as _;
 use physics_api::SkeletalPhysicsAsset;
 use plugin_editor_api::PluginError;
 use pulsar_reflection::{AssetKind, SkeletonAssetKind};
@@ -28,7 +30,8 @@ use crate::studio::clock::play_bar;
 use crate::studio::fields::{self, Ui};
 use crate::studio::model::EditorModel;
 use crate::studio::rig::{self, bind_world, RigSlot};
-use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio};
+use crate::studio::reading::with_read;
+use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio, Unloaded};
 use crate::studio::stage::{Actor, Scene, Stage, StageEv, StageSpec, World};
 use crate::studio::surface::{hex, ORANGE};
 
@@ -37,6 +40,8 @@ pub struct MeshEditor {
     shell: Shell<Self>,
     rig: RigSlot,
     files: ProjectAssets,
+    /// The clip being read to be tried on.
+    reading: Option<Task<()>>,
     stage: Entity<Stage<Self>>,
     clip: Option<(String, Arc<AnimSeqAsset>)>,
     world: World,
@@ -51,6 +56,8 @@ pub struct MeshEditor {
     show_physics: bool,
     /// One for each material slot, in order.
     pickers: Vec<(Entity<AssetPicker>, Subscription)>,
+    unloaded: Option<Unloaded>,
+    load: Option<Task<()>>,
 }
 
 studio_panel!(MeshEditor, "skeletal-mesh-editor");
@@ -58,10 +65,10 @@ studio_panel!(MeshEditor, "skeletal-mesh-editor");
 impl MeshEditor {
     pub fn open(
         path: PathBuf,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut App,
     ) -> Result<Entity<Self>, PluginError> {
-        let model = MeshModel::open(Arc::new(FsStore), &path)
+        let model = MeshModel::placeholder(&path)
             .map_err(|message| PluginError::Other { message })?;
         Ok(cx.new(|cx| {
             let me = cx.entity();
@@ -83,6 +90,7 @@ impl MeshEditor {
                 shell,
                 rig: RigSlot::default(),
                 files,
+                reading: None,
                 stage,
                 clip: None,
                 world: World::new(),
@@ -94,12 +102,36 @@ impl MeshEditor {
                 physics: None,
                 show_physics: false,
                 pickers: Vec::new(),
+                unloaded: Some(Unloaded::Reading("Reading the mesh")),
+                load: None,
             };
-            this.make_pickers(window, cx);
-            this.follow(cx);
-            this.find_physics(cx);
+            this.load = Some(Self::read_document(path, cx));
             this
         }))
+    }
+
+    /// Read and decode the mesh off the UI thread.
+    fn read_document(path: PathBuf, cx: &mut Context<Self>) -> Task<()> {
+        cx.in_task(
+            TaskDescription::new("Read skeletal mesh", "animation", TaskDuration::Short),
+            move |ctx| {
+                ctx.set_phase("Decoding");
+                MeshModel::open(Arc::new(FsStore), &path)
+            },
+            |this: &mut Self, read, cx| {
+                match read {
+                    Ok(mut model) => {
+                        model.doc.adopt_history(this.model.doc.history());
+                        this.model = model;
+                        this.unloaded = None;
+                        this.follow(cx);
+                        this.find_physics(cx);
+                    }
+                    Err(error) => this.unloaded = Some(Unloaded::Failed(error)),
+                }
+                cx.notify();
+            },
+        )
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -112,7 +144,7 @@ impl MeshEditor {
             |e, cx| {
                 e.model.skeleton = e.rig.rig.as_ref().map(|r| r.skeleton.clone());
                 e.shell.recheck();
-                e.try_on(None);
+                e.try_on(None, cx);
                 if e.rig.fresh {
                     e.stage.update(cx, |s, _| s.refit());
                 }
@@ -169,7 +201,16 @@ impl MeshEditor {
         tools
     }
 
-    fn try_on(&mut self, clip: Option<&str>) {
+    /// Show the character in `clip` once it is read.
+    fn try_on(&mut self, clip: Option<&str>, cx: &mut Context<Self>) {
+        let id = clip.map(str::to_string);
+        let wanted = id.iter().map(|id| (pulsar_reflection::AnimationSequenceAssetKind::KIND, id.clone())).collect();
+        self.reading = with_read(|e| Some(&e.files), self, wanted, cx, move |e, _| {
+            e.wear_clip(id.as_deref())
+        });
+    }
+
+    fn wear_clip(&mut self, clip: Option<&str>) {
         self.clip = clip.and_then(|id| Some((id.to_string(), self.files.sequence(id)?)));
         self.shell.clock.t = 0.0;
         self.shell.clock.playing = self.clip.is_some();
@@ -434,6 +475,10 @@ impl Studio for MeshEditor {
         assets: false,
     };
 
+    fn unloaded(&self) -> Option<&Unloaded> {
+        self.unloaded.as_ref()
+    }
+
     fn model(&self) -> &MeshModel {
         &self.model
     }
@@ -485,7 +530,7 @@ impl Studio for MeshEditor {
             .clip
             .as_ref()
             .map(|c| (c.0.clone(), c.1.clip.name.clone()));
-        let pose = assets::pose_menu(self, now, |e, id, _| e.try_on(id), cx);
+        let pose = assets::pose_menu(self, now, |e, id, cx| e.try_on(id, cx), cx);
         v_flex()
             .size_full()
             .child(div().flex_1().min_h_0().child(self.stage.clone()))
@@ -493,7 +538,10 @@ impl Studio for MeshEditor {
             .into_any_element()
     }
 
-    fn right(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn right(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.pickers.len() != self.model.settings().material_slots.len() {
+            self.make_pickers(window, cx);
+        }
         let ui = Ui::new(self, cx);
         let rows = match self.model.selection.clone() {
             AnimSelection::Bone { id } => self.bone_properties(&id, &ui, cx),

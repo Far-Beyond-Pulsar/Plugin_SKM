@@ -31,6 +31,7 @@ use crate::studio::assets;
 use crate::studio::clock::{choices, tool, transport, Choice, Clock};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
 use crate::studio::rig::{self, RigSlot};
+use crate::studio::reading::with_read;
 use crate::studio::shell::{edit, entry, open_asset, used_by, Kind, Shell, Studio};
 use crate::studio::stage::{rotate_in_world, Actor, Scene, Stage, StageEv, StageSpec, Tool, World};
 use crate::studio::surface::hex;
@@ -70,6 +71,10 @@ pub struct RetargetEditor {
     target_rig: RigSlot,
     stage: Entity<Stage<Self>>,
     files: ProjectAssets,
+    /// The IK rigs being read.
+    reading_rigs: Option<Task<()>>,
+    /// The source clip being read to be played.
+    reading_clip: Option<Task<()>>,
     playing: Option<Playing>,
     /// Made from this generation of the document.
     plan: Option<(u64, Option<RetargetPlan>)>,
@@ -116,6 +121,8 @@ impl RetargetEditor {
                 target_rig: RigSlot::default(),
                 stage,
                 files,
+                reading_rigs: None,
+                reading_clip: None,
                 playing: None,
                 plan: None,
                 worlds: Default::default(),
@@ -135,6 +142,21 @@ impl RetargetEditor {
 
     /// Read the characters the document names.
     fn follow(&mut self, cx: &mut Context<Self>) {
+        let wanted: Vec<_> = SIDES
+            .into_iter()
+            .filter_map(|side| self.model.rig_id(side))
+            .map(|id| (pulsar_reflection::IkRigAssetKind::KIND, id))
+            .collect();
+        self.reading_rigs = with_read(|e| Some(&e.files), self, wanted, cx, |e, cx| {
+            e.follow_read(cx)
+        });
+        if self.reading_rigs.is_some() {
+            self.source_rig.await_document();
+            self.target_rig.await_document();
+        }
+    }
+
+    fn follow_read(&mut self, cx: &mut Context<Self>) {
         for side in SIDES {
             let rig = self
                 .model
@@ -160,7 +182,7 @@ impl RetargetEditor {
                 let walk = first.iter().find(|c| c.1.to_lowercase().contains("walk"));
                 let id = walk.or(first.first()).map(|c| c.0.clone());
                 e.arrived(cx);
-                e.play(id.as_deref());
+                e.play(id.as_deref(), cx);
             },
             cx,
         );
@@ -172,6 +194,10 @@ impl RetargetEditor {
             |e, cx| e.arrived(cx),
             cx,
         );
+        // The IK rigs may have changed with both skeletons the same.
+        self.plan = None;
+        self.shell.recheck();
+        self.pose();
     }
 
     fn slot(&self, side: Side) -> &RigSlot {
@@ -201,7 +227,16 @@ impl RetargetEditor {
         }
     }
 
-    fn play(&mut self, id: Option<&str>) {
+    /// Play `id` on the source character once it is read.
+    fn play(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        let id = id.map(str::to_string);
+        let wanted = id.iter().map(|id| (pulsar_reflection::AnimationSequenceAssetKind::KIND, id.clone())).collect();
+        self.reading_clip = with_read(|e| Some(&e.files), self, wanted, cx, move |e, _| {
+            e.play_read(id.as_deref())
+        });
+    }
+
+    fn play_read(&mut self, id: Option<&str>) {
         let rig = self.source_rig.rig.clone();
         self.playing = rig.zip(id).and_then(|(rig, id)| {
             let asset = self.files.sequence(id)?;
@@ -1254,7 +1289,7 @@ impl Studio for RetargetEditor {
         let who = self.character_name(Side::Target).to_string();
         let cards = assets::gallery(
             self,
-            Some((now, |e, id, _, _| e.play(Some(id)))),
+            Some((now, |e, id, _, cx| e.play(Some(id), cx))),
             window,
             cx,
         );

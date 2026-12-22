@@ -24,6 +24,12 @@ pub enum Located {
 pub trait RefIndex {
     /// Every asset of `kind`, described for a picker.
     fn candidates(&self, kind: &str) -> Vec<PickerCandidate>;
+    /// The asset `(kind, id)` that [`Self::locate`] found at `path`. An
+    /// index that can read one file must not describe every asset here:
+    /// property rows ask it on the UI thread.
+    fn candidate(&self, kind: &str, id: &str, _path: &Path) -> Option<PickerCandidate> {
+        self.candidates(kind).into_iter().find(|c| c.id == id)
+    }
     fn used_by(&self, kind: &str, id: &str) -> Vec<Referrer>;
     /// `(target kind, target id, authored field)` for what `(kind, id)` references.
     fn deps_of(&self, kind: &str, id: &str) -> Vec<(String, String, String)>;
@@ -56,6 +62,9 @@ impl ProjectRefIndex {
 impl RefIndex for ProjectRefIndex {
     fn candidates(&self, kind: &str) -> Vec<PickerCandidate> {
         asset_index::picker_candidates(&self.root, kind)
+    }
+    fn candidate(&self, kind: &str, id: &str, path: &Path) -> Option<PickerCandidate> {
+        asset_index::picker_candidate(&self.root, path).filter(|c| c.kind == kind && c.id == id)
     }
     fn used_by(&self, kind: &str, id: &str) -> Vec<Referrer> {
         asset_index::used_by(&self.root, kind, id)
@@ -134,12 +143,21 @@ pub fn ref_status(
     let Some(id) = id.filter(|i| !i.is_empty()) else {
         return RefStatus::Unset;
     };
-    match index.locate(kind, id) {
+    let path = match index.locate(kind, id) {
         Located::Missing => return RefStatus::Missing,
         Located::Ambiguous { paths } => return RefStatus::Ambiguous { count: paths.len() },
-        Located::One { .. } => {}
-    }
-    let entries = picker_entries(index, kind, skeleton);
+        Located::One { path } => path,
+    };
+    // Only the referenced file: listing every asset of the kind to show one
+    // row read the whole project's files on the UI thread.
+    let entries = filter(
+        index.candidate(kind, id, &path),
+        &PickerFilter {
+            kind,
+            skeleton: skeleton.map(str::to_string),
+            show_incompatible: true,
+        },
+    );
     match entries.into_iter().find(|e| e.candidate.id == id) {
         Some(PickerEntry {
             candidate,
@@ -336,6 +354,46 @@ pub(crate) mod tests {
                 None => Located::Missing,
             }
         }
+    }
+
+    /// An index that answers for one asset but fails on a full listing.
+    struct NoListing(MemIndex);
+
+    impl RefIndex for NoListing {
+        fn candidates(&self, kind: &str) -> Vec<PickerCandidate> {
+            panic!("a reference status listed every {kind}");
+        }
+        fn candidate(&self, kind: &str, id: &str, _path: &Path) -> Option<PickerCandidate> {
+            self.0.candidates(kind).into_iter().find(|c| c.id == id)
+        }
+        fn used_by(&self, kind: &str, id: &str) -> Vec<Referrer> {
+            self.0.used_by(kind, id)
+        }
+        fn deps_of(&self, kind: &str, id: &str) -> Vec<(String, String, String)> {
+            self.0.deps_of(kind, id)
+        }
+        fn locate(&self, kind: &str, id: &str) -> Located {
+            self.0.locate(kind, id)
+        }
+    }
+
+    #[test]
+    fn a_reference_status_describes_only_the_referenced_asset() {
+        let index = NoListing(index());
+        assert_eq!(
+            ref_status(&index, "animseq", Some("walk"), Some("sk-a")),
+            RefStatus::Ok {
+                name: "Walk".into()
+            }
+        );
+        assert!(matches!(
+            ref_status(&index, "animseq", Some("other"), Some("sk-a")),
+            RefStatus::Incompatible { .. }
+        ));
+        assert_eq!(
+            ref_status(&index, "animseq", Some("gone"), None),
+            RefStatus::Missing
+        );
     }
 
     fn index() -> MemIndex {
