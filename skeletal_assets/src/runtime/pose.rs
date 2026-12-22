@@ -12,6 +12,14 @@ use glam::{Mat4, Quat, Vec3};
 use crate::math::Transform;
 use crate::skeleton::Skeleton;
 
+/// The mesh-space matrix of a bone a physics body owns: `placed` (the body's,
+/// which places and turns the bone and carries no scale) with the scale the
+/// bone has in `held`, the pose under it (an armature root may set one).
+pub fn keep_scale(placed: Mat4, held: Mat4) -> Mat4 {
+    let (scale, _, _) = held.to_scale_rotation_translation();
+    placed * Mat4::from_scale(scale)
+}
+
 /// Translation, rotation and scale of one bone relative to its parent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoneTransform {

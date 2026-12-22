@@ -49,12 +49,24 @@ pub(super) fn track(bone: &str, to: [f32; 3], duration: f32) -> BoneTrack {
 /// A 2 s "Walk": b0 (the root) travels 8 m along +z, b1 slides 4 m along x.
 /// Sequence-owned: notify `step` at 0.5, state `swing` over 1.0..1.5.
 pub(super) fn rig() -> Rig {
+    rig_scaled(1.0)
+}
+
+/// [`rig`] with `scale` on its root bone, as an armature root has.
+fn rig_scaled(scale: f32) -> Rig {
     let bones: Vec<_> = (0..3)
         .map(|i| skeletal_assets::skeleton::Bone {
             id: format!("b{i}"),
             name: format!("b{i}"),
             parent: (i > 0).then(|| format!("b{}", i - 1)),
-            bind_transform: skeletal_assets::math::Transform::IDENTITY,
+            bind_transform: skeletal_assets::math::Transform {
+                scale: if i == 0 {
+                    AssetVec3::new(scale, scale, scale)
+                } else {
+                    AssetVec3::new(1.0, 1.0, 1.0)
+                },
+                ..skeletal_assets::math::Transform::IDENTITY
+            },
         })
         .collect();
     let skeleton = Arc::new(SkeletonAsset::new(skeletal_assets::skeleton::Skeleton {
@@ -946,6 +958,31 @@ fn posed_component(rig: &Rig, graph: &Arc<CompiledGraph>) -> AnimationComponent 
     let mut c = component(rig, graph);
     c.ensure_runtime();
     c
+}
+
+/// A body's matrix carries no scale: the bones it owns keep the armature's,
+/// or the mesh is drawn at the wrong size.
+#[test]
+fn a_bone_physics_owns_keeps_the_skeletons_scale() {
+    let rig = rig_scaled(0.01);
+    let graph = slot_graph(&rig);
+    let mut c = component(&rig, &graph);
+    c.ensure_runtime();
+    c.advance(0.1);
+    let body = glam::Mat4::from_translation(glam::Vec3::new(0.0, 9.0, 0.0)).to_cols_array_2d();
+    assert!(c.apply_physics_bones(vec![(1, body)]));
+    for joint in [1, 2] {
+        let drawn = glam::Mat4::from_cols_array_2d(&c.drawn_pose[joint]);
+        let (scale, _, translation) = drawn.to_scale_rotation_translation();
+        assert!(
+            scale.abs_diff_eq(glam::Vec3::splat(0.01), 1e-6),
+            "bone {joint}: {scale}"
+        );
+        assert!(
+            (translation.y - 9.0).abs() < 1e-4,
+            "bone {joint}: {translation}"
+        );
+    }
 }
 
 #[test]
