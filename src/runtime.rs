@@ -2,11 +2,12 @@
 //! runtime contribution, grouped by the engine seam it plugs into.
 
 use animation_component::{
-    animation_asset_changed, flush_animation_notifies, records,
+    animation_asset_changed, flush_animation_notifies, records, relink_animators,
     run_animation_phase, show_pose, AnimationComponent,
 };
 use engine_backend::scene::game_hooks::{
-    AssetChangedRegistration, ScriptVariableResolver, TickPhaseRegistration,
+    AssetChangedRegistration, AssetLinksChangedRegistration, ScriptVariableResolver,
+    TickPhaseRegistration,
 };
 use engine_backend::scene::{
     ClassSpec, ComponentsBuilder,
@@ -43,6 +44,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "animation.graph_dependencies",
         on_changed: animation_asset_changed,
+    });
+
+    // An animator keeps the ids its links resolved to; a changed file index
+    // resolves them again.
+    p.add(AssetLinksChangedRegistration {
+        origin: p.origin(),
+        name: "animation.asset_links",
+        relink: relink_animators,
     });
 
     // ── Skinning ────────────────────────────────────────────────────────────

@@ -1071,12 +1071,15 @@ fn path_for_ref<K: AssetKind>(reference: &AssetRef<K>) -> Option<PathBuf> {
                 .ok()
                 .flatten()
         });
+    let first_miss = engine_fs::first_unresolved(K::KIND, reference.as_str(), path.is_some());
     let Some(path) = path else {
-        tracing::warn!(
-            kind = K::KIND,
-            id = reference.as_str(),
-            "skeletal asset id is not indexed in this project"
-        );
+        if first_miss {
+            tracing::warn!(
+                kind = K::KIND,
+                id = reference.as_str(),
+                "skeletal asset id is not indexed in this project"
+            );
+        }
         return None;
     };
     let full_path = root.join(&path);
@@ -1655,9 +1658,12 @@ fn bind_animation_graph(component: &mut AnimationComponent, view: &AssetView) {
     component.refresh_diagnostics();
 }
 
-/// The world counts the assets an animator names (its skeleton, graph and
-/// old single sequence) as its references, whatever wrote the value, and
-/// binds them when they load.
+/// The world counts the assets an animator resolved (its skeleton, graph and
+/// old single sequence) as its references and binds them when they load.
+///
+/// The ids are the ones [`AnimationComponent::attach_assets`] stored: SceneDB
+/// calls this on both sides of every write, so it resolves nothing. Whoever
+/// writes a link attaches; [`relink_animators`] follows the file index.
 fn collect_animation_assets(
     value: *const (),
     out: &mut Vec<pulsar_scenedb::handle_ledger::HandleId>,
@@ -1667,9 +1673,9 @@ fn collect_animation_assets(
     let component = unsafe { &*(value as *const AnimationComponent) };
     register_animation_assets();
     for id in [
-        asset_id_for_ref(component.skeleton.as_ref()),
-        asset_id_for_ref(component.legacy_animation.as_ref()),
-        asset_id_for_ref(component.animation_graph.as_ref()),
+        component.skeleton_asset_id,
+        component.animation_asset_id,
+        component.animation_graph_id,
     ] {
         out.push(id.handle());
     }
@@ -2245,6 +2251,10 @@ mod state_event_tests;
 #[cfg(test)]
 #[path = "net_tests.rs"]
 mod net_tests;
+
+#[path = "relink.rs"]
+mod relink;
+pub use relink::relink_animators;
 
 #[cfg(test)]
 #[path = "unified_tests.rs"]
