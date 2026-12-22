@@ -12,9 +12,11 @@ use pulsar_reflection::{
     AnimationGraphAssetKind, AnimationMontageAssetKind, AnimationSequenceAssetKind, AssetKind,
     SkeletalMeshAssetKind,
 };
+use rust_i18n::t;
 use skeletal_assets::assets::AnimSeqAsset;
 use skeletal_assets::runtime::graph::compile::AssetSource;
 use ui::button::{Button, ButtonVariants};
+use ui::confirm::Confirmation;
 use ui::menu::PopupMenu;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable};
 
@@ -461,6 +463,9 @@ impl SkeletonEditor {
                 return cx.notify();
             }
         };
+        let bones = affected.len();
+        let sockets = &self.model.asset().sockets;
+        let sockets = sockets.iter().filter(|s| affected.contains(&s.bone_id)).count();
         self.checking = true;
         self.shell.status = Some("Checking what uses these bones\u{2026}".into());
         let (root, own) = (self.shell.root.clone(), self.model.asset().id.clone());
@@ -483,21 +488,56 @@ impl SkeletonEditor {
                     (Ok(()), Some(parent)) => {
                         edit(e, window, cx, |m| m.reparent(&id, parent.as_deref()));
                     }
-                    (Ok(()), None) => {
-                        let mut gone = 0;
-                        if edit(e, window, cx, |m| m.delete_branch(&id).map(|n| gone = n))
-                            && gone > 1
-                        {
-                            e.shell.status =
-                                Some(format!("Deleted {gone} bones. Undo brings them back."));
-                        }
+                    (Ok(()), None) if bones > 1 => {
+                        e.confirm_delete(id, bones, sockets, made, window, cx)
                     }
+                    (Ok(()), None) => e.delete_branch(&id, window, cx),
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn confirm_delete(
+        &mut self,
+        id: String,
+        bones: usize,
+        sockets: usize,
+        checked_at: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let what = Confirmation::new(t!("SkeletalEditor.DeleteBranch.Title").to_string())
+            .message(
+                t!(
+                    "SkeletalEditor.DeleteBranch.Message",
+                    bones = bones,
+                    sockets = sockets
+                )
+                .to_string(),
+            )
+            .ok_text(t!("SkeletalEditor.DeleteBranch.Delete").to_string())
+            .danger();
+        self.shell
+            .confirm
+            .ask(what, window, cx, move |e, window, cx| {
+                // What uses these bones was checked for the skeleton as it was.
+                if e.model.generation() == checked_at {
+                    e.delete_branch(&id, window, cx);
+                } else {
+                    e.shell.status = Some(t!("SkeletalEditor.Changed").to_string());
+                }
+                cx.notify();
+            });
+    }
+
+    fn delete_branch(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut gone = 0;
+        if edit(self, window, cx, |m| m.delete_branch(id).map(|n| gone = n)) && gone > 1 {
+            self.shell.status = Some(format!("Deleted {gone} bones. Undo brings them back."));
+        }
     }
 
     fn add_bone(&mut self, window: &mut Window, cx: &mut Context<Self>) {

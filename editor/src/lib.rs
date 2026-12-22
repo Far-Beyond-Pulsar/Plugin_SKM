@@ -22,6 +22,8 @@
 //!   the importer shares
 //! - **rendering**: the renderer behind the 3D stage
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
