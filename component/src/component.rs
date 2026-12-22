@@ -296,6 +296,13 @@ pub struct AnimationComponent {
     /// inspection and the physics handoff. Read-only: seek with `seek_animation`.
     #[serde(skip)]
     pub elapsed_seconds: f32,
+    /// The sequence `loaded_animation` was loaded for; another one than
+    /// `animation_asset_id` while a newly named sequence is still loading.
+    #[serde(skip)]
+    bound_animation_id: AssetId,
+    /// A time set while the sequence was loading, applied when it is there.
+    #[serde(skip)]
+    pending_seek: Option<f64>,
     #[serde(skip)]
     notify_playback: notifies::NotifyPlayback,
     /// Root motion of the latest advance the owner has not been moved by yet.
@@ -390,6 +397,7 @@ impl AnimationComponent {
         }
         if self.animation_asset_id.is_zero() {
             self.loaded_animation = None;
+            self.bound_animation_id = AssetId::ZERO;
         }
         self.refresh_pose();
         self.refresh_diagnostics();
@@ -502,11 +510,38 @@ impl AnimationComponent {
         sequence: Option<AssetRef<AnimationSequenceAssetKind>>,
         looping: bool,
     ) {
+        if self.legacy_animation != sequence {
+            self.pending_seek = None;
+        }
         self.legacy_animation = sequence;
         self.legacy_looping = looping;
         self.attach_assets();
         self.playing = self.legacy_animation.is_some();
     }
+
+    /// Show `sequence` at `seconds` and hold it there: the pose follows the
+    /// given time instead of a clock, so gameplay can drive a hinge, a door or
+    /// a landing gear from its own state. Calling it every frame is cheap; a
+    /// time set while the sequence loads is applied when it has loaded.
+    pub fn scrub_sequence(
+        &mut self,
+        sequence: AssetRef<AnimationSequenceAssetKind>,
+        seconds: f64,
+    ) -> Result<(), String> {
+        let sequence = Some(sequence);
+        if self.legacy_animation != sequence || self.legacy_looping {
+            self.play_sequence(sequence, false);
+        }
+        self.playing = false;
+        self.seek_animation(seconds)
+    }
+
+    /// Whether the named sequence is still loading (what is loaded, if
+    /// anything, is the one played before it).
+    pub(crate) fn sequence_loading(&self) -> bool {
+        !self.animation_asset_id.is_zero() && self.bound_animation_id != self.animation_asset_id
+    }
+
     /// Bring the animation instance in line with the loaded assets. Returns
     /// whether a new playback started (the assets changed): unaccepted notify
     /// events of the old playback are discarded then.
@@ -604,7 +639,13 @@ impl AnimationComponent {
         }
         instance.refresh();
         if single {
-            self.elapsed_seconds = 0.0;
+            if sequence_replaced || same_skeleton {
+                self.elapsed_seconds = 0.0;
+            } else {
+                // only the skeleton arrived: the clip stays where it was put
+                instance.seek_single_sequence(f64::from(self.elapsed_seconds));
+                instance.refresh();
+            }
         }
         self.anim.instance = Some(instance);
         self.anim.key = Some(key);
@@ -1231,9 +1272,9 @@ impl AnimationComponent {
         }
     }
 
-    /// Resolve a Montage asset the way Blueprint nodes name it: a stable asset id,
-    /// or the file name of a Montage in the project when it is unique.
-    fn montage_ref(name: &str) -> Result<AssetRef<AnimationMontageAssetKind>, String> {
+    /// Resolve an animation asset the way Blueprint nodes name it: a stable
+    /// asset id, or the file name of a `what` in the project when it is unique.
+    fn asset_named<K: AssetKind>(name: &str, what: &str) -> Result<AssetRef<K>, String> {
         if let Some(reference) = AssetRef::parse(name) {
             return Ok(reference);
         }
@@ -1245,7 +1286,7 @@ impl AnimationComponent {
             .flatten()
             .ok_or("the project has no asset index")?;
         let mut found = index
-            .assets_of_kind(AnimationMontageAssetKind::KIND)
+            .assets_of_kind(K::KIND)
             .unwrap_or_default()
             .into_iter()
             .filter(|(_, path)| {
@@ -1257,13 +1298,37 @@ impl AnimationComponent {
             (Some((id, _)), None) => {
                 AssetRef::parse(&id).ok_or_else(|| format!("`{id}` is not a valid asset id"))
             }
-            (None, _) => Err(format!("no Montage named `{name}` in this project")),
+            (None, _) => Err(format!("no {what} named `{name}` in this project")),
             _ => Err(format!(
-                "more than one Montage is named `{name}`; use its asset id"
+                "more than one {what} is named `{name}`; use its asset id"
             )),
         }
     }
+
+    /// The named sequence resolves to a file of the project.
+    fn sequence_in_project(&self) -> Result<(), String> {
+        match &self.legacy_animation {
+            Some(sequence) if self.animation_asset_id.is_zero() => Err(format!(
+                "sequence `{}` is not in this project",
+                sequence.as_str()
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The single-sequence player can be driven: no graph takes its place.
+    fn plays_single_sequences(&self) -> Result<(), String> {
+        match self.animation_graph {
+            None => Ok(()),
+            Some(_) => Err(
+                "the component runs an animation graph, which owns its clips' time; \
+                 clear the graph to play a sequence directly"
+                    .into(),
+            ),
+        }
+    }
 }
+
 /// The skeletal mesh component a script or Blueprint reference names: the
 /// instance itself, or the first one on its owner object.
 fn player_instance(world: &World, entity: Entity) -> Result<Entity, String> {
@@ -1369,6 +1434,55 @@ impl AnimationComponent {
             .map_err(param_error)
     }
 
+    /// Play one animation sequence (an asset id, or the file name of a unique
+    /// sequence) from its start. For components without an animation graph.
+    #[world_method(category = "Animation|Sequence")]
+    fn anim_play_sequence(
+        world: &mut World,
+        entity: Entity,
+        sequence: String,
+        looping: bool,
+    ) -> Result<(), String> {
+        let reference = AnimationComponent::asset_named(&sequence, "sequence")?;
+        let mut player = player_mut(world, entity)?;
+        player.plays_single_sequences()?;
+        player.play_sequence(Some(reference), looping);
+        player.sequence_in_project()?;
+        player.seek_animation(0.0)
+    }
+
+    /// Show one animation sequence at `seconds` and hold it there: set the time
+    /// every frame to scrub it. A time past the end shows the end.
+    #[world_method(category = "Animation|Sequence")]
+    fn anim_scrub_sequence(
+        world: &mut World,
+        entity: Entity,
+        sequence: String,
+        seconds: f32,
+    ) -> Result<(), String> {
+        let reference = AnimationComponent::asset_named(&sequence, "sequence")?;
+        let mut player = player_mut(world, entity)?;
+        player.plays_single_sequences()?;
+        player.scrub_sequence(reference, f64::from(seconds))?;
+        player.sequence_in_project()
+    }
+
+    /// Move the sequence the component plays to `seconds`; it goes on from
+    /// there if it is playing. A looping sequence wraps around its length.
+    #[world_method(category = "Animation|Sequence")]
+    fn anim_set_sequence_time(
+        world: &mut World,
+        entity: Entity,
+        seconds: f32,
+    ) -> Result<(), String> {
+        let mut player = player_mut(world, entity)?;
+        player.plays_single_sequences()?;
+        if player.legacy_animation.is_none() {
+            return Err("the component plays no sequence".into());
+        }
+        player.seek_animation(f64::from(seconds))
+    }
+
     /// Play a Montage (an asset id, or the file name of a unique Montage) from its
     /// first section or from `section`. Returns the instance handle the other
     /// Montage nodes take. Fails when the group's interruption policy refuses it.
@@ -1380,7 +1494,7 @@ impl AnimationComponent {
         rate: f32,
         section: String,
     ) -> Result<i64, String> {
-        let reference = AnimationComponent::montage_ref(&montage)?;
+        let reference = AnimationComponent::asset_named(&montage, "Montage")?;
         let mut player = player_mut(world, entity)?;
         let section = (!section.is_empty()).then_some(section.as_str());
         player
@@ -1505,7 +1619,15 @@ fn bind_animation_sequence(component: &mut AnimationComponent, view: &AssetView)
     component.loaded_animation = view
         .payload::<LoadedAnimationSequence>()
         .map(|loaded| loaded.0.clone());
-    let _ = component.seek_animation(0.0);
+    component.bound_animation_id = view.id;
+    if component.loaded_animation.is_some() {
+        let at = component.pending_seek.take().unwrap_or(0.0);
+        let _ = component.seek_animation(at);
+    } else {
+        // not there (yet): a time set meanwhile still waits for it
+        let _ = component.seek_animation(0.0);
+        component.bound_animation_id = AssetId::ZERO;
+    }
 }
 
 fn bind_animation_graph(component: &mut AnimationComponent, view: &AssetView) {
@@ -1751,6 +1873,65 @@ mod animation_runtime_tests {
         );
         both.ensure_runtime();
         assert_eq!(both.animation().unwrap().graph().unwrap().id, graph.id);
+    }
+
+    /// A landing gear: gameplay sets the clip's time, before and after its
+    /// assets are there, and nothing but that moves it.
+    #[test]
+    fn a_scrubbed_sequence_shows_the_time_it_was_given_and_holds_it() {
+        let (rig, _, walk_id) = rig();
+        // "Walk" slides bone 1 four units along x in its second.
+        let clip = rig.source.sequences[&walk_id].clone();
+        let reference: AssetRef<AnimationSequenceAssetKind> = AssetRef::parse(&walk_id).unwrap();
+        let mut c = AnimationComponent::default();
+        c.legacy_animation = Some(reference.clone());
+        // Named, but not loaded: the time waits.
+        let id = AssetId::of(ANIMATION_SEQUENCE_ASSET_KIND, "gear.animseq");
+        c.animation_asset_id = id;
+        assert!(c.sequence_loading());
+        c.scrub_sequence(reference.clone(), 0.25).unwrap();
+        assert_eq!(c.pending_seek, Some(0.25));
+        // The clip arrives before the skeleton, then the mesh's skeleton does.
+        c.loaded_animation = Some(clip);
+        c.bound_animation_id = id;
+        let at = c.pending_seek.take().unwrap();
+        c.seek_animation(at).unwrap();
+        c.loaded_skeleton = Some(rig.skeleton.clone());
+        c.refresh_pose();
+        let x = |c: &AnimationComponent| c.animation().unwrap().pose().bones[1].translation.x;
+        assert!((x(&c) - 1.0).abs() < 1e-5, "{} != 1", x(&c));
+        // Time passes, the pose does not.
+        for _ in 0..10 {
+            c.animation_phase_step(0.1);
+        }
+        assert!((x(&c) - 1.0).abs() < 1e-5);
+        c.scrub_sequence(reference.clone(), 9.0).unwrap();
+        assert!((x(&c) - 4.0).abs() < 1e-5, "past the end is the end");
+        assert!(c.scrub_sequence(reference.clone(), -1.0).is_err());
+        assert!(c.scrub_sequence(reference, f64::NAN).is_err());
+        // Playing goes on from the time that was set.
+        c.seek_animation(0.0).unwrap();
+        c.playing = true;
+        c.playback_rate = 1.0;
+        c.animation_phase_step(0.25);
+        assert!((x(&c) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_component_with_a_graph_refuses_to_play_a_bare_sequence() {
+        let (rig, graph, walk_id) = rig();
+        let mut world = World::new();
+        let owner = world.spawn();
+        let mut c = graph_component(&rig, &graph);
+        c.animation_graph = AssetRef::parse("33333333-3333-4333-8333-333333333333");
+        let instance = pulsar_world_registry::attach_value(&mut world, owner, c).unwrap();
+        for result in [
+            AnimationComponent::anim_play_sequence(&mut world, instance, walk_id.clone(), true),
+            AnimationComponent::anim_scrub_sequence(&mut world, instance, walk_id.clone(), 0.5),
+            AnimationComponent::anim_set_sequence_time(&mut world, instance, 0.5),
+        ] {
+            assert!(result.unwrap_err().contains("graph"));
+        }
     }
 
     #[test]
