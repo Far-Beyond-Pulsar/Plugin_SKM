@@ -17,6 +17,7 @@ use skeletal_assets::issue::Severity;
 use skeletal_assets::report::asset_report;
 use ui::button::{Button, ButtonVariants};
 use ui::collab::{share_model, ModelShare, SharedModel};
+use ui::confirm::ConfirmHost;
 use ui::dock::{DockItem, DockPlacement, Panel, PanelControl, PanelEvent, PanelView};
 use ui::input::InputState;
 use ui::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
@@ -184,6 +185,8 @@ pub struct Shell<E> {
     pub fields: Fields<E>,
     pub derived: Derived,
     pub status: Option<String>,
+    /// Questions that need an answer before something is destroyed.
+    pub confirm: ConfirmHost,
     /// Another tab or tool changed the file since this document read it.
     pub external_change: bool,
     pub share: Option<ModelShare>,
@@ -219,6 +222,7 @@ impl<E: Studio> Shell<E> {
             clock: Clock::default(),
             fields: Fields::default(),
             derived: Derived::default(),
+            confirm: ConfirmHost::new(cx),
             status: None,
             external_change: false,
             share: None,
@@ -1121,7 +1125,8 @@ pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
             cx,
         ));
     }
-    v_flex()
+    let confirm = this.shell().confirm.clone();
+    let studio = v_flex()
         .id("animation-studio")
         .key_context("AnimEditor")
         .track_focus(&focus)
@@ -1151,8 +1156,9 @@ pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
         )
         .child(status_bar(this, cx))
         .children(this.shell().fields.scrubbing().then(|| fields::track(cx)))
-        .children(fields::overlay(this, cx))
-        .into_any_element()
+        .children(fields::overlay(this, cx));
+    // Over the whole editor, so nothing of it can be used while it asks.
+    confirm.wrap(studio).into_any_element()
 }
 
 /// Implements the panel, focus and shared editing of an editor whose shell is
@@ -1190,8 +1196,9 @@ macro_rules! studio_panel {
         }
         impl gpui::EventEmitter<ui::dock::PanelEvent> for $view {}
         impl gpui::Focusable for $view {
-            fn focus_handle(&self, _cx: &gpui::App) -> gpui::FocusHandle {
-                $crate::studio::shell::Studio::shell(self).focus.clone()
+            fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
+                let shell = $crate::studio::shell::Studio::shell(self);
+                shell.confirm.focus_handle(cx).unwrap_or_else(|| shell.focus.clone())
             }
         }
         impl gpui::Render for $view {

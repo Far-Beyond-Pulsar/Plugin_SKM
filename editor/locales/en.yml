@@ -1,0 +1,7 @@
+# Skeletal animation editor translations - en
+
+# Confirmations
+SkeletalEditor.DeleteBranch.Title: "Delete this bone and all below it?"
+SkeletalEditor.DeleteBranch.Message: "%{bones} bones and %{sockets} sockets are removed. Undo brings them back."
+SkeletalEditor.DeleteBranch.Delete: "Delete"
+SkeletalEditor.Changed: "The skeleton changed meanwhile. Try again."
