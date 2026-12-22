@@ -29,6 +29,8 @@ use skeletal_assets::runtime::graph::compile::AssetSource;
 pub struct ProjectAnimSource {
     root: PathBuf,
     cache: RefCell<HashMap<(&'static str, String), Option<Arc<dyn std::any::Any + Send + Sync>>>>,
+    /// The ids asked for that the file index did not know.
+    unresolved: RefCell<Vec<(&'static str, String)>>,
 }
 
 impl ProjectAnimSource {
@@ -46,7 +48,14 @@ impl ProjectAnimSource {
         Self {
             root,
             cache: RefCell::new(HashMap::new()),
+            unresolved: RefCell::default(),
         }
+    }
+
+    /// The ids this source was asked for and the file index did not know.
+    /// What was compiled from it is incomplete until one of them is indexed.
+    pub(crate) fn unresolved(&self) -> Vec<(&'static str, String)> {
+        self.unresolved.borrow().clone()
     }
 
     fn path(&self, kind: &'static str, id: &str) -> Option<PathBuf> {
@@ -59,6 +68,7 @@ impl ProjectAnimSource {
 
     fn text(&self, kind: &'static str, id: &str) -> Option<String> {
         let Some(path) = self.path(kind, id) else {
+            self.unresolved.borrow_mut().push((kind, id.to_string()));
             tracing::warn!(
                 kind,
                 id,

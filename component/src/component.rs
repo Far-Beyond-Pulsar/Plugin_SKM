@@ -81,6 +81,9 @@ pub struct LoadedAnimationSequence(pub Arc<skeletal_assets::assets::AnimSeqAsset
 pub struct LoadedAnimationGraph {
     pub graph: Option<Arc<CompiledGraph>>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Assets the graph names that the file index did not know when it
+    /// compiled.
+    pub unresolved: Vec<(&'static str, String)>,
 }
 
 /// Which loaded assets the current animation instance was built from.
@@ -323,6 +326,10 @@ pub struct AnimationComponent {
     graph_dependency_paths: Vec<String>,
     #[serde(skip)]
     graph_source_path: Option<String>,
+    /// The graph's [`LoadedAnimationGraph::unresolved`]: once one is indexed,
+    /// [`relink_animators`] has the graph compiled again.
+    #[serde(skip)]
+    graph_unresolved: Vec<(&'static str, String)>,
     /// Per-component animation state: the instance, parameters and Montages.
     #[serde(skip)]
     anim: AnimRuntime,
@@ -394,6 +401,7 @@ impl AnimationComponent {
         if self.animation_graph_id.is_zero() {
             self.loaded_graph = None;
             self.graph_diagnostics.clear();
+            self.graph_unresolved.clear();
         }
         if self.animation_asset_id.is_zero() {
             self.loaded_animation = None;
@@ -1071,12 +1079,15 @@ fn path_for_ref<K: AssetKind>(reference: &AssetRef<K>) -> Option<PathBuf> {
                 .ok()
                 .flatten()
         });
+    let first_miss = engine_fs::first_unresolved(K::KIND, reference.as_str(), path.is_some());
     let Some(path) = path else {
-        tracing::warn!(
-            kind = K::KIND,
-            id = reference.as_str(),
-            "skeletal asset id is not indexed in this project"
-        );
+        if first_miss {
+            tracing::warn!(
+                kind = K::KIND,
+                id = reference.as_str(),
+                "skeletal asset id is not indexed in this project"
+            );
+        }
         return None;
     };
     let full_path = root.join(&path);
@@ -1136,6 +1147,7 @@ fn compile_graph_file(
     Ok(LoadedAnimationGraph {
         graph: out.graph,
         diagnostics: out.diagnostics,
+        unresolved: project.unresolved(),
     })
 }
 
@@ -1252,6 +1264,7 @@ impl AnimationComponent {
             Ok(loaded) => {
                 let compiled = loaded.graph.is_some();
                 self.graph_diagnostics = loaded.diagnostics;
+                self.graph_unresolved = loaded.unresolved;
                 if compiled {
                     self.graph_dependency_paths = loaded
                         .graph
@@ -1638,6 +1651,7 @@ fn bind_animation_graph(component: &mut AnimationComponent, view: &AssetView) {
         Some(loaded) => {
             component.loaded_graph = loaded.graph.clone();
             component.graph_diagnostics = loaded.diagnostics.clone();
+            component.graph_unresolved = loaded.unresolved.clone();
             component.graph_dependency_paths = loaded
                 .graph
                 .as_deref()
@@ -1649,15 +1663,19 @@ fn bind_animation_graph(component: &mut AnimationComponent, view: &AssetView) {
             component.loaded_graph = None;
             component.graph_diagnostics.clear();
             component.graph_dependency_paths.clear();
+            component.graph_unresolved.clear();
         }
     }
     component.refresh_pose();
     component.refresh_diagnostics();
 }
 
-/// The world counts the assets an animator names (its skeleton, graph and
-/// old single sequence) as its references, whatever wrote the value, and
-/// binds them when they load.
+/// The world counts the assets an animator resolved (its skeleton, graph and
+/// old single sequence) as its references and binds them when they load.
+///
+/// The ids are the ones [`AnimationComponent::attach_assets`] stored: SceneDB
+/// calls this on both sides of every write, so it resolves nothing. Whoever
+/// writes a link attaches; [`relink_animators`] follows the file index.
 fn collect_animation_assets(
     value: *const (),
     out: &mut Vec<pulsar_scenedb::handle_ledger::HandleId>,
@@ -1667,9 +1685,9 @@ fn collect_animation_assets(
     let component = unsafe { &*(value as *const AnimationComponent) };
     register_animation_assets();
     for id in [
-        asset_id_for_ref(component.skeleton.as_ref()),
-        asset_id_for_ref(component.legacy_animation.as_ref()),
-        asset_id_for_ref(component.animation_graph.as_ref()),
+        component.skeleton_asset_id,
+        component.animation_asset_id,
+        component.animation_graph_id,
     ] {
         out.push(id.handle());
     }
@@ -2245,6 +2263,10 @@ mod state_event_tests;
 #[cfg(test)]
 #[path = "net_tests.rs"]
 mod net_tests;
+
+#[path = "relink.rs"]
+mod relink;
+pub use relink::relink_animators;
 
 #[cfg(test)]
 #[path = "unified_tests.rs"]

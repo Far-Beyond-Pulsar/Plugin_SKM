@@ -7,18 +7,37 @@
 //! and, through it, the sequences' and Montages' notifies. The scripting
 //! editor draws an entry point from each [`CatalogEvent`]; how they are
 //! grouped and described is decided here, not there.
+//!
+//! A component saved before the graph runtime names one sequence under the
+//! `animation` key, which is not a reflected property: the plugin registers it
+//! as a slot and the sequence kind answers for it (Pulsar-Native#2019). Both go
+//! when that compatibility field does.
 
 use std::collections::HashSet;
 
-use animation_component::component_animation_notify_events;
-use engine_backend::{AssetEventSource, CatalogEvent, ComponentEventCatalog, EventView, SourceCx};
+use animation_component::{component_animation_notify_events, ANIMATION_COMPONENT};
+use engine_backend::{
+    AssetEventSource, AssetPathSlot, CatalogEvent, ComponentEventCatalog, EventView, SourceCx,
+};
 use pulsar_events::gamma::EventDescriptor;
-use pulsar_reflection::AnimationGraphAssetKind;
+use pulsar_reflection::{AnimationGraphAssetKind, AnimationSequenceAssetKind};
 
 /// The animation graph kind's source.
 pub(crate) fn source(origin: &'static str) -> AssetEventSource {
     AssetEventSource::for_kind::<AnimationGraphAssetKind>(origin, declare)
         .with_node_title(node_title)
+}
+
+/// The animation sequence kind's source, for a component that names a
+/// sequence with no graph. The graph source's [`node_title`] names its nodes.
+pub(crate) fn sequence_source(origin: &'static str) -> AssetEventSource {
+    AssetEventSource::for_kind::<AnimationSequenceAssetKind>(origin, declare)
+}
+
+/// `AnimationComponent`'s saved `animation` key names a sequence, and no
+/// property says so.
+pub(crate) fn legacy_sequence_slot(origin: &'static str) -> AssetPathSlot {
+    AssetPathSlot::for_kind::<AnimationSequenceAssetKind>(origin, ANIMATION_COMPONENT, "animation")
 }
 
 /// The title of a saved animation event node, by the event's name (the part
