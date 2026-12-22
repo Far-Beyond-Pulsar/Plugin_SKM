@@ -3,8 +3,8 @@
 
 use crate::core::assets::SkeletonAsset;
 use crate::core::sample;
-use crate::editor::panel::ViewOptions;
 use crate::rendering::preview::{self, Gpu};
+use crate::rendering::viewport::scene::ViewOptions;
 use crate::style::Palette;
 
 use super::camera::{OrbitCamera, ViewAxis};
@@ -47,7 +47,6 @@ fn render_shot(gpu: &Gpu, shot: Shot) -> Vec<u8> {
         }),
         physics: None,
         sockets: None,
-        transform_gizmo: None,
         world_override: None,
     });
 
@@ -83,8 +82,7 @@ fn render_shot(gpu: &Gpu, shot: Shot) -> Vec<u8> {
                 &SceneFrame {
                     uniforms: &uniforms,
                     mesh: &geo.mesh,
-                    transform_gizmo: &geo.transform_gizmo_mesh,
-                    skin: geo.skin.as_ref(),
+                    skins: geo.skin.as_slice(),
                     ghost: &geo.ghost,
                     ribbons: &geo.ribbons,
                     joints: &geo.joints,
@@ -250,7 +248,6 @@ fn render_viewport_in_motion() {
                 skin: None,
                 physics: None,
                 sockets: None,
-                transform_gizmo: None,
                 world_override: None,
             });
             if i == 0 {
@@ -275,8 +272,7 @@ fn render_viewport_in_motion() {
                 &SceneFrame {
                     uniforms: &uniforms,
                     mesh: &geo.mesh,
-                    transform_gizmo: &geo.transform_gizmo_mesh,
-                    skin: geo.skin.as_ref(),
+                    skins: geo.skin.as_slice(),
                     ghost: &geo.ghost,
                     ribbons: &geo.ribbons,
                     joints: &geo.joints,
@@ -360,8 +356,11 @@ fn gpu_vertex_shader_render_matches_cpu_skinned_render() {
                             &SceneFrame {
                                 uniforms: &uniforms,
                                 mesh: if skinned { &[] } else { &cpu },
-                                transform_gizmo: &[],
-                                skin: skinned.then_some(&skin),
+                                skins: if skinned {
+                                    std::slice::from_ref(&skin)
+                                } else {
+                                    &[]
+                                },
                                 ghost: &[],
                                 ribbons: &[],
                                 joints: &[],

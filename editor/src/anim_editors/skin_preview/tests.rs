@@ -95,7 +95,7 @@ fn moved(a: &HashMap<String, Mat4>, b: &HashMap<String, Mat4>) -> f32 {
 fn a_montage_plays_on_the_runtime_and_scrubbing_reports_nothing() {
     let w = world();
     let asset = montage(&w);
-    let mut preview = MontagePreview::build(&asset, &w.rig, &w.mem).expect("compiles");
+    let mut preview = MontagePreview::build(&asset, &w.rig, &w.mem, None).expect("compiles");
     assert!(preview.length > 0.2);
     let start = world_of(&w.rig, &preview.pose_at(0.0));
     let later = world_of(&w.rig, &preview.pose_at(preview.length * 0.4));
@@ -121,18 +121,52 @@ fn a_montage_plays_on_the_runtime_and_scrubbing_reports_nothing() {
 }
 
 #[test]
+fn a_montage_plays_through_its_links_and_blends_out_over_its_base() {
+    let w = world();
+    let mut asset = montage(&w);
+    asset.blend_out.duration = 0.2;
+    let mut preview =
+        MontagePreview::build(&asset, &w.rig, &w.mem, Some(w.idle.id.as_str())).expect("compiles");
+    assert!((preview.total() - preview.length - 0.2).abs() < 1e-3);
+    preview.pose_at(0.0);
+    let (mut last, mut steps) = (0.0, 0);
+    while let Some(t) = preview.play(1.0 / 30.0) {
+        assert!(t >= last, "time runs on into the blend out");
+        (last, steps) = (t, steps + 1);
+        assert!(steps < 1000, "it ends");
+    }
+    assert!((last - preview.total()).abs() < 0.08, "{last} of {}", preview.total());
+
+    // A section that links to itself never ends, and never blends out.
+    let mut section = skeletal_assets::montage::MontageSection {
+        id: "s".into(),
+        name: "Loop".into(),
+        start: 0.0,
+        next: None,
+        extra: Default::default(),
+    };
+    section.next = Some("s".into());
+    asset.sections.push(section);
+    preview.update(&asset, &w.rig, &w.mem, None).expect("compiles");
+    assert_eq!(preview.total(), preview.length);
+    preview.pose_at(preview.length - 0.01);
+    let t = preview.play(0.05).expect("still playing");
+    assert!(t < 0.1, "back at the start of the section: {t}");
+}
+
+#[test]
 fn a_montage_without_a_playable_track_is_refused_with_a_reason() {
     let w = world();
     let mut asset = montage(&w);
     asset.tracks.clear();
     assert_eq!(
-        MontagePreview::build(&asset, &w.rig, &w.mem).err().unwrap()[0].code,
+        MontagePreview::build(&asset, &w.rig, &w.mem, None).err().unwrap()[0].code,
         "preview.no_tracks"
     );
     let mut asset = montage(&w);
     asset.tracks[0].segments[0].sequence = None;
     assert!(
-        MontagePreview::build(&asset, &w.rig, &w.mem).is_err(),
+        MontagePreview::build(&asset, &w.rig, &w.mem, None).is_err(),
         "an empty segment cannot play"
     );
 }
@@ -169,76 +203,5 @@ fn a_blend_space_plays_at_its_input_through_the_player_node() {
     assert!(
         preview.instance().report.spans.is_empty(),
         "scrub reports no playback spans"
-    );
-}
-
-#[test]
-fn the_posed_mesh_is_drawn_skinned_when_a_gpu_exists() {
-    let Some(mut renderer) = SkinRenderer::new() else {
-        eprintln!("no GPU adapter; skipping");
-        return;
-    };
-    let w = world();
-    let asset = montage(&w);
-    let mut preview = MontagePreview::build(&asset, &w.rig, &w.mem).unwrap();
-    let palette = crate::style::Palette::test_dark();
-    let a = renderer.render(&w.rig, &preview.pose_at(0.0), &palette, 320, 260);
-    let b = renderer.render(
-        &w.rig,
-        &preview.pose_at(preview.length * 0.5),
-        &palette,
-        320,
-        260,
-    );
-    assert!(
-        crate::rendering::preview::coverage(&a.rgba) > 0.02,
-        "something is drawn"
-    );
-    assert_ne!(a.rgba, b.rgba, "a different time draws a different pose");
-    crate::rendering::preview::save("montage_preview_start", 320, 260, &a.rgba);
-    crate::rendering::preview::save("montage_preview_mid", 320, 260, &b.rgba);
-}
-
-#[test]
-fn a_pose_search_without_its_database_plays_the_fallback_sequence() {
-    use skeletal_assets::pose_db::{PoseDbAsset, PoseDbSource, PoseSource};
-    let w = world();
-    let mut db = PoseDbAsset::new("Locomotion", w.rig.skeleton_ref.clone());
-    assert_eq!(
-        FallbackPreview::build(&db, &w.rig, &w.mem).err().unwrap()[0].code,
-        "preview.no_fallback_source"
-    );
-    db.sources.push(PoseDbSource {
-        id: "s0".into(),
-        source: PoseSource::Sequence {
-            sequence: w.run.id.to_ref(),
-        },
-        enabled: true,
-        mirrored: false,
-        looping: true,
-        exclusions: vec![],
-        cost_bias: 0.0,
-    });
-    let mut preview = FallbackPreview::build(&db, &w.rig, &w.mem)
-        .expect("a fallback is connected, so the graph compiles");
-    assert!(
-        preview.falls_back(),
-        "the compiler says the node falls back: {:?}",
-        preview.diagnostics
-    );
-    assert_eq!(preview.sequence, w.run.id.as_str());
-    let first = world_of(&w.rig, &preview.advance(0.0));
-    let later = world_of(&w.rig, &preview.advance(0.2));
-    assert!(
-        moved(&first, &later) > 0.02,
-        "the fallback sequence animates"
-    );
-    // the pose is the sequence's own pose
-    let clip = CompiledClip::compile_shared(&w.run, &w.rig.runtime);
-    let expected = clip.sample(&w.rig.runtime, 0.2);
-    let direct = world_of(&w.rig, &expected);
-    assert!(
-        moved(&later, &direct) < 1e-2,
-        "the Pose Search output is the Fallback input"
     );
 }

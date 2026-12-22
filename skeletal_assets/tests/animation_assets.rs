@@ -1655,7 +1655,11 @@ fn pose_db_keeps_authored_settings_and_keys_derived_data_by_content() {
     );
     let mut weight = db.clone();
     weight.channels[0].weight = 3.0;
-    assert_ne!(weight.settings_hash(), base);
+    weight.sources[0].cost_bias = 2.0;
+    assert_eq!(weight.settings_hash(), base, "weights apply when searching");
+    let mut kind = db.clone();
+    kind.channels[0].kind = ChannelKind::Phase;
+    assert_ne!(kind.settings_hash(), base);
     let mut interval = db.clone();
     interval.sampling.interval = 0.05;
     assert_ne!(interval.settings_hash(), base);

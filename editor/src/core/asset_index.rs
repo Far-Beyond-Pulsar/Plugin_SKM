@@ -6,13 +6,15 @@
 //! imported, resolves ids for the validators, and lists picker candidates and
 //! "Used By" referrers. Nothing here is written into an asset file.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use engine_fs::{AssetDep, ProjectFileIndex};
 use skeletal_assets::dependencies::{
     extension_of, extract, kind_of_extension, AssetSource, EdgeRole, Lookup, SkeletonRule,
 };
+use skeletal_assets::dependencies::KINDS;
 use skeletal_assets::picker::{describe, PickerCandidate};
 
 /// Resolves `(kind, id)` through the project index and reads the file.
@@ -75,11 +77,7 @@ fn dep_row(kind: &str, id: &str, edge: &skeletal_assets::dependencies::AssetEdge
 /// known) and keep any id they had. Failures are logged, never fatal: the
 /// index is derived data and is rebuilt on the next save.
 pub fn record_asset(root: &Path, path: &Path) {
-    let Some(kind) = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .and_then(kind_of_extension)
-    else {
+    let Some(kind) = kind_of(path) else {
         return;
     };
     let Ok(Some(index)) = engine_fs::open_project_file_index(root) else {
@@ -97,6 +95,7 @@ pub fn record_asset(root: &Path, path: &Path) {
                     .map(|e| dep_row(kind, &extracted.id, e))
                     .collect();
                 index.replace_asset_deps(path, kind, &extracted.id, &rows)?;
+                note_content(kind, &extracted.id, &bytes);
             }
             Err(message) => {
                 log::debug!("not indexing dependencies of {}: {message}", path.display());
@@ -164,6 +163,64 @@ pub fn dependencies_of(
             )
         })
         .collect()
+}
+
+/// The animation asset kind `path` holds, by its extension.
+pub fn kind_of(path: &Path) -> Option<&'static str> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .and_then(kind_of_extension)
+}
+
+/// The content hash and revision of each asset recorded this run.
+type Revisions = Mutex<HashMap<(String, String), (u64, u64)>>;
+
+fn revisions() -> &'static Revisions {
+    static REVISIONS: OnceLock<Revisions> = OnceLock::new();
+    REVISIONS.get_or_init(Revisions::default)
+}
+
+/// Goes up each time the asset is recorded with other content, so whatever was
+/// read from it (or found it missing) can tell that it is out of date.
+pub fn revision(kind: &str, id: &str) -> u64 {
+    let known = revisions().lock().unwrap_or_else(|e| e.into_inner());
+    known.get(&(kind.to_string(), id.to_string())).map_or(0, |r| r.1)
+}
+
+fn note_content(kind: &str, id: &str, bytes: &[u8]) {
+    let hash = crate::anim_editors::document::content_hash(bytes);
+    let mut known = revisions().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = known.entry((kind.to_string(), id.to_string())).or_default();
+    if entry.0 != hash {
+        *entry = (hash, entry.1 + 1);
+    }
+}
+
+type Scans = Mutex<HashMap<PathBuf, Arc<OnceLock<()>>>>;
+
+fn scan_of(root: &Path) -> Arc<OnceLock<()>> {
+    static SCANS: OnceLock<Scans> = OnceLock::new();
+    let scans = SCANS.get_or_init(Scans::default);
+    let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
+    scans.entry(root.to_path_buf()).or_default().clone()
+}
+
+/// Whether every animation asset under `root` has been recorded.
+pub fn is_indexed(root: &Path) -> bool {
+    scan_of(root).get().is_some()
+}
+
+/// Record every animation asset under `root`, once per run: a project that was
+/// copied or cloned has files whose ids nothing has read yet. It reads files, so
+/// call it off the UI thread; a second caller waits for the first.
+pub fn ensure_indexed(root: &Path) {
+    scan_of(root).get_or_init(|| {
+        for extension in KINDS.into_iter().filter_map(extension_of) {
+            for path in super::library::collect(root, extension) {
+                record_asset(root, &path);
+            }
+        }
+    });
 }
 
 /// Describe every indexed asset of `kind` for a picker. Unreadable files are

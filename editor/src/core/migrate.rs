@@ -18,10 +18,12 @@ use super::skeleton::Skeleton;
 /// The result of converting one `.skelanim` folder.
 #[derive(Clone, Debug)]
 pub struct Migrated {
+    #[cfg(test)]
     pub skeleton_path: PathBuf,
     pub sequence_path: PathBuf,
     /// The folder had been converted before; the earlier pair was reused
     /// instead of writing another.
+    #[cfg(test)]
     pub reused: bool,
 }
 
@@ -69,8 +71,10 @@ pub fn migrate_folder(dir: &Path) -> anyhow::Result<Migrated> {
         ) {
             if sequence.skeleton.as_ref() == Some(&skeleton.id) {
                 return Ok(Migrated {
+                    #[cfg(test)]
                     skeleton_path,
                     sequence_path,
+                    #[cfg(test)]
                     reused: true,
                 });
             }
@@ -101,8 +105,10 @@ pub fn migrate_folder(dir: &Path) -> anyhow::Result<Migrated> {
     save_skeleton_asset(&skeleton_path, &skeleton_asset)?;
     save_animseq_asset(&sequence_path, &sequence_asset)?;
     Ok(Migrated {
+        #[cfg(test)]
         skeleton_path,
         sequence_path,
+        #[cfg(test)]
         reused: false,
     })
 }
@@ -110,7 +116,6 @@ pub fn migrate_folder(dir: &Path) -> anyhow::Result<Migrated> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::library::{Library, SkeletonLink};
     use crate::core::sample;
 
     fn legacy(dir: &Path, name: &str) -> PathBuf {
@@ -153,11 +158,10 @@ mod tests {
         assert!(sequence.clip.orphan_tracks(&skeleton.skeleton()).is_empty());
 
         // The project index resolves the new reference.
-        let lib = Library::scan(dir.path());
-        assert!(matches!(
-            lib.link(sequence.skeleton.as_ref()),
-            SkeletonLink::Resolved(_)
-        ));
+        crate::core::asset_index::ensure_indexed(dir.path());
+        let source = crate::core::asset_index::ProjectAssetSource::open(dir.path()).unwrap();
+        let known = source.index().paths_for_asset_id_kind("skeleton", skeleton.id.as_str());
+        assert_eq!(known.unwrap().len(), 1);
 
         // The old folder is exactly as it was.
         assert!(is_legacy_folder(&folder));

@@ -22,17 +22,7 @@ use crate::core::asset_index;
 #[derive(Clone, Debug, PartialEq)]
 pub enum MaskOp {
     /// A new mask; `name` is made unique.
-    Add {
-        name: String,
-        spec: BoneMaskSpec,
-    },
-    Rename {
-        from: String,
-        to: String,
-    },
-    Delete {
-        name: String,
-    },
+    Add { name: String, spec: BoneMaskSpec },
 }
 
 /// Apply the structural operation `op` to the skeleton's library and return the
@@ -47,53 +37,9 @@ pub fn apply(asset: &mut SkeletonAsset, op: MaskOp) -> Result<String, String> {
             });
             name
         }
-        MaskOp::Rename { from, to } => {
-            let to = to.trim().to_string();
-            if to.is_empty() {
-                return Err("A mask needs a name".into());
-            }
-            if from != to && asset.masks.iter().any(|m| m.name == to) {
-                return Err(format!("The skeleton already has a mask named `{to}`"));
-            }
-            asset
-                .masks
-                .iter_mut()
-                .find(|m| m.name == from)
-                .ok_or_else(|| format!("no mask named `{from}`"))?
-                .name = to.clone();
-            to
-        }
-        MaskOp::Delete { name } => {
-            let before = asset.masks.len();
-            asset.masks.retain(|m| m.name != name);
-            if asset.masks.len() == before {
-                return Err(format!("no mask named `{name}`"));
-            }
-            name
-        }
     };
     validate_library(&asset.masks, &asset.skeleton())?;
     Ok(name)
-}
-
-/// Edit the rule of the mask `name` with `change`; the result must stay valid.
-pub fn edit(
-    asset: &mut SkeletonAsset,
-    name: &str,
-    change: impl FnOnce(&mut BoneMaskSpec) -> Result<(), String>,
-) -> Result<(), String> {
-    let index = asset
-        .masks
-        .iter()
-        .position(|m| m.name == name)
-        .ok_or_else(|| format!("no mask named `{name}`"))?;
-    let mut spec = asset.masks[index].spec.clone();
-    change(&mut spec)?;
-    let mut library = asset.masks.clone();
-    library[index].spec = spec;
-    validate_library(&library, &asset.skeleton())?;
-    asset.masks = library;
-    Ok(())
 }
 
 pub fn skeleton_path(root: &Path, id: &str) -> Option<PathBuf> {
@@ -175,25 +121,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!((first.as_str(), second.as_str()), ("Upper", "Upper 2"));
-        assert!(apply(
-            &mut a,
-            MaskOp::Rename {
-                from: "Upper 2".into(),
-                to: "Upper".into()
-            }
-        )
-        .is_err());
-        assert_eq!(
-            apply(
-                &mut a,
-                MaskOp::Rename {
-                    from: "Upper 2".into(),
-                    to: "Arms".into()
-                }
-            )
-            .unwrap(),
-            "Arms"
-        );
         assert!(
             apply(
                 &mut a,
@@ -206,40 +133,6 @@ mod tests {
             "an unknown bone is refused"
         );
         a.masks.retain(|m| m.name != "Bad");
-        edit(&mut a, "Arms", |s| {
-            s.default_weight = 0.5;
-            Ok(())
-        })
-        .unwrap();
-        assert!(edit(&mut a, "Arms", |s| {
-            s.default_weight = 3.0;
-            Ok(())
-        })
-        .is_err());
-        assert_eq!(
-            a.masks
-                .iter()
-                .find(|m| m.name == "Arms")
-                .unwrap()
-                .spec
-                .default_weight,
-            0.5,
-            "a refused edit changes nothing"
-        );
-        apply(
-            &mut a,
-            MaskOp::Delete {
-                name: "Upper".into(),
-            },
-        )
-        .unwrap();
-        assert!(apply(
-            &mut a,
-            MaskOp::Delete {
-                name: "Upper".into()
-            }
-        )
-        .is_err());
         let back = SkeletonAsset::parse(&a.to_text()).unwrap();
         assert_eq!(back.masks, a.masks, "masks survive save and reopen");
     }

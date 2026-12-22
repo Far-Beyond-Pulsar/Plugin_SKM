@@ -40,12 +40,14 @@ pub struct SkinJoint {
     pub selected: [f32; 4],
 }
 
-/// two vec4s (32 bytes); the second is interpreted as four u32s in wgsl.
+/// three vec4s (48 bytes); the second is interpreted as four u32s in wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SkinUniforms {
     pub color: [f32; 4],
+    /// joint count, then how weights colour the mesh: 0 not, 1 heat map, 2 toward `tint`.
     pub params: [u32; 4],
+    pub tint: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -222,8 +224,18 @@ impl SkinFrame {
             uniforms: SkinUniforms {
                 color,
                 params: [count, u32::from(selected.is_some()), 0, 0],
+                tint: [0.0; 4],
             },
         })
+    }
+
+    /// Colour the mesh toward `color` by each bone's weight.
+    pub fn tint(&mut self, weights: &HashMap<String, f32>, color: [f32; 4]) {
+        for (joint, source) in self.joints.iter_mut().zip(&self.mesh.asset.joints) {
+            joint.selected[0] = weights.get(&source.bone).copied().unwrap_or(0.0);
+        }
+        self.uniforms.params[1] = 2;
+        self.uniforms.tint = color;
     }
 }
 

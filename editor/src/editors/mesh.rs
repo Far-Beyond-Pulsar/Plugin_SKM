@@ -1,0 +1,571 @@
+//! Skeletal Mesh: what an imported character is made of, and what it wears.
+//! Picking a bone shows the skin it holds.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::*;
+use physics_api::SkeletalPhysicsAsset;
+use plugin_editor_api::PluginError;
+use pulsar_reflection::{AssetKind, SkeletonAssetKind};
+use skeletal_assets::assets::AnimSeqAsset;
+use skeletal_assets::runtime::graph::compile::AssetSource;
+use ui::button::{Button, ButtonVariants};
+use ui::menu::PopupMenu;
+use ui::{v_flex, ActiveTheme, IconName, Selectable, Sizable};
+use ui_common::{AssetPickedEvent, AssetPicker, AssetQuery};
+
+use crate::anim_editors::graph_preview::ProjectAssets;
+use crate::anim_editors::mesh_model::{Influence, MeshModel};
+use crate::anim_editors::selection::AnimSelection;
+use crate::anim_editors::store::FsStore;
+use crate::core::{evaluate_world_transforms, material_ids};
+use crate::studio::assets;
+use crate::studio::bones::{self, TreeSpec};
+use crate::studio::clock::play_bar;
+use crate::studio::fields::{self, Ui};
+use crate::studio::model::EditorModel;
+use crate::studio::rig::{self, bind_world, RigSlot};
+use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio};
+use crate::studio::stage::{Actor, Scene, Stage, StageEv, StageSpec, World};
+use crate::studio::surface::{hex, ORANGE};
+
+pub struct MeshEditor {
+    model: MeshModel,
+    shell: Shell<Self>,
+    rig: RigSlot,
+    files: ProjectAssets,
+    stage: Entity<Stage<Self>>,
+    clip: Option<(String, Arc<AnimSeqAsset>)>,
+    world: World,
+    posed_at: f32,
+    shut: HashSet<String>,
+    /// The picked bone, for the skin it holds.
+    held: HashMap<String, f32>,
+    hold: Influence,
+    lod: usize,
+    /// The physics rig made for this mesh, drawn when asked for.
+    physics: Option<SkeletalPhysicsAsset>,
+    show_physics: bool,
+    /// One for each material slot, in order.
+    pickers: Vec<(Entity<AssetPicker>, Subscription)>,
+}
+
+studio_panel!(MeshEditor, "skeletal-mesh-editor");
+
+impl MeshEditor {
+    pub fn open(
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, PluginError> {
+        let model = MeshModel::open(Arc::new(FsStore), &path)
+            .map_err(|message| PluginError::Other { message })?;
+        Ok(cx.new(|cx| {
+            let me = cx.entity();
+            let spec = StageSpec {
+                scene: Self::scene,
+                event: |e: &mut Self, ev, _, _| {
+                    if let StageEv::Pick(hit, _) = ev {
+                        e.pick(hit.map(|h| h.1));
+                    }
+                },
+                tools: Self::stage_tools,
+            };
+            let stage = Stage::new(&me, spec, cx);
+            let mut shell = Shell::new(&path, cx);
+            shell.live(&stage);
+            let files = ProjectAssets::new(&shell.root);
+            let mut this = Self {
+                model,
+                shell,
+                rig: RigSlot::default(),
+                files,
+                stage,
+                clip: None,
+                world: World::new(),
+                posed_at: 0.0,
+                shut: HashSet::new(),
+                held: HashMap::new(),
+                hold: Influence::default(),
+                lod: 0,
+                physics: None,
+                show_physics: false,
+                pickers: Vec::new(),
+            };
+            this.make_pickers(window, cx);
+            this.follow(cx);
+            this.find_physics(cx);
+            this
+        }))
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let (skeleton, own) = (Studio::skeleton(self), Some(self.model.asset_id()));
+        rig::follow(
+            self,
+            |e| &mut e.rig,
+            skeleton,
+            own,
+            |e, cx| {
+                e.model.skeleton = e.rig.rig.as_ref().map(|r| r.skeleton.clone());
+                e.shell.recheck();
+                e.try_on(None);
+                if e.rig.fresh {
+                    e.stage.update(cx, |s, _| s.refit());
+                }
+            },
+            cx,
+        );
+    }
+
+    fn find_physics(&mut self, cx: &mut Context<Self>) {
+        let (root, id) = (self.shell.root.clone(), self.model.asset_id());
+        cx.spawn(async move |this, cx| {
+            let find = async move { physics_for(&root, &id) };
+            let found = cx.background_executor().spawn(find).await;
+            let _ = this.update(cx, |this, cx| {
+                this.physics = found;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn stage_tools(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut tools = Vec::new();
+        if self.physics.is_some() {
+            tools.push(
+                Button::new("mesh-physics")
+                    .icon(IconName::Shield)
+                    .ghost()
+                    .xsmall()
+                    .selected(self.show_physics)
+                    .tooltip("Colliders and joints of the physics rig")
+                    .on_click(cx.listener(|e, _, _, cx| {
+                        e.show_physics ^= true;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let levels = self.model.mesh.stats().lods;
+        if levels > 1 {
+            tools.push(
+                Button::new("mesh-level")
+                    .label(format!("Detail {} of {levels}", self.lod + 1))
+                    .ghost()
+                    .xsmall()
+                    .tooltip("Next detail level; 1 is the finest")
+                    .on_click(cx.listener(move |e, _, _, cx| {
+                        e.lod = (e.lod + 1) % levels;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        tools
+    }
+
+    fn try_on(&mut self, clip: Option<&str>) {
+        self.clip = clip.and_then(|id| Some((id.to_string(), self.files.sequence(id)?)));
+        self.shell.clock.t = 0.0;
+        self.shell.clock.playing = self.clip.is_some();
+        self.pose();
+    }
+
+    fn pose(&mut self) {
+        self.posed_at = self.shell.clock.t;
+        self.world = match (&self.rig.rig, &self.clip) {
+            (Some(rig), Some((_, a))) => {
+                evaluate_world_transforms(&rig.skeleton, &a.clip, self.posed_at)
+            }
+            (Some(rig), None) => bind_world(&rig.skeleton),
+            _ => World::new(),
+        };
+    }
+
+    fn pick(&mut self, bone: Option<String>) {
+        self.hold = bone
+            .as_deref()
+            .map(|b| self.model.hold(b))
+            .unwrap_or_default();
+        self.held = bone.iter().map(|b| (b.clone(), 1.0)).collect();
+        self.model.selection = bone.map_or(AnimSelection::None, |id| AnimSelection::Bone { id });
+    }
+
+    fn scene(&self) -> Scene<'_> {
+        let mut scene = Scene {
+            message: self.rig.message(),
+            ..Scene::default()
+        };
+        let Some(rig) = &self.rig.rig else {
+            return scene;
+        };
+        let mut actor = Actor::new(&rig.skeleton, &self.world);
+        actor.mesh = Some(&self.model.mesh);
+        actor.lod = self.lod;
+        actor.physics = self.physics.as_ref().filter(|_| self.show_physics);
+        if let AnimSelection::Bone { id } = &self.model.selection {
+            actor.selected = Some(id);
+            actor.tint = Some((&self.held, hex(ORANGE)));
+        }
+        scene.actors.push(actor);
+        scene
+    }
+
+    // ---- materials --------------------------------------------------------
+
+    /// Where a slot's material is now: its id wins over the path it was saved at.
+    fn material(&self, slot: usize) -> Option<String> {
+        let slot = self.model.settings().material_slots.get(slot)?;
+        let found = slot
+            .material_id
+            .as_ref()
+            .and_then(|id| material_ids::path_for_id(&self.shell.root, id));
+        let found = found.map(|path| {
+            let path = path.strip_prefix(&self.shell.root).unwrap_or(&path);
+            path.to_string_lossy().replace('\\', "/")
+        });
+        found
+            .or_else(|| slot.material.clone())
+            .filter(|p| !p.is_empty())
+    }
+
+    fn make_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.shell.root.clone();
+        self.pickers = (0..self.model.settings().material_slots.len())
+            .map(|slot| {
+                let now = self.material(slot).unwrap_or_default();
+                let kinds = vec![
+                    AssetQuery::extension("mat"),
+                    AssetQuery::folder_marker("shader_graph_save.json"),
+                ];
+                let root = Some(root.clone());
+                let picker =
+                    cx.new(|cx| AssetPicker::new(now, Vec::new(), root, kinds, window, cx));
+                let picked = cx.subscribe_in(
+                    &picker,
+                    window,
+                    move |e, picker, _: &AssetPickedEvent, w, cx| {
+                        let path = picker.read(cx).selected_path().to_string();
+                        e.wear(slot, Some(path).filter(|p| !p.is_empty()), w, cx);
+                    },
+                );
+                (picker, picked)
+            })
+            .collect();
+    }
+
+    fn wear(
+        &mut self,
+        slot: usize,
+        path: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.shell.root.clone();
+        edit(self, window, cx, |m| {
+            let id = path
+                .as_ref()
+                .map(|p| material_ids::id_for_path(&root, &root.join(Path::new(p))));
+            m.set_material(slot, path, id.transpose()?);
+            Ok(())
+        });
+    }
+
+    fn material_rows(&self, ui: &Ui<Self>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let slots = self.model.settings().material_slots.clone();
+        if slots.is_empty() {
+            return vec![ui.note("This mesh has no material slots.", cx)];
+        }
+        slots
+            .iter()
+            .enumerate()
+            .zip(&self.pickers)
+            .map(|((i, slot), (picker, _))| {
+                let path = self.material(i);
+                let label = path
+                    .as_deref()
+                    .map_or("None", |p| p.rsplit('/').next().unwrap_or(p));
+                let button = Button::new(("slot-material", i))
+                    .small()
+                    .outline()
+                    .tooltip(path.clone().unwrap_or("No material".into()));
+                let control = AssetPicker::control(
+                    picker.clone(),
+                    ("slot-popover", i),
+                    Corner::BottomRight,
+                    button,
+                    label.to_string(),
+                );
+                let mut controls = vec![control.into_any_element()];
+                if path.is_some() {
+                    let clear = Button::new(("slot-clear", i))
+                        .icon(IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .tooltip("No material")
+                        .on_click(cx.listener(move |e, _, w, cx| e.wear(i, None, w, cx)));
+                    controls.push(clear.into_any_element());
+                }
+                ui.row(&slot.name, controls, cx)
+            })
+            .collect()
+    }
+
+    // ---- properties -------------------------------------------------------
+
+    fn value(text: String) -> AnyElement {
+        div().text_xs().child(text).into_any_element()
+    }
+
+    fn bone_properties(
+        &self,
+        bone: &str,
+        ui: &Ui<Self>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let name = self
+            .model
+            .skeleton
+            .as_ref()
+            .and_then(|s| s.bone(bone))
+            .map(|b| b.name.clone());
+        let all = self
+            .model
+            .mesh
+            .lod0()
+            .map_or(0, |l| l.vertices.len())
+            .max(1);
+        let Influence {
+            vertices,
+            strongest,
+        } = self.hold;
+        let rows = if vertices == 0 {
+            vec![ui.note(
+                "No skin follows this bone. It only carries the bones below it.",
+                cx,
+            )]
+        } else {
+            let share = 100.0 * vertices as f32 / all as f32;
+            vec![
+                ui.row(
+                    "Holds",
+                    vec![Self::value(format!(
+                        "{vertices} vertices, {share:.0}% of the mesh"
+                    ))],
+                    cx,
+                ),
+                ui.row(
+                    "Strongest",
+                    vec![Self::value(format!("{:.0}%", strongest * 100.0))],
+                    cx,
+                ),
+                ui.note("The skin it holds is orange in the viewport.", cx),
+            ]
+        };
+        vec![
+            ui.heading(
+                IconName::SelectPoint3d,
+                name.unwrap_or(bone.to_string()),
+                "Bone",
+                Vec::new(),
+                cx,
+            ),
+            ui.section("Skin", None, rows, cx),
+        ]
+    }
+
+    fn mesh_properties(&self, ui: &Ui<Self>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let title = self
+            .model
+            .path()
+            .file_stem()
+            .map(|n| n.to_string_lossy().to_string());
+        let id = Studio::skeleton(self);
+        let status = self
+            .shell
+            .status_of(SkeletonAssetKind::KIND, id.as_deref(), None);
+        let skeleton = ui.reference(
+            "mesh-skeleton",
+            SkeletonAssetKind::KIND,
+            None,
+            id,
+            &status,
+            |e, id, w, cx| {
+                edit(e, w, cx, |m| {
+                    m.set_skeleton(id);
+                    Ok(())
+                });
+            },
+            cx,
+        );
+        let stats = self.model.mesh.stats();
+        let stat = |label: &str, n: usize| ui.row(label, vec![Self::value(n.to_string())], cx);
+        let numbers = vec![
+            stat("Vertices", stats.vertices),
+            stat("Triangles", stats.triangles),
+            stat("Joints", stats.joints),
+            stat("Detail levels", stats.lods),
+        ];
+        let materials = self.material_rows(ui, cx);
+        vec![
+            ui.heading(IconName::Cube, title.unwrap_or_default(), "Skeletal mesh", Vec::new(), cx),
+            ui.section("Mesh", None, vec![ui.row("Skeleton", vec![skeleton], cx)], cx),
+            ui.section("Materials", None, materials, cx),
+            ui.section("Geometry", None, numbers, cx),
+            ui.note("Geometry and weights come from the imported model. Import it again to change them.", cx),
+            used_by(self, ui, cx),
+        ]
+    }
+}
+
+impl Studio for MeshEditor {
+    type Model = MeshModel;
+    const KIND: Kind = Kind {
+        title: "Skeletal Mesh",
+        icon: IconName::Cube,
+        left: "Bones",
+        center: "Viewport",
+        bottom: None,
+        assets: false,
+    };
+
+    fn model(&self) -> &MeshModel {
+        &self.model
+    }
+    fn model_mut(&mut self) -> &mut MeshModel {
+        &mut self.model
+    }
+    fn shell(&self) -> &Shell<Self> {
+        &self.shell
+    }
+    fn shell_mut(&mut self) -> &mut Shell<Self> {
+        &mut self.shell
+    }
+
+    fn left(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.shell.query(cx);
+        let skeleton = self.model.skeleton.as_ref();
+        let rows = skeleton.map_or(Vec::new(), |s| bones::rows(s, &self.shut, &query));
+        let selected = match &self.model.selection {
+            AnimSelection::Bone { id } => Some(id.clone()),
+            _ => None,
+        };
+        let spec = TreeSpec {
+            selected,
+            pick: |e: &mut Self, id, _, _, _| e.pick(Some(id)),
+            fold: |e| &mut e.shut,
+            trail: Some(Rc::new(|e: &Self, bone, cx| {
+                let count = e.model.influence(bone).filter(|n| *n > 0)?;
+                let color = cx.theme().muted_foreground;
+                Some(
+                    div()
+                        .text_color(color)
+                        .child(count.to_string())
+                        .into_any_element(),
+                )
+            })),
+            menu: None,
+        };
+        let tree = bones::tree(rows, spec, cx);
+        let search = self.shell.search.clone();
+        v_flex()
+            .size_full()
+            .children(search.map(|s| fields::search_box(&s, cx)))
+            .child(div().flex_1().min_h_0().child(tree))
+            .into_any_element()
+    }
+
+    fn center(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let now = self
+            .clip
+            .as_ref()
+            .map(|c| (c.0.clone(), c.1.clip.name.clone()));
+        let pose = assets::pose_menu(self, now, |e, id, _| e.try_on(id), cx);
+        v_flex()
+            .size_full()
+            .child(div().flex_1().min_h_0().child(self.stage.clone()))
+            .child(play_bar(self, vec![pose], cx))
+            .into_any_element()
+    }
+
+    fn right(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let ui = Ui::new(self, cx);
+        let rows = match self.model.selection.clone() {
+            AnimSelection::Bone { id } => self.bone_properties(&id, &ui, cx),
+            _ => self.mesh_properties(&ui, cx),
+        };
+        v_flex()
+            .id("mesh-properties")
+            .size_full()
+            .overflow_y_scroll()
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn span(&self) -> (f32, f32) {
+        self.clip
+            .as_ref()
+            .map_or((1.0, 30.0), |c| (c.1.clip.duration, c.1.clip.fps))
+    }
+
+    fn tick(&mut self, _: f32, _: &mut Window, _: &mut Context<Self>) {
+        if self.posed_at != self.shell.clock.t {
+            self.pose();
+        }
+    }
+
+    fn menu(&self, menu: PopupMenu, me: WeakEntity<Self>) -> PopupMenu {
+        menu.item(entry(&me, "Mesh properties", |e, _, _| e.pick(None)))
+    }
+
+    fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("Click a bone", "see the skin it holds"),
+            ("Drag", "orbit"),
+            ("Space", "play"),
+        ]
+    }
+
+    fn select_location(&mut self, at: &str, _: &mut Window, _: &mut Context<Self>) {
+        self.pick(Some(at.to_string()));
+    }
+
+    fn after_change(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.follow(cx);
+        for slot in 0..self.pickers.len() {
+            let now = self.material(slot).unwrap_or_default();
+            self.pickers[slot]
+                .0
+                .update(cx, |p, _| p.set_selected_path(now));
+        }
+    }
+
+    fn skeleton(&self) -> Option<String> {
+        self.model
+            .settings()
+            .skeleton
+            .as_ref()
+            .map(|s| s.as_str().to_string())
+    }
+}
+
+/// The project's physics rig for a mesh.
+fn physics_for(root: &Path, mesh: &str) -> Option<SkeletalPhysicsAsset> {
+    let index = engine_fs::open_project_file_index(root).ok().flatten()?;
+    let query = engine_fs::FileIndexQuery {
+        extension: Some("physasset".into()),
+        sort: engine_fs::FileIndexSort::Path,
+        ..Default::default()
+    };
+    index.query(&query).ok()?.into_iter().find_map(|file| {
+        let path = index.project_root().join(&file.path);
+        let bytes = engine_fs::virtual_fs::read_file(&path).ok()?;
+        let asset: SkeletalPhysicsAsset = serde_json::from_slice(&bytes).ok()?;
+        (asset.skeletal_mesh.as_str() == mesh).then_some(asset)
+    })
+}

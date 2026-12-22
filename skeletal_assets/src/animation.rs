@@ -346,7 +346,7 @@ fn sample_pair(a: &Keyframe, b: &Keyframe, t: f32, span: f32) -> Transform {
 }
 
 /// Convert just the rotation: zero/negative scales must not affect it.
-pub(crate) fn quaternion_from_euler(rotation: Vec3) -> glam::Quat {
+pub fn quaternion_from_euler(rotation: Vec3) -> glam::Quat {
     glam::Quat::from_mat4(&glam::Mat4::from_cols_array(
         &Mat4::from_euler_xyz_deg(rotation).0,
     ))

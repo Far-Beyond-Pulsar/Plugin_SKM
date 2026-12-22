@@ -7,9 +7,7 @@
 use std::sync::Arc;
 
 use pulsar_reflection::{AnimationSequenceAssetKind, AssetRef};
-use skeletal_assets::blend_space::{
-    BlendAxis, BlendSample, BlendSpaceAsset, EdgePolicy, SampleLoop, SyncMode,
-};
+use skeletal_assets::blend_space::{BlendAxis, BlendSample, BlendSpaceAsset, SampleLoop, SyncMode};
 use skeletal_assets::diagnostics::Diagnostic;
 use skeletal_assets::runtime::blendspace::CompiledBlendSpace;
 
@@ -26,52 +24,6 @@ pub struct BlendPreview {
     pub triangles: Vec<[String; 3]>,
     /// The input after the axis edge policy.
     pub clamped_input: (f32, f32),
-}
-
-/// Maps axis values to plot pixels and back. Y grows upward in value space and
-/// downward on screen.
-#[derive(Clone, Copy, Debug)]
-pub struct PlotTransform {
-    pub width: f32,
-    pub height: f32,
-    pub pad: f32,
-    pub x_min: f32,
-    pub x_max: f32,
-    pub y_min: f32,
-    pub y_max: f32,
-}
-
-impl PlotTransform {
-    pub fn for_asset(asset: &BlendSpaceAsset, width: f32, height: f32, pad: f32) -> Self {
-        let (y_min, y_max) = asset.y_axis.as_ref().map_or((0.0, 1.0), |a| (a.min, a.max));
-        Self {
-            width,
-            height,
-            pad,
-            x_min: asset.x_axis.min,
-            x_max: asset.x_axis.max,
-            y_min,
-            y_max,
-        }
-    }
-
-    pub fn to_plot(&self, x: f32, y: f32) -> (f32, f32) {
-        let fx = (x - self.x_min) / (self.x_max - self.x_min);
-        let fy = (y - self.y_min) / (self.y_max - self.y_min);
-        (
-            self.pad + fx * (self.width - 2.0 * self.pad),
-            self.height - self.pad - fy * (self.height - 2.0 * self.pad),
-        )
-    }
-
-    pub fn from_plot(&self, px: f32, py: f32) -> (f32, f32) {
-        let fx = (px - self.pad) / (self.width - 2.0 * self.pad);
-        let fy = (self.height - self.pad - py) / (self.height - 2.0 * self.pad);
-        (
-            self.x_min + fx * (self.x_max - self.x_min),
-            self.y_min + fy * (self.y_max - self.y_min),
-        )
-    }
 }
 
 pub struct BlendSpaceModel {
@@ -127,12 +79,6 @@ impl BlendSpaceModel {
         }
     }
 
-    pub fn select_axis(&mut self, vertical: bool) {
-        if !vertical || self.asset().is_2d() {
-            self.selection = AnimSelection::BlendAxis { vertical };
-        }
-    }
-
     pub fn clear_selection(&mut self) {
         self.selection = AnimSelection::None;
     }
@@ -144,6 +90,13 @@ impl BlendSpaceModel {
         }
         let step = axis.span() / axis.grid_divisions.max(1) as f32;
         (axis.min + ((value - axis.min) / step).round() * step).clamp(axis.min, axis.max)
+    }
+
+    /// Where a sample put at `(x, y)` lands.
+    pub fn snapped_place(&self, x: f32, y: f32) -> (f32, f32) {
+        let a = self.asset();
+        let y = a.y_axis.as_ref().map_or(0.0, |axis| self.snapped(y, axis));
+        (self.snapped(x, &a.x_axis), y)
     }
 
     /// Add a sample at `(x, y)` (axis values), snapped and clamped. A position
@@ -363,10 +316,6 @@ impl BlendSpaceModel {
         Ok(())
     }
 
-    pub fn set_edge_policy(&mut self, vertical: bool, edge: EdgePolicy) -> Result<(), String> {
-        self.set_axis(vertical, |a| a.edge = edge)
-    }
-
     /// Switch between a 1D strip and a 2D plot. Going 2D gives every sample the
     /// vertical minimum; going 1D drops the vertical coordinate and any sample
     /// that would now coincide with another is reported by validation.
@@ -399,9 +348,6 @@ impl BlendSpaceModel {
                     }
                 }
             });
-        if !two_d && matches!(self.selection, AnimSelection::BlendAxis { vertical: true }) {
-            self.selection = AnimSelection::None;
-        }
         true
     }
 
@@ -483,30 +429,6 @@ impl BlendSpaceModel {
         }
     }
 
-    /// Sample under a plot position, nearest first, within `radius` pixels.
-    pub fn hit_sample(
-        &self,
-        transform: &PlotTransform,
-        px: f32,
-        py: f32,
-        radius: f32,
-    ) -> Option<String> {
-        self.asset()
-            .samples
-            .iter()
-            .map(|s| {
-                let (sx, sy) = transform.to_plot(
-                    s.x,
-                    s.y.unwrap_or(0.5 * (transform.y_min + transform.y_max)),
-                );
-                (((sx - px).powi(2) + (sy - py).powi(2)).sqrt(), s)
-            })
-            .filter(|(d, _)| *d <= radius)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, s)| s.id.clone())
-    }
-
-    /// Everything wrong with the document: structure first, then authoring.
     pub fn validation(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         if let Err(message) = self.asset().validate_structure() {
@@ -587,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn two_d_weights_triangles_and_hit_testing_come_from_the_runtime_solver() {
+    fn two_d_weights_and_triangles_come_from_the_runtime_solver() {
         let (mut m, _) = model();
         m.set_two_dimensional(true);
         m.snap_to_grid = false;
@@ -611,16 +533,6 @@ mod tests {
             vec![(ids[0].clone(), 1.0)],
             "on a vertex only that sample contributes"
         );
-
-        let t = PlotTransform::for_asset(m.asset(), 400.0, 300.0, 20.0);
-        let (px, py) = t.to_plot(1.0, -180.0);
-        assert_eq!(
-            m.hit_sample(&t, px + 3.0, py - 2.0, 8.0),
-            Some(ids[1].clone())
-        );
-        assert_eq!(m.hit_sample(&t, px + 60.0, py, 8.0), None);
-        let (x, y) = t.from_plot(px, py);
-        assert!((x - 1.0).abs() < 1e-4 && (y + 180.0).abs() < 1e-3);
     }
 
     #[test]
@@ -711,7 +623,9 @@ mod tests {
         m.set_sample_sync_group(&a, Some("feet".into()));
         m.set_sync_mode(SyncMode::Markers);
         m.set_sync_leader(Some(a.clone())).unwrap();
-        m.set_edge_policy(true, EdgePolicy::Wrap).unwrap();
+        m.doc.apply("edge", |a| {
+            a.y_axis.as_mut().unwrap().edge = skeletal_assets::blend_space::EdgePolicy::Wrap;
+        });
         m.rename("Locomotion 2D");
         assert!(m.doc.is_dirty());
         assert_eq!(
@@ -741,7 +655,10 @@ mod tests {
         );
         assert_eq!(
             (r.y_axis.as_ref().unwrap().edge, r.name.as_str()),
-            (EdgePolicy::Wrap, "Locomotion 2D")
+            (
+                skeletal_assets::blend_space::EdgePolicy::Wrap,
+                "Locomotion 2D"
+            )
         );
     }
 

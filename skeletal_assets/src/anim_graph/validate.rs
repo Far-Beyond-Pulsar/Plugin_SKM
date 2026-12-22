@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::catalogue::{
     node_def, resolve_pins, GraphKind, NodeDef, ParamType, PinSpec, PropDef, PropKind,
 };
+use super::rule::SimpleRule;
 use super::{AnimSubGraph, AnimationGraphAsset};
 use crate::bone_mask::BoneMaskSpec;
 use crate::diagnostics::Diagnostic;
@@ -441,7 +442,7 @@ fn validate_graph(
             }
         }
     } else {
-        validate_state_machine(graph_label, graph, &valid, &known, out);
+        validate_state_machine(asset, graph_label, graph, &valid, &known, out);
     }
 }
 
@@ -664,6 +665,7 @@ fn check_value(
 }
 
 fn validate_state_machine(
+    asset: &AnimationGraphAsset,
     graph_label: &str,
     graph: &graphy_blueprint::GraphDescription,
     wires: &[&Connection],
@@ -778,6 +780,44 @@ fn validate_state_machine(
                     Diagnostic::warning("sm.ambiguous_priority", format!("Transitions {other} and {id} leave the same state with priority {priority}; the winner would depend on wire order"))
                         .at(at(source))
                         .repair("Give the transitions different priorities"),
+                );
+            }
+        }
+    }
+    // Of two transitions with one rule, only the first in line ever fires.
+    let rule = |t: &str| {
+        let id = graph.nodes.get(t)?.properties.get("rule").and_then(text)?;
+        asset.subgraph(id).map(|s| (id, SimpleRule::read(&s.graph)))
+    };
+    let name = |s: &str| {
+        let state = graph.nodes.get(s).and_then(|n| n.properties.get("name"));
+        state.and_then(text).unwrap_or(s).to_string()
+    };
+    let target = |t: &str| {
+        let wire = wires
+            .iter()
+            .find(|c| c.target_node == t && c.target_pin == "to");
+        wire.map_or(String::new(), |c| name(&c.source_node))
+    };
+    for (source, list) in &by_source {
+        let mut line = list.clone();
+        line.sort_unstable();
+        for (i, (priority, late)) in line.iter().enumerate() {
+            let Some(own) = rule(late) else { continue };
+            let first = line[..i].iter().find(|(p, early)| {
+                p < priority
+                    && rule(early)
+                        .is_some_and(|r| r.0 == own.0 || (own.1.is_some() && r.1 == own.1))
+            });
+            if let Some((_, early)) = first {
+                let (from, to, wins) = (name(source), target(late), target(early));
+                out.push(
+                    Diagnostic::warning(
+                        "sm.never_fires",
+                        format!("{from} \u{2192} {to} never runs: {from} \u{2192} {wins} has the same rule and comes first"),
+                    )
+                    .at(at(late))
+                    .repair("Change its rule or delete it"),
                 );
             }
         }

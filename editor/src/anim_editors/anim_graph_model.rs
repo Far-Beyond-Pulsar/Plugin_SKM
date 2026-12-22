@@ -13,11 +13,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use graphy_blueprint::GraphDescription;
+use graphy_blueprint::{GraphDescription, NodeInstance};
+use pulsar_reflection::{AnimationSequenceAssetKind, AssetKind, BlendSpaceAssetKind};
 use serde_json::{json, Value};
 use skeletal_assets::anim_graph::catalogue::{
     node_def, AnimPinType, GraphKind, NodeDef, ParamType, PropKind,
 };
+use skeletal_assets::anim_graph::rule::{RuleSource, SimpleRule};
 use skeletal_assets::anim_graph::validate::validate;
 use skeletal_assets::anim_graph::{
     data_connection, instantiate_node, refresh_node_pins, AnimSubGraph, AnimationGraphAsset,
@@ -43,6 +45,52 @@ pub struct AnimGraphModel {
     /// Graphs entered on the way to the active one, for the breadcrumb.
     trail: Vec<GraphRef>,
 }
+
+/// The graphs a node opens.
+fn sub_graphs_of(node: &NodeInstance) -> Vec<String> {
+    let props = node_def(&node.node_type).map_or(&[][..], |d| d.props);
+    props
+        .iter()
+        .filter(|p| matches!(p.kind, PropKind::SubGraph(_)))
+        .filter_map(|p| Some(node.properties.get(p.name)?.as_str()?.to_string()))
+        .collect()
+}
+
+fn opens_graph(ty: &str) -> bool {
+    let props = node_def(ty).map_or(&[][..], |d| d.props);
+    props
+        .iter()
+        .any(|p| matches!(p.kind, PropKind::SubGraph(_)))
+}
+
+/// What a state plays.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Plays {
+    Nothing,
+    /// One clip or blend space, straight into the result.
+    Asset {
+        node: String,
+        kind: &'static str,
+        id: Option<String>,
+        looping: String,
+    },
+    /// More than that: its own graph.
+    Graph,
+}
+
+/// The player node of an asset kind, and its property naming the asset.
+pub const PLAYERS: [(&str, &str, &str); 2] = [
+    (
+        AnimationSequenceAssetKind::KIND,
+        "anim.sequence_player",
+        "sequence",
+    ),
+    (
+        BlendSpaceAssetKind::KIND,
+        "anim.blend_space_player",
+        "blend_space",
+    ),
+];
 
 fn short(ty: &str) -> String {
     ty.rsplit('.').next().unwrap_or(ty).to_string()
@@ -84,16 +132,6 @@ impl AnimGraphModel {
                 .asset()
                 .subgraph(id)
                 .map_or(GraphKind::Main, |s| s.kind),
-        }
-    }
-
-    pub fn graph_title(&self) -> String {
-        match &self.active {
-            GraphRef::Main => "Main graph".into(),
-            GraphRef::Sub(id) => self
-                .asset()
-                .subgraph(id)
-                .map_or("?".into(), |s| s.name.clone()),
         }
     }
 
@@ -146,7 +184,7 @@ impl AnimGraphModel {
         let mut path = vec![target.clone()];
         let mut at = want.clone();
         for _ in 0..16 {
-            let parent = self.parent_of(&at);
+            let parent = self.owner_of(&at).map(|o| o.0);
             match parent {
                 Some(GraphRef::Sub(p)) => {
                     path.push(GraphRef::Sub(p.clone()));
@@ -160,25 +198,26 @@ impl AnimGraphModel {
         path
     }
 
-    fn parent_of(&self, sub: &str) -> Option<GraphRef> {
+    /// The graph and node that open the graph `sub`.
+    pub fn owner_of(&self, sub: &str) -> Option<(GraphRef, String)> {
         let holds = |g: &GraphDescription| {
-            g.nodes.values().any(|n| {
+            let owner = g.nodes.values().find(|n| {
                 node_def(&n.node_type).is_some_and(|d| {
                     d.props.iter().any(|p| {
                         matches!(p.kind, PropKind::SubGraph(_))
                             && n.properties.get(p.name).and_then(Value::as_str) == Some(sub)
                     })
                 })
-            })
+            });
+            owner.map(|n| n.id.clone())
         };
-        if holds(&self.asset().main) {
-            return Some(GraphRef::Main);
+        if let Some(node) = holds(&self.asset().main) {
+            return Some((GraphRef::Main, node));
         }
         self.asset()
             .subgraphs
             .iter()
-            .find(|s| holds(&s.graph))
-            .map(|s| GraphRef::Sub(s.id.clone()))
+            .find_map(|s| Some((GraphRef::Sub(s.id.clone()), holds(&s.graph)?)))
     }
 
     /// The graph a node opens: the sub-graph its `SubGraph` property names.
@@ -204,7 +243,35 @@ impl AnimGraphModel {
             &std::collections::HashMap<String, ParamType>,
         ) -> Result<R, String>,
     ) -> Result<R, String> {
-        let active = self.active.clone();
+        self.on_graph(self.active.clone(), label, key, f)
+    }
+
+    /// Run several edits as one undo step; if one fails, none happened.
+    pub fn as_one<R>(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut Self) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let before = self.doc.begin_group();
+        let selection = self.selection.clone();
+        let result = f(self);
+        self.doc.end_group(before, label, result.is_ok());
+        if result.is_err() {
+            self.selection = selection;
+        }
+        result
+    }
+
+    fn on_graph<R>(
+        &mut self,
+        active: GraphRef,
+        label: &str,
+        key: Option<&str>,
+        f: impl FnOnce(
+            &mut GraphDescription,
+            &std::collections::HashMap<String, ParamType>,
+        ) -> Result<R, String>,
+    ) -> Result<R, String> {
         let params = self.param_types();
         let mut result = None;
         let mut error = None;
@@ -303,35 +370,91 @@ impl AnimGraphModel {
         Ok(id)
     }
 
+    /// Add a node, open whatever graph it holds, and wire `from` (an output)
+    /// into the first input that takes it.
+    pub fn add_wired(
+        &mut self,
+        ty: &str,
+        position: (f32, f32),
+        from: Option<(String, String)>,
+    ) -> Result<String, String> {
+        self.as_one("Add node", |m| {
+            let id = m.add_node(ty, position)?;
+            let node = m.graph().nodes.get(&id).cloned().ok_or("no such node")?;
+            if opens_graph(ty) {
+                m.ensure_subgraph(&id)?;
+            }
+            if let Some((source, pin)) = from {
+                let out = m.graph().nodes.get(&source).and_then(|n| {
+                    let pin = n.outputs.iter().find(|p| p.id == pin)?;
+                    Some(pin.pin.data_type.clone())
+                });
+                let into = node
+                    .inputs
+                    .iter()
+                    .find(|p| Some(&p.pin.data_type) == out.as_ref());
+                if let Some(into) = into {
+                    m.connect((&source, &pin), (&id, &into.id))?;
+                }
+            }
+            Ok(id)
+        })
+    }
+
     /// Delete a node (and the sub-graphs it owns). A graph's terminal node stays.
     pub fn delete_node(&mut self, id: &str) -> Result<(), String> {
         let node = self.graph().nodes.get(id).cloned().ok_or("no such node")?;
         if node.node_type == self.graph_kind().terminal() {
             return Err("this node ends the graph and cannot be deleted".into());
         }
-        let owned: Vec<String> = node_def(&node.node_type)
-            .map(|d| {
-                d.props
+        let mut gone = vec![id.to_string()];
+        if node.node_type == "sm.state" {
+            // A transition cannot stand without both of its states.
+            let wires = &self.graph().connections;
+            gone.extend(
+                wires
                     .iter()
-                    .filter(|p| matches!(p.kind, PropKind::SubGraph(_)))
-                    .filter_map(|p| node.properties.get(p.name)?.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let id = id.to_string();
-        self.with_graph("Delete node", None, |g, _| {
-            g.remove_node(&id);
+                    .filter(|c| c.source_node == id && c.target_pin != "default")
+                    .map(|c| c.target_node.clone()),
+            );
+        }
+        let label = match node.node_type.as_str() {
+            "sm.state" => "Delete state",
+            "sm.transition" => "Delete transition",
+            _ => "Delete node",
+        };
+        self.as_one(label, |m| {
+            m.with_graph(label, None, |g, _| {
+                for id in &gone {
+                    g.remove_node(id);
+                }
+                Ok(())
+            })?;
+            m.drop_unused_graphs();
             Ok(())
         })?;
-        if !owned.is_empty() {
-            self.doc.apply("Delete owned graphs", |a| {
-                a.subgraphs.retain(|s| !owned.contains(&s.id))
-            });
-        }
-        if matches!(&self.selection, AnimSelection::GraphNode { id: s } if *s == id) {
+        if matches!(&self.selection, AnimSelection::GraphNode { id } if gone.contains(id)) {
             self.selection = AnimSelection::None;
         }
         Ok(())
+    }
+
+    /// Remove the graphs no node opens any more, and those inside them.
+    fn drop_unused_graphs(&mut self) {
+        self.doc.edit("Delete graphs", None, |a| {
+            let before = a.subgraphs.len();
+            loop {
+                let used: std::collections::HashSet<String> = a
+                    .graphs()
+                    .flat_map(|(_, _, g)| g.nodes.values().flat_map(sub_graphs_of))
+                    .collect();
+                let count = a.subgraphs.len();
+                a.subgraphs.retain(|s| used.contains(&s.id));
+                if a.subgraphs.len() == count {
+                    break (count != before, ());
+                }
+            }
+        });
     }
 
     /// Wire `from`'s output to `to`'s input. Types must match exactly; an input
@@ -500,14 +623,19 @@ impl AnimGraphModel {
             .ok_or_else(|| format!("{} has no `{prop}`", def.title))?;
         self.check_property(pdef.kind, &value)?;
         let (node, prop) = (node.to_string(), prop.to_string());
+        let now = self
+            .graph()
+            .nodes
+            .get(&node)
+            .and_then(|n| n.properties.get(&prop));
+        if now == Some(&value) {
+            return Ok(());
+        }
         self.with_graph(
             "Edit property",
             Some(&format!("prop:{node}:{prop}")),
             |g, params| {
                 let n = g.nodes.get_mut(&node).ok_or("no such node")?;
-                if n.properties.get(&prop) == Some(&value) {
-                    return Err("unchanged".into());
-                }
                 n.properties.insert(prop.clone(), value.clone());
                 let lost = refresh_node_pins(n, &|p| params.get(p).copied());
                 for id in lost {
@@ -598,6 +726,10 @@ impl AnimGraphModel {
     /// Add a state (with its own pose graph) to the open state machine. The
     /// first state added becomes the default.
     pub fn add_state(&mut self, name: &str, position: (f32, f32)) -> Result<String, String> {
+        self.as_one("Add state", |m| m.new_state(name, position))
+    }
+
+    fn new_state(&mut self, name: &str, position: (f32, f32)) -> Result<String, String> {
         if self.graph_kind() != GraphKind::StateMachine {
             return Err("open a state machine first".into());
         }
@@ -631,6 +763,10 @@ impl AnimGraphModel {
 
     /// Make `state` the machine's default state.
     pub fn set_default_state(&mut self, state: &str) -> Result<(), String> {
+        self.as_one("Set entry state", |m| m.enter_at(state))
+    }
+
+    fn enter_at(&mut self, state: &str) -> Result<(), String> {
         let entry = self
             .graph()
             .nodes
@@ -661,6 +797,10 @@ impl AnimGraphModel {
 
     /// Add a transition between two states, with its rule graph.
     pub fn add_transition(&mut self, from: &str, to: &str) -> Result<String, String> {
+        self.as_one("Add transition", |m| m.new_transition(from, to))
+    }
+
+    fn new_transition(&mut self, from: &str, to: &str) -> Result<String, String> {
         if self.graph_kind() != GraphKind::StateMachine {
             return Err("open a state machine first".into());
         }
@@ -685,67 +825,231 @@ impl AnimGraphModel {
             "sm.transition",
             ((a.x + b.x) as f32 * 0.5, (a.y + b.y) as f32 * 0.5 + 120.0),
         )?;
-        self.ensure_subgraph(&id)?;
+        // After the others that leave the state, and with a rule that works.
+        let last = self.leaving(from).last().map_or(-1, |t| t.priority);
+        self.set_property(&id, "priority", json!((last + 1).min(1000)))?;
+        self.set_rule(&id, &self.first_rule())?;
         self.connect((from, "leave"), (&id, "from"))?;
         self.connect((to, "arrive"), (&id, "to"))?;
         self.selection = AnimSelection::GraphNode { id: id.clone() };
         Ok(id)
     }
 
-    /// The states and transitions of the open state machine, for the list view.
-    pub fn machine_summary(&self) -> Vec<MachineRow> {
+    /// The transitions of the open machine that have both ends, by priority.
+    pub fn transitions(&self) -> Vec<Transition> {
         let g = self.graph();
-        let name_of = |id: &str| {
-            g.nodes
-                .get(id)
-                .and_then(|n| {
-                    n.properties
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| id.to_string())
-        };
-        let endpoint = |tn: &str, pin: &str| {
-            g.connections
+        let end = |node: &str, pin: &str| {
+            let wire = g
+                .connections
                 .iter()
-                .find(|c| c.target_node == tn && c.target_pin == pin)
-                .map(|c| c.source_node.clone())
+                .find(|c| c.target_node == node && c.target_pin == pin)?;
+            Some(wire.source_node.clone())
         };
-        let default = g
-            .connections
-            .iter()
-            .find(|c| c.target_pin == "default")
-            .map(|c| c.target_node.clone());
-        let mut rows: Vec<MachineRow> = g
+        let mut out: Vec<Transition> = g
             .nodes
             .values()
-            .filter_map(|n| match n.node_type.as_str() {
-                "sm.state" => Some(MachineRow::State {
+            .filter(|n| n.node_type == "sm.transition")
+            .filter_map(|n| {
+                let number = |key: &str| n.properties.get(key).and_then(Value::as_f64);
+                Some(Transition {
                     id: n.id.clone(),
-                    name: name_of(&n.id),
-                    default: default.as_deref() == Some(n.id.as_str()),
-                }),
-                "sm.transition" => Some(MachineRow::Transition {
-                    id: n.id.clone(),
-                    from: endpoint(&n.id, "from").map(|s| name_of(&s)),
-                    to: endpoint(&n.id, "to").map(|s| name_of(&s)),
-                    duration: n
-                        .properties
-                        .get("duration")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0) as f32,
-                    priority: n
-                        .properties
-                        .get("priority")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0),
-                }),
-                _ => None,
+                    from: end(&n.id, "from")?,
+                    to: end(&n.id, "to")?,
+                    duration: number("duration").unwrap_or(0.0) as f32,
+                    priority: number("priority").unwrap_or(0.0) as i64,
+                })
             })
             .collect();
-        rows.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-        rows
+        out.sort_by(|a, b| (a.priority, &a.id).cmp(&(b.priority, &b.id)));
+        out
+    }
+
+    /// The transitions out of a state, first to fire first.
+    pub fn leaving(&self, state: &str) -> Vec<Transition> {
+        let mut out = self.transitions();
+        out.retain(|t| t.from == state);
+        out
+    }
+
+    pub fn entry_state(&self) -> Option<String> {
+        let g = self.graph();
+        let wire = g.connections.iter().find(|c| c.target_pin == "default")?;
+        Some(wire.target_node.clone())
+    }
+
+    /// A state's name, or the title of any other node.
+    pub fn node_name(&self, graph: &GraphDescription, id: &str) -> String {
+        let Some(n) = graph.nodes.get(id) else {
+            return id.to_string();
+        };
+        match n.properties.get("name").and_then(Value::as_str) {
+            Some(name) if n.node_type == "sm.state" => name.to_string(),
+            _ => node_def(&n.node_type).map_or(id.to_string(), |d| d.title.to_string()),
+        }
+    }
+
+    // ---- rules --------------------------------------------------------------------
+
+    /// The graph deciding a transition of the open machine.
+    pub fn rule_graph(&self, transition: &str) -> Option<&GraphDescription> {
+        let id = self.property(transition, "rule")?.as_str()?;
+        Some(&self.asset().subgraph(id)?.graph)
+    }
+
+    /// The rule a new transition starts with.
+    fn first_rule(&self) -> SimpleRule {
+        let numbers = |ty| matches!(ty, ParamType::Float | ParamType::Int);
+        let mut params = self.asset().parameters.iter();
+        match params.find(|p| p.ty == ParamType::Bool || numbers(p.ty)) {
+            Some(p) => self.rule_about(RuleSource::Parameter(p.name.clone())),
+            None => self.rule_about(RuleSource::StateTime),
+        }
+    }
+
+    /// A rule about `source` with a sensible comparison.
+    pub fn rule_about(&self, source: RuleSource) -> SimpleRule {
+        let flag = match &source {
+            RuleSource::Finished => true,
+            RuleSource::Parameter(name) => {
+                let ty = self.asset().parameter(name).map(|p| p.ty);
+                ty == Some(ParamType::Bool)
+            }
+            _ => false,
+        };
+        if flag {
+            return SimpleRule::Flag { source, on: true };
+        }
+        let (op, value) = match source {
+            RuleSource::TimeLeft => ("lt", 0.2),
+            RuleSource::StateTime => ("gt", 1.0),
+            _ => ("gt", 0.0),
+        };
+        SimpleRule::Compare {
+            source,
+            op: op.into(),
+            value,
+        }
+    }
+
+    /// Give a transition a one-line rule. A rule graph others use is left alone.
+    pub fn set_rule(&mut self, transition: &str, rule: &SimpleRule) -> Result<(), String> {
+        let params = self.param_types();
+        let graph = rule.write(&|p| params.get(p).copied())?;
+        let own = self
+            .property(transition, "rule")
+            .and_then(Value::as_str)
+            .filter(|id| {
+                let all = self.asset().graphs();
+                let uses = all.flat_map(|(_, _, g)| g.nodes.values().flat_map(sub_graphs_of));
+                uses.filter(|u| u == id).count() == 1
+            })
+            .map(str::to_string);
+        if let Some(id) = own {
+            let key = format!("rule:{transition}");
+            let text = rule.text();
+            self.doc.edit("Edit rule", Some(&key), |a| {
+                let sub = a.subgraphs.iter_mut().find(|s| s.id == id);
+                let sub = sub.filter(|s| SimpleRule::read(&s.graph).as_ref() != Some(rule));
+                let changed = sub.is_some();
+                if let Some(sub) = sub {
+                    (sub.name, sub.graph) = (text, graph);
+                }
+                (changed, ())
+            });
+            return Ok(());
+        }
+        let transition = transition.to_string();
+        self.as_one("Edit rule", |m| {
+            let id = m.new_subgraph(GraphKind::TransitionRule, &rule.text())?;
+            m.doc.apply("Edit rule", |a| {
+                if let Some(sub) = a.subgraphs.iter_mut().find(|s| s.id == id) {
+                    sub.graph = graph;
+                }
+            });
+            m.set_property(&transition, "rule", json!(id))
+        })
+    }
+
+    // ---- what a state plays ---------------------------------------------------------
+
+    pub fn plays(&self, state: &str) -> Plays {
+        let graph = self
+            .property(state, "pose_graph")
+            .and_then(Value::as_str)
+            .and_then(|id| self.asset().subgraph(id));
+        let Some(graph) = graph.map(|s| &s.graph) else {
+            return Plays::Nothing;
+        };
+        let end = GraphKind::StatePose.terminal();
+        let others: Vec<_> = graph
+            .nodes
+            .values()
+            .filter(|n| n.node_type != end)
+            .collect();
+        match others.as_slice() {
+            [] => Plays::Nothing,
+            [only] if graph.connections.len() == 1 => {
+                let Some((kind, _, prop)) = PLAYERS.iter().find(|p| p.1 == only.node_type) else {
+                    return Plays::Graph;
+                };
+                let text = |key: &str| only.properties.get(key).and_then(Value::as_str);
+                Plays::Asset {
+                    node: only.id.clone(),
+                    kind,
+                    id: text(prop).filter(|s| !s.is_empty()).map(str::to_string),
+                    looping: text("looping").unwrap_or("inherit").to_string(),
+                }
+            }
+            _ => Plays::Graph,
+        }
+    }
+
+    /// Let a state play one clip or blend space, in place of whatever it did.
+    pub fn set_plays(&mut self, state: &str, kind: &str, asset: &str) -> Result<(), String> {
+        let (_, ty, prop) = PLAYERS
+            .iter()
+            .find(|p| p.0 == kind)
+            .ok_or("a state plays a sequence or a blend space")?;
+        let state = state.to_string();
+        self.as_one("Set what the state plays", |m| {
+            let graph = m.ensure_subgraph(&state)?;
+            let id = m.unique_node_id(ty);
+            m.on_graph(graph, "Set player", None, |g, params| {
+                let end = GraphKind::StatePose.terminal();
+                let stale: Vec<String> = g
+                    .nodes
+                    .values()
+                    .filter(|n| n.node_type != end)
+                    .map(|n| n.id.clone())
+                    .collect();
+                stale.iter().for_each(|n| {
+                    g.remove_node(n);
+                });
+                let result = g.nodes.values().next().ok_or("the state has no result")?;
+                let (to, at) = (result.id.clone(), result.position.clone());
+                let mut node =
+                    instantiate_node(&id, ty, (at.x - 300.0, at.y), &|p| params.get(p).copied())
+                        .ok_or("unknown node type")?;
+                node.properties.insert(prop.to_string(), json!(asset));
+                g.add_node(node)?;
+                g.add_connection(data_connection(&id, "pose", &to, "pose"))
+            })?;
+            m.drop_unused_graphs();
+            Ok(())
+        })
+    }
+
+    /// Whether what a state plays repeats: a player's `looping`.
+    pub fn set_state_loop(&mut self, state: &str, looping: &str) -> Result<(), String> {
+        let Plays::Asset { node, .. } = self.plays(state) else {
+            return Err("the state's graph decides that".into());
+        };
+        let graph = self.ensure_subgraph(state)?;
+        self.on_graph(graph, "Set loop", None, |g, _| {
+            let n = g.nodes.get_mut(&node).ok_or("no such node")?;
+            n.properties.insert("looping".into(), json!(looping));
+            Ok(())
+        })
     }
 
     // ---- parameters ---------------------------------------------------------------
@@ -827,7 +1131,7 @@ impl AnimGraphModel {
     }
 
     /// Nodes (graph name, node id) that name `parameter`.
-    pub fn parameter_uses(&self, parameter: &str) -> Vec<(String, String)> {
+    pub fn parameter_uses(&self, parameter: &str) -> Vec<(GraphRef, String)> {
         let mut out = Vec::new();
         for (sub, _, g) in self.asset().graphs() {
             for n in g.nodes.values() {
@@ -839,7 +1143,7 @@ impl AnimGraphModel {
                         && n.properties.get(p.name).and_then(Value::as_str) == Some(parameter)
                 }) {
                     out.push((
-                        sub.map_or("Main graph".to_string(), |s| s.name.clone()),
+                        sub.map_or(GraphRef::Main, |s| GraphRef::Sub(s.id.clone())),
                         n.id.clone(),
                     ));
                 }
@@ -866,6 +1170,28 @@ impl AnimGraphModel {
         }
         self.selection = AnimSelection::None;
         Ok(())
+    }
+
+    pub fn set_parameter_range(&mut self, name: &str, range: [f32; 2]) -> Result<(), String> {
+        if range[0] >= range[1] {
+            return Err("the range must end above where it starts".into());
+        }
+        let key = format!("prange:{name}");
+        self.doc.edit("Set parameter range", Some(&key), |a| {
+            if let Some(p) = a.parameters.iter_mut().find(|p| p.name == name) {
+                p.range = Some(range);
+            }
+            (true, ())
+        });
+        Ok(())
+    }
+
+    pub fn set_parameter_note(&mut self, name: &str, note: &str) {
+        self.doc.apply("Describe parameter", |a| {
+            if let Some(p) = a.parameters.iter_mut().find(|p| p.name == name) {
+                p.description = note.trim().to_string();
+            }
+        });
     }
 
     pub fn set_parameter_default(&mut self, name: &str, value: Value) -> Result<(), String> {
@@ -899,6 +1225,24 @@ impl AnimGraphModel {
         })
     }
 
+    pub fn move_node(&mut self, id: &str, x: f32, y: f32) -> bool {
+        let id = id.to_string();
+        self.with_graph("Move node", Some(&format!("move:{id}")), |g, _| {
+            let n = g.nodes.get_mut(&id).ok_or("no such node")?;
+            if n.position.x == x && n.position.y == y {
+                return Err("unchanged".into());
+            }
+            n.position.x = x;
+            n.position.y = y;
+            Ok(())
+        })
+        .is_ok()
+    }
+
+    pub fn property(&self, node: &str, prop: &str) -> Option<&Value> {
+        self.graph().nodes.get(node)?.properties.get(prop)
+    }
+
     pub fn select_node(&mut self, id: &str) -> bool {
         if self.graph().nodes.contains_key(id) {
             self.selection = AnimSelection::GraphNode { id: id.to_string() };
@@ -923,20 +1267,6 @@ impl AnimGraphModel {
             .collect()
     }
 
-    pub fn move_node(&mut self, id: &str, x: f32, y: f32) -> bool {
-        let id = id.to_string();
-        self.with_graph("Move node", Some(&format!("move:{id}")), |g, _| {
-            let n = g.nodes.get_mut(&id).ok_or("no such node")?;
-            if n.position.x == x && n.position.y == y {
-                return Err("unchanged".into());
-            }
-            n.position.x = x;
-            n.position.y = y;
-            Ok(())
-        })
-        .is_ok()
-    }
-
     pub fn disconnect(&mut self, connection: &str) -> bool {
         let id = connection.to_string();
         self.with_graph("Disconnect", None, |g, _| {
@@ -949,39 +1279,8 @@ impl AnimGraphModel {
         .is_ok()
     }
 
-    pub fn property(&self, node: &str, prop: &str) -> Option<&Value> {
-        self.graph().nodes.get(node)?.properties.get(prop)
-    }
-
     pub fn save(&mut self) -> anyhow::Result<super::document::SaveOutcome> {
         self.doc.save()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum MachineRow {
-    State {
-        id: String,
-        name: String,
-        default: bool,
-    },
-    Transition {
-        id: String,
-        from: Option<String>,
-        to: Option<String>,
-        duration: f32,
-        priority: i64,
-    },
-}
-
-impl MachineRow {
-    fn sort_key(&self) -> (u8, String) {
-        match self {
-            Self::State { name, .. } => (0, name.clone()),
-            Self::Transition {
-                from, to, priority, ..
-            } => (1, format!("{:?}{:?}{priority:05}", from, to)),
-        }
     }
 }
 
@@ -990,6 +1289,16 @@ fn pin_type(dt: &graphy_blueprint::DataType) -> Option<AnimPinType> {
         graphy_blueprint::DataType::Data(info) => AnimPinType::from_type_name(&info.to_string()),
         graphy_blueprint::DataType::Execution => None,
     }
+}
+
+/// A transition of the open machine, by the ids of its states.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transition {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub duration: f32,
+    pub priority: i64,
 }
 
 #[cfg(test)]
@@ -1186,6 +1495,28 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_pin_backlinks_can_still_be_wired() {
+        let text = include_str!(
+            "../../../examples_assets/examples/animation_graphs/humanoid_locomotion.animgraph"
+        );
+        let asset = AnimationGraphAsset::parse(text).unwrap();
+        for g in std::iter::once(&asset.main).chain(asset.subgraphs.iter().map(|s| &s.graph)) {
+            for c in &g.connections {
+                let from = g.nodes[&c.source_node]
+                    .outputs
+                    .iter()
+                    .find(|p| p.id == c.source_pin);
+                let to = g.nodes[&c.target_node]
+                    .inputs
+                    .iter()
+                    .find(|p| p.id == c.target_pin);
+                assert!(from.unwrap().pin.connected_to.contains(&c.id));
+                assert_eq!(to.unwrap().pin.connected_to, [c.id.clone()]);
+            }
+        }
+    }
+
+    #[test]
     fn states_and_transitions_own_their_graphs_and_wire_up() {
         let mut m = model();
         let machine = m.add_node("anim.state_machine", (0.0, 0.0));
@@ -1196,13 +1527,9 @@ mod tests {
         assert!(m.graph().nodes.values().any(|n| n.node_type == "sm.entry"));
         let idle = m.add_state("Idle", (0.0, 0.0)).unwrap();
         let run = m.add_state("Run", (300.0, 0.0)).unwrap();
-        assert!(
-            matches!(
-                m.machine_summary()[0],
-                MachineRow::State { default: true, .. }
-            ) || m.machine_summary().iter().any(
-                |r| matches!(r, MachineRow::State { name, default: true, .. } if name == "Idle")
-            ),
+        assert_eq!(
+            m.entry_state(),
+            Some(idle.clone()),
             "the first state is the default"
         );
         let t = m.add_transition(&idle, &run).unwrap();
@@ -1210,8 +1537,15 @@ mod tests {
             m.add_transition(&idle, &t).is_err(),
             "transitions connect states"
         );
-        let summary = m.machine_summary();
-        assert!(summary.iter().any(|r| matches!(r, MachineRow::Transition { from: Some(f), to: Some(t), .. } if f == "Idle" && t == "Run")));
+        let all = m.transitions();
+        assert!(matches!(&all[..], [only] if only.from == idle && only.to == run));
+        assert!(
+            SimpleRule::read(m.rule_graph(&t).unwrap()).is_some(),
+            "a new transition has a rule that works"
+        );
+        m.doc.undo();
+        assert!(m.transitions().is_empty(), "adding it was one step");
+        m.doc.redo();
         // each state and the transition own a sub-graph that ends in its terminal node
         let state_graph = m.target_of(&idle).unwrap();
         m.open_graph(state_graph);
@@ -1232,18 +1566,59 @@ mod tests {
         let machine_graph = m.target_of(&machine).unwrap();
         m.open_graph(machine_graph);
         let again = m.add_state("Idle", (0.0, 200.0)).unwrap();
-        assert!(m.machine_summary().iter().any(
-            |r| matches!(r, MachineRow::State { id, name, .. } if *id == again && name == "Idle 2")
-        ));
+        assert_eq!(m.node_name(m.graph(), &again), "Idle 2");
         // deleting a state deletes its graph
         let before = m.asset().subgraphs.len();
         m.delete_node(&again).unwrap();
         assert_eq!(m.asset().subgraphs.len(), before - 1);
         m.set_default_state(&run).unwrap();
-        assert!(m
-            .machine_summary()
-            .iter()
-            .any(|r| matches!(r, MachineRow::State { name, default: true, .. } if name == "Run")));
+        assert_eq!(m.entry_state(), Some(run.clone()));
+        // so does deleting its transitions with their rules
+        m.delete_node(&idle).unwrap();
+        assert!(m.transitions().is_empty());
+        assert!(
+            m.asset()
+                .subgraphs
+                .iter()
+                .all(|s| s.kind != GraphKind::TransitionRule),
+            "no rule is left behind"
+        );
+    }
+
+    #[test]
+    fn rules_and_clips_are_set_without_opening_a_graph() {
+        let mut m = model();
+        let machine = m.add_node("anim.state_machine", (0.0, 0.0)).unwrap();
+        let target = m.ensure_subgraph(&machine).unwrap();
+        m.open_graph(target);
+        let a = m.add_state("A", (0.0, 0.0)).unwrap();
+        let b = m.add_state("B", (300.0, 0.0)).unwrap();
+        let first = m.add_transition(&a, &b).unwrap();
+        let second = m.add_transition(&a, &b).unwrap();
+        let order: Vec<_> = m.leaving(&a).into_iter().map(|t| t.id).collect();
+        assert_eq!(
+            order,
+            [first.clone(), second.clone()],
+            "the older one goes first"
+        );
+        // two transitions on one rule graph: changing one leaves the other
+        let shared = m.property(&first, "rule").cloned().unwrap();
+        m.set_property(&second, "rule", shared).unwrap();
+        let before = SimpleRule::read(m.rule_graph(&first).unwrap());
+        let rule = m.rule_about(RuleSource::Finished);
+        m.set_rule(&second, &rule).unwrap();
+        assert_eq!(SimpleRule::read(m.rule_graph(&first).unwrap()), before);
+        assert_eq!(SimpleRule::read(m.rule_graph(&second).unwrap()), Some(rule));
+
+        assert_eq!(m.plays(&a), Plays::Nothing);
+        let clip = "5ce1e7a2-0000-4000-8000-000000000001";
+        m.set_plays(&a, AnimationSequenceAssetKind::KIND, clip)
+            .unwrap();
+        m.set_state_loop(&a, "once").unwrap();
+        assert!(matches!(
+            m.plays(&a),
+            Plays::Asset { id: Some(id), looping, .. } if id == clip && looping == "once"
+        ));
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::diagnostics::{has_errors, Diagnostic};
 use crate::ik_retarget::IkRetargetAsset;
 use crate::ik_rig::IkRigAsset;
 use crate::montage::{AnimationMontageAsset, BlendCurve};
-use crate::pose_db::{PoseDbAsset, PoseSource};
+use crate::pose_db::{PoseDbAsset, PoseDbSource, PoseSource};
 use crate::retarget::RetargetProfileAsset;
 
 use super::super::blendspace::CompiledBlendSpace;
@@ -1158,135 +1158,24 @@ impl<'a> Cx<'a> {
             );
             return None;
         }
-        let mirror = MirrorTable::from_names(skel);
-        let mut clips: Vec<SearchClip> = Vec::new();
-        let mut hashes: Vec<(String, String)> = Vec::new();
         for source in asset.sources.iter().filter(|s| s.enabled) {
-            let push = |cx: &mut Self,
-                        source_id: String,
-                        seq: &str,
-                        clips: &mut Vec<SearchClip>,
-                        hashes: &mut Vec<(String, String)>|
-             -> Option<()> {
-                let seq_asset = cx.source.sequence(seq)?;
-                let clip = cx.clip(seq, skel, at)?;
-                hashes.push((
-                    source_id.clone(),
-                    crate::codec::sha256_hex(seq_asset.to_text().as_bytes()),
-                ));
-                for mirrored in if source.mirrored {
-                    vec![false, true]
-                } else {
-                    vec![false]
-                } {
-                    clips.push(SearchClip {
-                        source_id: if mirrored {
-                            format!("{source_id}~mirrored")
-                        } else {
-                            source_id.clone()
-                        },
-                        clip: clip.clone(),
-                        mirrored,
-                        looping: source.looping,
-                        exclusions: source.exclusions.clone(),
-                        cost_bias: source.cost_bias,
-                    });
-                }
-                Some(())
-            };
-            match &source.source {
-                PoseSource::Sequence { sequence } => {
-                    if push(
-                        self,
-                        source.id.clone(),
-                        sequence.as_str(),
-                        &mut clips,
-                        &mut hashes,
-                    )
-                    .is_none()
-                    {
-                        self.diags.push(Diagnostic::warning("graph.pose_db_source", format!("Pose database source {} could not be loaded and is not indexed", source.id)).at(at));
-                    }
-                }
-                PoseSource::BlendSpace { blend_space } => {
-                    let Some(bs) = self.source.blend_space(blend_space.as_str()) else {
-                        self.diags.push(
-                            Diagnostic::warning(
-                                "graph.pose_db_source",
-                                format!(
-                                    "Pose database blend space source {} could not be loaded",
-                                    source.id
-                                ),
-                            )
-                            .at(at),
-                        );
-                        continue;
-                    };
-                    self.dep("blendspace", blend_space.as_str());
-                    for sample in &bs.samples {
-                        if let Some(seq) = &sample.sequence {
-                            let _ = push(
-                                self,
-                                format!("{}/{}", source.id, sample.id),
-                                seq.as_str(),
-                                &mut clips,
-                                &mut hashes,
-                            );
-                        }
-                    }
-                }
+            if let PoseSource::BlendSpace { blend_space } = &source.source {
+                self.dep("blendspace", blend_space.as_str());
+            }
+            for (_, sequence) in source_sequences(self.source, source).unwrap_or_default() {
+                self.dep("animseq", &sequence);
             }
         }
-        if clips.is_empty() {
-            self.diags.push(
-                Diagnostic::warning(
-                    "graph.pose_db_empty",
-                    format!("Pose database `{}` has no usable source clips", asset.name),
-                )
-                .at(at),
-            );
-            return None;
+        let (db, found) = compile_pose_db(self.source, &asset, skel, &mut |_, _| true);
+        for mut d in found {
+            d.severity = crate::issue::Severity::Warning;
+            d.location = Some(match d.location {
+                Some(inner) => format!("{at}/{inner}"),
+                None => at.to_string(),
+            });
+            self.diags.push(d);
         }
-        let key = asset.index_key(&hashes);
-        let mirror_opt = clips.iter().any(|c| c.mirrored).then_some(mirror);
-        if let Some(bytes) = self.source.cached_pose_index(id, &key.hash) {
-            if let Some(index) = PoseIndex::from_payload(&asset, &bytes) {
-                if index
-                    .entries
-                    .iter()
-                    .all(|e| (e.clip as usize) < clips.len())
-                {
-                    return Some(Arc::new(CompiledPoseDb {
-                        asset: (*asset).clone(),
-                        clips,
-                        index,
-                        mirror: mirror_opt,
-                        from_cache: true,
-                    }));
-                }
-            }
-        }
-        match PoseIndex::build(&asset, skel, &clips, mirror_opt.as_ref()) {
-            Ok(index) => {
-                self.source
-                    .store_pose_index(id, &key.hash, &index.to_payload());
-                Some(Arc::new(CompiledPoseDb {
-                    asset: (*asset).clone(),
-                    clips,
-                    index,
-                    mirror: mirror_opt,
-                    from_cache: false,
-                }))
-            }
-            Err(errors) => {
-                for mut d in errors {
-                    d.severity = crate::issue::Severity::Warning;
-                    d.location = Some(format!("{at}/{}", d.location.unwrap_or_default()));
-                    self.diags.push(d);
-                }
-                None
-            }
-        }
+        db.map(Arc::new)
     }
 
     fn lower_machine(
@@ -1522,4 +1411,102 @@ pub fn compile_montage(
             Err(d)
         }
     }
+}
+
+/// The sequences a database source stands for, each with the id its poses
+/// carry. `None` when the source itself cannot be read.
+fn source_sequences(assets: &dyn AssetSource, source: &PoseDbSource) -> Option<Vec<(String, String)>> {
+    Some(match &source.source {
+        PoseSource::Sequence { sequence } => {
+            vec![(source.id.clone(), sequence.as_str().to_string())]
+        }
+        PoseSource::BlendSpace { blend_space } => {
+            let space = assets.blend_space(blend_space.as_str())?;
+            let samples = space.samples.iter();
+            samples
+                .filter_map(|s| {
+                    let sequence = s.sequence.as_ref()?;
+                    Some((format!("{}/{}", source.id, s.id), sequence.as_str().to_string()))
+                })
+                .collect()
+        }
+    })
+}
+
+/// Read a database's clips and take its index from the derived cache, or
+/// build and store it. The game and the Pose Search editor both come here, so
+/// what one built the other finds. `progress` as in [`PoseIndex::build_with`].
+pub fn compile_pose_db(
+    assets: &dyn AssetSource,
+    asset: &PoseDbAsset,
+    skel: &RuntimeSkeleton,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> (Option<CompiledPoseDb>, Vec<Diagnostic>) {
+    let mut found = Vec::new();
+    let mut clips: Vec<SearchClip> = Vec::new();
+    let mut hashes: Vec<(String, String)> = Vec::new();
+    for source in asset.sources.iter().filter(|s| s.enabled) {
+        let mut whole = true;
+        for (id, sequence) in source_sequences(assets, source).unwrap_or_else(|| {
+            whole = false;
+            Vec::new()
+        }) {
+            let Some(sequence) = assets.sequence(&sequence) else {
+                whole = false;
+                continue;
+            };
+            if sequence.skeleton.as_ref().is_some_and(|s| s.as_str() != skel.id) {
+                let text = format!("`{}` is for another skeleton", sequence.clip.name);
+                found.push(Diagnostic::warning("posedb.skeleton_mismatch", text).at(&source.id));
+                continue;
+            }
+            hashes.push((
+                id.clone(),
+                crate::codec::sha256_hex(sequence.to_text().as_bytes()),
+            ));
+            let clip = Arc::new(CompiledClip::compile_shared(&sequence, skel));
+            let sides: &[bool] = if source.mirrored { &[false, true] } else { &[false] };
+            clips.extend(sides.iter().map(|&mirrored| SearchClip {
+                source_id: if mirrored { format!("{id}~mirrored") } else { id.clone() },
+                clip: clip.clone(),
+                mirrored,
+                looping: source.looping,
+                exclusions: source.exclusions.clone(),
+                cost_bias: source.cost_bias,
+            }));
+        }
+        if !whole {
+            let text = "This source could not be read, so its poses are left out";
+            found.push(Diagnostic::warning("posedb.source_unreadable", text).at(&source.id));
+        }
+    }
+    let key = asset.index_key(&hashes);
+    let mirror = clips.iter().any(|c| c.mirrored).then(|| MirrorTable::from_names(skel));
+    let id = asset.id.as_str();
+    let cached = assets
+        .cached_pose_index(id, &key.hash)
+        .and_then(|bytes| PoseIndex::from_payload(asset, &bytes))
+        .filter(|index| index.entries.iter().all(|e| (e.clip as usize) < clips.len()));
+    let from_cache = cached.is_some();
+    let index = match cached {
+        Some(index) => index,
+        None => match PoseIndex::build_with(asset, skel, &clips, mirror.as_ref(), progress) {
+            Ok(index) => {
+                assets.store_pose_index(id, &key.hash, &index.to_payload());
+                index
+            }
+            Err(why) => {
+                found.extend(why);
+                return (None, found);
+            }
+        },
+    };
+    let db = CompiledPoseDb {
+        asset: asset.clone(),
+        clips,
+        index,
+        mirror,
+        from_cache,
+    };
+    (Some(db), found)
 }

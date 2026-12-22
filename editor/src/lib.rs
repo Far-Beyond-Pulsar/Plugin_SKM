@@ -1,18 +1,9 @@
 //! # Skeletal Animation Editor Plugin
 //!
-//! Editors for three linked animation assets, in the conventional editor style:
-//!
-//! - **Skeleton** (`.skeleton`): the bone hierarchy and bind pose, with its own
-//!   stable id. Edited with a hierarchy tree, a 3D viewport and bone transform
-//!   properties.
-//! - **Animation Sequence** (`.animseq`): tracks and keyframes over time. It
-//!   refers to its skeleton by that id, never by path, and adds a keyframe
-//!   timeline to the same panels.
-//! - **Skeletal Mesh** (`.skmesh`): skinned geometry (per-vertex joints and
-//!   weights) bound to a skeleton by id, with its own id. The editor draws it
-//!   skinned to the posed skeleton and inspects its weights, joints, material
-//!   slots and statistics. It is made by importing a rigged model
-//!   (`asset_import`), not created from the menu.
+//! The editors of every animation asset: sequences, montages, blend spaces,
+//! animation graphs, IK rigs, retargeters, pose databases, skeletons and
+//! skeletal meshes. They refer to each other by id, never by path. A mesh is
+//! made by importing a rigged model (`asset_import`), not from the menu.
 //!
 //! A skeleton or a sequence can name a skeletal mesh (by id) to draw with it.
 //!
@@ -21,23 +12,15 @@
 //!
 //! ## Architecture
 //!
-//! - **core**: The project libraries (skeletons and meshes by id), validation,
-//!   migration and sample data. The asset formats, ids, math and skinning are
-//!   in the `skeletal_assets` crate, which the importer shares
-//! - **editor**: Top-level editor panel, transform inputs, dock workspace
-//!   layout, and the skeleton and preview-mesh references
-//! - **rendering**: Custom WGPU-rendered viewport and timeline panels
-//! - **ui_components**: Bone hierarchy and properties dock panels
-//!
-//! ## Registration
-//!
-//! This crate registers nothing itself: the plugin's root crate
-//! (`skeletal_animation_plugin`, with its `editor` feature) submits its
-//! editor provider ([`builtin_provider`]). The property editors for the
-//! animation asset references a component names (`asset_ref_editors`) are
-//! attached to their types here, as every property editor is. A DLL build of this crate
-//! (without `builtin`) exports [`SkeletalAnimationPlugin`] through
-//! `export_plugin!` instead.
+//! - **studio**: the frame every editor shares: docks, transport, property rows,
+//!   the GPU canvas and the 3D stage (`docs/STUDIO.md`)
+//! - **editors**: one thin view per asset kind
+//! - **anim_editors**: the headless models the views edit through, and poses from
+//!   the real runtime
+//! - **core**: the project's asset index, material ids, migration of old folders.
+//!   The asset formats, ids, math and skinning are in `skeletal_assets`, which
+//!   the importer shares
+//! - **rendering**: the renderer behind the 3D stage
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,13 +33,12 @@ use ui::dock::PanelView;
 mod anim_editors;
 mod asset_ref_editors;
 mod core;
-mod editor;
 mod rendering;
 pub mod settings;
+#[macro_use]
+mod studio;
+mod editors;
 mod style;
-mod ui_components;
-
-pub use editor::{EditorMode, SkeletalAnimEditorPanel};
 
 /// Id of the Skeleton editor.
 pub const SKELETON_EDITOR_ID: &str = "skeleton-editor";
@@ -271,7 +253,7 @@ impl EditorPlugin for SkeletalAnimationPlugin {
 
 impl EditorPluginEditor for SkeletalAnimationPlugin {
     fn register_editors(&'static self, registry: &mut EditorFactoryRegistry) {
-        // Both editors are the same panel; the file decides which mode it opens in.
+        // The file decides which of the three opens.
         for id in [
             SKELETON_EDITOR_ID,
             ANIM_SEQUENCE_EDITOR_ID,
@@ -348,27 +330,40 @@ impl SkeletalAnimationPlugin {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Arc<dyn PanelView>, PluginError> {
-        // The new animation assets have purpose-built editors, shared with the
-        // DLL registration; the panel below only knows the older three files.
         if let Some(kind) = anim_editors::kinds::AnimationAssetEditorKind::for_path(&file_path) {
             return kind.open(file_path, undo, window, cx);
         }
-        let mut load_error = None;
-        let panel = cx.new(|cx| {
-            SkeletalAnimEditorPanel::new_with_path(file_path.clone(), window, cx).unwrap_or_else(
-                |err| {
-                    load_error = Some(err.to_string());
-                    SkeletalAnimEditorPanel::new(window, cx)
-                },
-            )
-        });
-        if let Some(message) = load_error {
-            return Err(PluginError::Other { message });
+        macro_rules! open {
+            ($ty:ty, $path:expr) => {{
+                let editor = <$ty>::open($path, window, cx)?;
+                editor.update(cx, |editor, _| {
+                    if let Some(undo) = undo {
+                        editor.adopt_undo(undo);
+                    }
+                });
+                Ok(Arc::new(editor) as Arc<dyn PanelView>)
+            }};
         }
-        if let Some(undo) = undo {
-            panel.update(cx, |panel, _| panel.set_undo_service(undo));
+        let named = |extension: &str| {
+            file_path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+        };
+        if named(core::assets::ANIMSEQ_EXTENSION) {
+            open!(editors::sequence::SequenceEditor, file_path)
+        } else if named(core::assets::SKELETON_EXTENSION) {
+            open!(editors::skeleton::SkeletonEditor, file_path)
+        } else if named(core::skmesh::SKMESH_EXTENSION) {
+            open!(editors::mesh::MeshEditor, file_path)
+        } else if core::migrate::is_legacy_folder(&file_path) {
+            let made = core::migrate::migrate_folder(&file_path)
+                .map_err(|error| PluginError::Other { message: error.to_string() })?;
+            open!(editors::sequence::SequenceEditor, made.sequence_path)
+        } else {
+            Err(PluginError::Other {
+                message: format!("{} is not an animation asset", file_path.display()),
+            })
         }
-        Ok(Arc::new(panel) as Arc<dyn PanelView>)
     }
 }
 

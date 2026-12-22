@@ -5,7 +5,6 @@
 //! when no GPU adapter is available. Set `SKM_PREVIEW_DIR` to also write each
 //! render out as a PNG.
 
-#[cfg(test)]
 use std::path::PathBuf;
 
 pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
@@ -25,8 +24,7 @@ impl Gpu {
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
                 .await
                 .ok()?;
-            #[cfg(test)]
-            eprintln!("preview adapter: {:?}", adapter.get_info());
+                        eprintln!("preview adapter: {:?}", adapter.get_info());
             let (device, queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     required_features: if cfg!(test) {
@@ -122,7 +120,6 @@ impl Gpu {
 
 /// Fraction of pixels differing from the first pixel — a cheap "did anything
 /// get drawn" check.
-#[cfg(test)]
 pub fn coverage(rgba: &[u8]) -> f32 {
     let first = &rgba[0..4];
     let differing = rgba.chunks_exact(4).filter(|px| *px != first).count();
@@ -130,7 +127,6 @@ pub fn coverage(rgba: &[u8]) -> f32 {
 }
 
 /// Write `rgba` to `$SKM_PREVIEW_DIR/<name>.png` when that variable is set.
-#[cfg(test)]
 pub fn save(name: &str, w: u32, h: u32, rgba: &[u8]) {
     let Some(dir) = std::env::var_os("SKM_PREVIEW_DIR") else {
         return;
@@ -141,7 +137,6 @@ pub fn save(name: &str, w: u32, h: u32, rgba: &[u8]) {
 }
 
 /// Minimal PNG encoder (uncompressed deflate), enough for previews.
-#[cfg(test)]
 fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     fn crc32(data: &[u8]) -> u32 {
         let mut table = [0u32; 256];

@@ -52,6 +52,24 @@ pub struct Machine {
     pub default: usize,
 }
 
+/// What the state machines of a graph are doing, by node id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Live {
+    pub states: Vec<LiveState>,
+    /// Transitions under way with how far each is, 0 to 1.
+    pub running: Vec<(String, f32)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveState {
+    pub node: String,
+    pub weight: f32,
+    /// Seconds since it was entered.
+    pub time: f32,
+    /// How far its clip is, 0 to 1.
+    pub progress: Option<f32>,
+}
+
 #[derive(Debug)]
 struct StateInst {
     state: usize,
@@ -460,6 +478,26 @@ impl MachineState {
         out.push(format!("{}: {}{}", machine.name, parts.join(", "), arrow));
         for inst in self.insts.iter().flatten() {
             inst.graph.machine_trace(out);
+        }
+    }
+
+    /// Add what this machine is doing, and the machines inside its states.
+    pub fn live(&self, machine: &Machine, out: &mut Live) {
+        for (slot, weight) in &self.weights {
+            if let Some(inst) = &self.insts[*slot] {
+                out.states.push(LiveState {
+                    node: machine.states[inst.state].node_id.clone(),
+                    weight: *weight,
+                    time: inst.time,
+                    progress: inst.graph.progress(),
+                });
+                inst.graph.live(out);
+            }
+        }
+        if let Some(b) = &self.blend {
+            let done = (b.elapsed / b.duration.max(1e-6)).min(1.0);
+            out.running
+                .push((machine.transitions[b.trans].id.clone(), done));
         }
     }
 

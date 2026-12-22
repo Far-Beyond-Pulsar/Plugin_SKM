@@ -32,7 +32,7 @@ use skeletal_assets::retarget::RetargetProfileAsset;
 use skeletal_assets::runtime::anim_instance::{AnimInstance, TimeStep, UpdateMode};
 use skeletal_assets::runtime::clip::CompiledClip;
 use skeletal_assets::runtime::graph::compile::{compile_graph, AssetSource};
-use skeletal_assets::runtime::montage::CompiledMontage;
+use skeletal_assets::runtime::montage::{CompiledMontage, MontageHandle, Phase};
 use skeletal_assets::runtime::pose::{Pose, RuntimeSkeleton};
 use skeletal_assets::skeleton::Skeleton;
 use skeletal_assets::skmesh::SkeletalMeshAsset;
@@ -160,39 +160,122 @@ fn finish(
     Ok(instance)
 }
 
-/// A Montage played on a transient instance.
+/// A Montage played on a transient instance over a looping base sequence, or
+/// over the reference pose.
 pub struct MontagePreview {
     instance: AnimInstance,
     montage: Arc<CompiledMontage>,
-    position: f32,
+    handle: Option<MontageHandle>,
+    /// What the graph was built from: the slots and the base.
+    stage: (Vec<(String, String)>, Option<String>),
+    clips: HashMap<String, Arc<CompiledClip>>,
+    /// The time shown. After `length` it counts the blend out.
+    at: f32,
     pub length: f32,
 }
 
+fn montage_stage(
+    asset: &AnimationMontageAsset,
+    base: Option<&str>,
+) -> (Vec<(String, String)>, Option<String>) {
+    let mut slots: Vec<(String, String)> = Vec::new();
+    for t in &asset.tracks {
+        if !slots.iter().any(|s| s.0 == t.slot && s.1 == t.group) {
+            slots.push((t.slot.clone(), t.group.clone()));
+        }
+    }
+    (slots, base.map(str::to_string))
+}
+
 impl MontagePreview {
-    /// A graph with one Slot per slot the Montage uses, chained over the
-    /// reference pose, with the Montage compiled against the same skeleton.
+    /// A graph with one Slot per slot the Montage uses, chained over the base,
+    /// with the Montage compiled against the same skeleton.
     pub fn build(
         asset: &AnimationMontageAsset,
         rig: &Rig,
         source: &dyn AssetSource,
+        base: Option<&str>,
     ) -> Result<Self, Vec<Diagnostic>> {
-        let err = |code: &'static str, message: String| vec![Diagnostic::error(code, message)];
-        let mut slots: Vec<(String, String)> = Vec::new();
-        for t in &asset.tracks {
-            if !slots.iter().any(|s| s.0 == t.slot && s.1 == t.group) {
-                slots.push((t.slot.clone(), t.group.clone()));
-            }
+        let stage = montage_stage(asset, base);
+        let mut clips = HashMap::new();
+        let montage = Self::compile(asset, rig, source, &mut clips)?;
+        Ok(Self {
+            instance: Self::graph(&stage, rig, source)?,
+            length: montage.length,
+            montage,
+            handle: None,
+            stage,
+            clips,
+            at: f32::NAN,
+        })
+    }
+
+    /// Follow an edit. Only what the edit touches is compiled again.
+    pub fn update(
+        &mut self,
+        asset: &AnimationMontageAsset,
+        rig: &Rig,
+        source: &dyn AssetSource,
+        base: Option<&str>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        let stage = montage_stage(asset, base);
+        let montage = Self::compile(asset, rig, source, &mut self.clips)?;
+        if stage != self.stage {
+            self.instance = Self::graph(&stage, rig, source)?;
+            self.stage = stage;
         }
-        if slots.is_empty() {
-            return Err(err(
+        self.length = montage.length;
+        self.montage = montage;
+        self.at = f32::NAN;
+        Ok(())
+    }
+
+    fn compile(
+        asset: &AnimationMontageAsset,
+        rig: &Rig,
+        source: &dyn AssetSource,
+        clips: &mut HashMap<String, Arc<CompiledClip>>,
+    ) -> Result<Arc<CompiledMontage>, Vec<Diagnostic>> {
+        if asset.tracks.is_empty() {
+            return Err(vec![Diagnostic::error(
                 "preview.no_tracks",
-                "The Montage has no track to play".into(),
-            ));
+                "The Montage has no track to play",
+            )]);
         }
+        CompiledMontage::compile(asset, &rig.runtime, &mut |id| {
+            if let Some(hit) = clips.get(id) {
+                return Some(hit.clone());
+            }
+            let clip = Arc::new(CompiledClip::compile_shared(
+                &source.sequence(id)?,
+                &rig.runtime,
+            ));
+            clips.insert(id.to_string(), clip.clone());
+            Some(clip)
+        })
+        .map(Arc::new)
+        .map_err(|m| vec![Diagnostic::error("preview.montage", m)])
+    }
+
+    fn graph(
+        (slots, base): &(Vec<(String, String)>, Option<String>),
+        rig: &Rig,
+        source: &dyn AssetSource,
+    ) -> Result<AnimInstance, Vec<Diagnostic>> {
+        let step =
+            |r: Result<(), String>| r.map_err(|m| vec![Diagnostic::error("preview.graph", m)]);
         let mut graph = AnimationGraphAsset::default();
-        let step = |r: Result<(), String>| r.map_err(|m| err("preview.graph", m));
-        step(add(&mut graph, "ref", "anim.reference_pose", 0.0, &[]))?;
-        let mut previous = ("ref".to_string(), "pose".to_string());
+        match base {
+            Some(clip) => step(add(
+                &mut graph,
+                "base",
+                "anim.sequence_player",
+                0.0,
+                &[("sequence", json!(clip)), ("looping", json!("loop"))],
+            ))?,
+            None => step(add(&mut graph, "base", "anim.reference_pose", 0.0, &[]))?,
+        }
+        let mut previous = "base".to_string();
         for (i, (slot, group)) in slots.iter().enumerate() {
             let id = format!("slot{i}");
             step(add(
@@ -202,184 +285,85 @@ impl MontagePreview {
                 100.0 + 100.0 * i as f32,
                 &[("slot", json!(slot)), ("group", json!(group))],
             ))?;
-            step(wire(
-                &mut graph,
-                (&previous.0, &previous.1),
-                (&id, "source"),
-            ))?;
-            previous = (id, "pose".to_string());
+            step(wire(&mut graph, (&previous, "pose"), (&id, "source")))?;
+            previous = id;
         }
-        step(wire(
-            &mut graph,
-            (&previous.0, &previous.1),
-            ("output", "pose"),
-        ))?;
-        let mut instance = finish_with_skeleton(&graph, rig, source)?;
-
-        let mut cache: HashMap<String, Arc<CompiledClip>> = HashMap::new();
-        let compiled = CompiledMontage::compile(asset, &rig.runtime, &mut |id| {
-            if let Some(hit) = cache.get(id) {
-                return Some(hit.clone());
-            }
-            let clip = Arc::new(CompiledClip::compile_shared(
-                &source.sequence(id)?,
-                &rig.runtime,
-            ));
-            cache.insert(id.to_string(), clip.clone());
-            Some(clip)
-        })
-        .map_err(|m| err("preview.montage", m))?;
-        let montage = Arc::new(compiled);
-        instance
-            .play_montage(montage.clone(), 1.0, None)
-            .map_err(|e| err("preview.play", format!("{e:?}")))?;
-        let length = montage.length;
-        Ok(Self {
-            instance,
-            montage,
-            position: 0.0,
-            length,
-        })
+        step(wire(&mut graph, (&previous, "pose"), ("output", "pose")))?;
+        finish_with_skeleton(&graph, rig, source)
     }
 
-    /// The pose at `time` seconds into the Montage. Moving forward advances the
-    /// instance; moving back replays from the start, the way scrubbing a
-    /// stateful runtime has to. Nothing is reported to gameplay either way.
+    /// When it starts to blend out by itself, if it ends at all.
+    fn leaves(&self) -> Option<f32> {
+        let m = &self.montage;
+        let lead = m.blend_out_time.unwrap_or(0.0).max(0.0);
+        let last = m
+            .sections
+            .iter()
+            .filter(|s| s.start < m.length)
+            .max_by(|a, b| a.start.total_cmp(&b.start));
+        let ends = last.is_none_or(|s| s.next.is_none());
+        ends.then_some((m.length - lead).max(0.0))
+    }
+
+    /// The length with the part of the blend out that follows the last frame.
+    pub fn total(&self) -> f32 {
+        let out = self.leaves().map(|t| t + self.montage.blend_out.duration);
+        self.length.max(out.unwrap_or(0.0))
+    }
+
+    /// The pose at a time on the Montage. A runtime cannot run backwards, so any
+    /// other time than the one shown starts it again and puts it there. Nothing
+    /// is reported to gameplay.
     pub fn pose_at(&mut self, time: f32) -> Arc<Pose> {
-        let time = time.clamp(0.0, self.length.max(0.0));
-        if time < self.position {
-            // a fresh instance on the same compiled graph; `shutdown` would drop the graph
-            if let Some(graph) = self.instance.graph().cloned() {
-                let mut fresh = AnimInstance::new(graph.skeleton.clone());
-                if fresh.set_graph(graph).is_ok() {
-                    let _ = fresh.play_montage(self.montage.clone(), 1.0, None);
-                    self.instance = fresh;
-                    self.position = 0.0;
+        let time = time.clamp(0.0, self.total().max(0.0));
+        if (time - self.at).abs() < 1e-5 {
+            return self.instance.pose().clone();
+        }
+        let Some(graph) = self.instance.graph().cloned() else {
+            return self.instance.pose().clone();
+        };
+        let mut fresh = AnimInstance::new(graph.skeleton.clone());
+        if fresh.set_graph(graph).is_err() {
+            return self.instance.pose().clone();
+        }
+        fresh.advance(time, TimeStep::Variable, UpdateMode::Scrub);
+        self.handle = fresh.play_montage(self.montage.clone(), 1.0, None).ok();
+        if let Some(handle) = self.handle {
+            let set = &mut fresh.montages;
+            set.update(time.min(self.montage.blend_in.duration).min(self.length * 0.99));
+            match self.leaves().filter(|leave| time > *leave) {
+                Some(leave) => {
+                    // One small step makes it notice the end, the next blends.
+                    set.seek(handle, leave as f64);
+                    set.update(1e-4);
+                    set.update(time - leave);
+                }
+                None => {
+                    set.seek(handle, time as f64);
                 }
             }
         }
-        let dt = time - self.position;
-        self.position = time;
+        self.at = time;
+        self.instance = fresh;
         self.instance
-            .advance(dt, TimeStep::Variable, UpdateMode::Scrub)
+            .advance(0.0, TimeStep::Variable, UpdateMode::Scrub)
+    }
+
+    /// Play on from the time shown, following the links between sections.
+    /// Returns the new time, or `None` when the Montage is over.
+    pub fn play(&mut self, dt: f32) -> Option<f32> {
+        self.instance
+            .advance(dt, TimeStep::Variable, UpdateMode::Scrub);
+        let now = self.instance.montages.get(self.handle?)?;
+        let at = now.position as f32;
+        let over = now.phase == Phase::BlendingOut && at >= self.length - 1e-4;
+        self.at = if over { self.at.max(at) + dt } else { at };
+        Some(self.at)
     }
 
     #[cfg(test)]
     pub fn instance(&self) -> &AnimInstance {
         &self.instance
-    }
-}
-
-/// The assets with the database hidden, so a Pose Search node cannot use it.
-struct WithoutPoseDb<'a>(&'a dyn AssetSource);
-
-impl AssetSource for WithoutPoseDb<'_> {
-    fn skeleton(&self, id: &str) -> Option<Arc<SkeletonAsset>> {
-        self.0.skeleton(id)
-    }
-    fn sequence(&self, id: &str) -> Option<Arc<AnimSeqAsset>> {
-        self.0.sequence(id)
-    }
-    fn blend_space(&self, id: &str) -> Option<Arc<BlendSpaceAsset>> {
-        self.0.blend_space(id)
-    }
-    fn montage(&self, id: &str) -> Option<Arc<AnimationMontageAsset>> {
-        self.0.montage(id)
-    }
-    fn graph(&self, id: &str) -> Option<Arc<AnimationGraphAsset>> {
-        self.0.graph(id)
-    }
-    fn ik_rig(&self, id: &str) -> Option<Arc<IkRigAsset>> {
-        self.0.ik_rig(id)
-    }
-    fn retarget_profile(&self, id: &str) -> Option<Arc<RetargetProfileAsset>> {
-        self.0.retarget_profile(id)
-    }
-    fn ik_retargeter(&self, id: &str) -> Option<Arc<IkRetargetAsset>> {
-        self.0.ik_retargeter(id)
-    }
-    fn pose_db(&self, _: &str) -> Option<Arc<PoseDbAsset>> {
-        None
-    }
-}
-
-/// What a graph plays when its Pose Search node cannot use the database: the
-/// node's Fallback input. The graph is the real one the compiler accepts only
-/// because a fallback is connected: the first enabled Sequence source of the
-/// database into the Fallback pin, with the database made unavailable.
-pub struct FallbackPreview {
-    instance: AnimInstance,
-    /// The compile warnings, which include the node saying it falls back.
-    pub diagnostics: Vec<Diagnostic>,
-    /// The sequence that plays as the fallback.
-    pub sequence: String,
-}
-
-impl FallbackPreview {
-    pub fn build(
-        db: &PoseDbAsset,
-        rig: &Rig,
-        source: &dyn AssetSource,
-    ) -> Result<Self, Vec<Diagnostic>> {
-        let err = |m: String| vec![Diagnostic::error("preview.graph", m)];
-        let sequence = db
-            .sources
-            .iter()
-            .filter(|s| s.enabled)
-            .find_map(|s| match &s.source {
-                skeletal_assets::pose_db::PoseSource::Sequence { sequence } => Some(sequence.as_str().to_string()),
-                _ => None,
-            })
-            .ok_or_else(|| vec![Diagnostic::error("preview.no_fallback_source", "Add an enabled Sequence source: it is what plays when the database cannot be used")])?;
-        let mut graph = AnimationGraphAsset::default();
-        graph.skeleton = Some(rig.skeleton_ref.clone());
-        add(
-            &mut graph,
-            "fallback",
-            "anim.sequence_player",
-            0.0,
-            &[("sequence", json!(sequence)), ("looping", json!("loop"))],
-        )
-        .map_err(err)?;
-        add(
-            &mut graph,
-            "search",
-            "anim.pose_search",
-            200.0,
-            &[("database", json!(db.id.as_str()))],
-        )
-        .map_err(err)?;
-        wire(&mut graph, ("fallback", "pose"), ("search", "fallback")).map_err(err)?;
-        wire(&mut graph, ("search", "pose"), ("output", "pose")).map_err(err)?;
-        let hidden = WithoutPoseDb(source);
-        let output = compile_graph(&graph, &hidden);
-        let Some(compiled) = output.graph else {
-            return Err(output.diagnostics);
-        };
-        if has_errors(&output.diagnostics) {
-            return Err(output.diagnostics);
-        }
-        let mut instance = AnimInstance::new(compiled.skeleton.clone());
-        instance
-            .set_graph(compiled)
-            .map_err(|e| vec![Diagnostic::error("preview.instance", e)])?;
-        Ok(Self {
-            instance,
-            diagnostics: output.diagnostics,
-            sequence,
-        })
-    }
-
-    /// Whether the compiler said the node falls back.
-    pub fn falls_back(&self) -> bool {
-        self.diagnostics
-            .iter()
-            .any(|d| d.code == "graph.pose_search_fallback")
-    }
-
-    pub fn advance(&mut self, dt: f32) -> Arc<Pose> {
-        self.instance
-            .advance(dt, TimeStep::Variable, UpdateMode::Scrub)
     }
 }
 
@@ -452,11 +436,6 @@ impl BlendSpacePreview {
         let _ = self.instance.set_float("Y", y);
     }
 
-    /// The pose the last advance produced.
-    pub fn pose(&self) -> Arc<Pose> {
-        self.instance.pose().clone()
-    }
-
     /// Run the player forward by `dt` seconds and return the pose.
     pub fn advance(&mut self, dt: f32) -> Arc<Pose> {
         self.instance
@@ -519,114 +498,6 @@ pub fn load_rig(root: &Path, assets: &ProjectAssets, id: &str) -> Result<Rig, St
             skeletal_assets::skmesh::load_skmesh_asset(&path).ok()
         });
     Rig::new(&skeleton, mesh)
-}
-
-/// Offscreen skinned rendering of a posed rig.
-pub struct SkinRenderer {
-    gpu: crate::rendering::preview::Gpu,
-    skin_cache: crate::rendering::viewport::skinning::SkinCache,
-    renderer: crate::rendering::viewport::renderer::ViewportRenderer,
-}
-
-pub struct SkinFrame {
-    pub width: u32,
-    pub height: u32,
-    /// RGBA8, top row first.
-    pub rgba: Vec<u8>,
-}
-
-impl SkinRenderer {
-    /// `None` when the machine has no GPU adapter.
-    pub fn new() -> Option<Self> {
-        Some(Self {
-            gpu: crate::rendering::preview::Gpu::new()?,
-            skin_cache: Default::default(),
-            renderer: crate::rendering::viewport::renderer::ViewportRenderer::new(),
-        })
-    }
-
-    pub fn render(
-        &mut self,
-        rig: &Rig,
-        pose: &Pose,
-        palette: &crate::style::Palette,
-        width: u32,
-        height: u32,
-    ) -> SkinFrame {
-        use crate::editor::panel::ViewOptions;
-        use crate::rendering::viewport::camera::OrbitCamera;
-        use crate::rendering::viewport::renderer::SceneFrame;
-        use crate::rendering::viewport::scene::{build_gizmo, build_scene, SceneInput, SkinInput};
-        use crate::rendering::viewport::types::ViewportUniforms;
-
-        let world = world_of(rig, pose);
-        let clip = crate::core::AnimationClip::bind_pose();
-        let view = ViewOptions::default();
-        let prepared = self.skin_cache.get(rig.mesh.as_ref(), 0);
-        let geo = build_scene(&SceneInput {
-            skeleton: &rig.skeleton,
-            sockets: None,
-            clip: &clip,
-            time: 0.0,
-            range: (0.0, 1.0),
-            selected: None,
-            hovered: None,
-            view,
-            palette,
-            tracers: None,
-            skin: prepared.as_ref().map(|mesh| SkinInput {
-                mesh,
-                weights_of: None,
-            }),
-            physics: None,
-            transform_gizmo: None,
-            world_override: Some(&world),
-        });
-        let mut camera = OrbitCamera::default();
-        camera.frame_sphere(geo.center, geo.radius);
-        let aspect = width as f32 / height.max(1) as f32;
-        let uniforms = ViewportUniforms::new(
-            palette,
-            camera.view_proj(aspect),
-            camera.eye().to_array(),
-            [width as f32, height as f32],
-            (camera.distance * 8.0).max(30.0),
-            geo.shadow(palette),
-        );
-        let gizmo = build_gizmo(&camera, width as f32, height as f32, palette);
-        let renderer = &mut self.renderer;
-        let rgba = self.gpu.render(width, height, |device, queue, target| {
-            // a few frames let the temporal anti-aliasing settle on a still pose
-            for _ in 0..4 {
-                renderer.render_frame(
-                    device,
-                    queue,
-                    target,
-                    width,
-                    height,
-                    crate::rendering::preview::TARGET_FORMAT,
-                    &SceneFrame {
-                        uniforms: &uniforms,
-                        mesh: &geo.mesh,
-                        transform_gizmo: &geo.transform_gizmo_mesh,
-                        skin: geo.skin.as_ref(),
-                        ghost: &geo.ghost,
-                        ribbons: &geo.ribbons,
-                        joints: &geo.joints,
-                        gizmo_ribbons: &gizmo.ribbons,
-                        gizmo_bubbles: &gizmo.bubbles,
-                        show_grid: view.grid,
-                        xray: view.xray,
-                    },
-                );
-            }
-        });
-        SkinFrame {
-            width,
-            height,
-            rgba,
-        }
-    }
 }
 
 #[cfg(test)]

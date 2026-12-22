@@ -237,22 +237,6 @@
             "source_pin": "arrive",
             "target_node": "t_land",
             "target_pin": "to"
-          },
-          {
-            "connection_type": "Data",
-            "id": "jump.leave->t_unused.from",
-            "source_node": "jump",
-            "source_pin": "leave",
-            "target_node": "t_unused",
-            "target_pin": "from"
-          },
-          {
-            "connection_type": "Data",
-            "id": "loco.arrive->t_unused.to",
-            "source_node": "loco",
-            "source_pin": "arrive",
-            "target_node": "t_unused",
-            "target_pin": "to"
           }
         ],
         "custom_event_defs": {},
@@ -680,51 +664,6 @@
               "interrupt": "none",
               "priority": 1,
               "rule": "rule_stop"
-            }
-          },
-          "t_unused": {
-            "id": "t_unused",
-            "inputs": [
-              {
-                "connected_to": [],
-                "data_type": {
-                  "Data": {
-                    "base_type": "anim::StateFlow",
-                    "is_wildcard": false,
-                    "wrappers": []
-                  }
-                },
-                "id": "from",
-                "name": "from",
-                "pin_type": "Input"
-              },
-              {
-                "connected_to": [],
-                "data_type": {
-                  "Data": {
-                    "base_type": "anim::StateFlow",
-                    "is_wildcard": false,
-                    "wrappers": []
-                  }
-                },
-                "id": "to",
-                "name": "to",
-                "pin_type": "Input"
-              }
-            ],
-            "node_type": "sm.transition",
-            "outputs": [],
-            "position": {
-              "x": 540.0,
-              "y": 420.0
-            },
-            "properties": {
-              "allow_reentry": false,
-              "curve": "ease_in_out",
-              "duration": 0.15,
-              "interrupt": "none",
-              "priority": 5,
-              "rule": "rule_land"
             }
           }
         }

@@ -84,41 +84,6 @@ impl RefIndex for ProjectRefIndex {
     }
 }
 
-/// A cached [`RefIndex`] that reads each kind's candidate list once, so checking many
-/// references against the same project does not rescan its files each time.
-pub struct SnapshotIndex {
-    inner: ProjectRefIndex,
-    candidates: std::cell::RefCell<std::collections::HashMap<String, Vec<PickerCandidate>>>,
-}
-
-impl SnapshotIndex {
-    pub fn new(root: &Path) -> Self {
-        Self {
-            inner: ProjectRefIndex::new(root),
-            candidates: Default::default(),
-        }
-    }
-}
-
-impl RefIndex for SnapshotIndex {
-    fn candidates(&self, kind: &str) -> Vec<PickerCandidate> {
-        self.candidates
-            .borrow_mut()
-            .entry(kind.to_string())
-            .or_insert_with(|| self.inner.candidates(kind))
-            .clone()
-    }
-    fn used_by(&self, kind: &str, id: &str) -> Vec<Referrer> {
-        self.inner.used_by(kind, id)
-    }
-    fn deps_of(&self, kind: &str, id: &str) -> Vec<(String, String, String)> {
-        self.inner.deps_of(kind, id)
-    }
-    fn locate(&self, kind: &str, id: &str) -> Located {
-        self.inner.locate(kind, id)
-    }
-}
-
 /// What a stored reference currently is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefStatus {
@@ -140,22 +105,6 @@ pub enum RefStatus {
 }
 
 impl RefStatus {
-    pub fn is_problem(&self) -> bool {
-        !matches!(self, Self::Unset | Self::Ok { .. })
-    }
-    /// One-line description with the fix the editor offers.
-    pub fn message(&self) -> Option<String> {
-        match self {
-            Self::Unset | Self::Ok { .. } => None,
-            Self::Missing => Some("Asset not found. Pick another or clear the reference.".into()),
-            Self::Ambiguous { count } => Some(format!(
-                "{count} files share this id. Remove or re-id the duplicates."
-            )),
-            Self::Incompatible { name, .. } => Some(format!(
-                "`{name}` is for a different skeleton. Pick a compatible asset."
-            )),
-        }
-    }
 }
 
 /// Picker entries of `kind` for an owner on `skeleton`, incompatible ones kept
@@ -239,17 +188,6 @@ pub struct DepNode {
     pub children: Vec<DepNode>,
 }
 
-impl DepNode {
-    /// Every node of the tree, parent before children.
-    pub fn flatten(&self) -> Vec<&DepNode> {
-        let mut out = vec![self];
-        for child in &self.children {
-            out.extend(child.flatten());
-        }
-        out
-    }
-}
-
 /// What `(kind, id)` references, recursively, to `max_depth` levels. A target
 /// that is its own ancestor is marked [`DepState::Cycle`] and not expanded.
 pub fn dependency_tree(
@@ -302,15 +240,6 @@ fn expand(
                 children,
             }
         })
-        .collect()
-}
-
-/// Project-relative path segments of an open asset, for the breadcrumb.
-pub fn breadcrumb(root: &Path, path: &Path) -> Vec<String> {
-    let relative = path.strip_prefix(root).unwrap_or(path);
-    relative
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect()
 }
 
@@ -468,9 +397,6 @@ pub(crate) mod tests {
             ref_status(&i, "animseq", Some("walk"), None),
             RefStatus::Ambiguous { count: 2 }
         );
-        assert!(ref_status(&i, "animseq", Some("walk"), None)
-            .message()
-            .is_some());
     }
 
     #[test]
@@ -485,17 +411,13 @@ pub(crate) mod tests {
         );
         assert_eq!(loco.children[0].id, "walk");
         assert_eq!(loco.children[0].children[0].id, "sk-a");
-        assert_eq!(tree[0].flatten().len(), 3);
+        assert!(loco.children[0].children[0].children.is_empty());
 
         // a cycle is shown once
         i.dep(("animseq", "walk"), ("anim_graph", "graph"), "loop");
         let tree = dependency_tree(&i, "anim_graph", "graph", 6);
-        let all: Vec<_> = tree[0]
-            .flatten()
-            .into_iter()
-            .map(|n| n.state.clone())
-            .collect();
-        assert!(all.contains(&DepState::Cycle));
+        let walk = &tree[0].children[0];
+        assert!(walk.children.iter().any(|n| n.state == DepState::Cycle));
 
         let shallow = dependency_tree(&index(), "anim_graph", "graph", 1);
         assert_eq!(shallow[0].state, DepState::Truncated);
@@ -508,11 +430,5 @@ pub(crate) mod tests {
         assert_eq!(users.len(), 1);
         assert_eq!(users[0].kind, "blendspace");
         assert!(i.used_by("animseq", "other").is_empty());
-    }
-
-    #[test]
-    fn breadcrumb_is_project_relative() {
-        let crumbs = breadcrumb(Path::new("/p"), Path::new("/p/Content/Anim/walk.animseq"));
-        assert_eq!(crumbs, ["Content", "Anim", "walk.animseq"]);
     }
 }

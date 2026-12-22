@@ -295,6 +295,15 @@ impl CompiledBlendSpace {
     }
 }
 
+/// An axis input easing to its target over its smoothing time.
+pub fn smooth(current: f32, target: f32, dt: f32, time: f32) -> f32 {
+    if time <= 1e-6 {
+        return target;
+    }
+    let k = 1.0 - (-3.0 * dt / time).exp();
+    current + (target - current) * k
+}
+
 fn norm(v: f32, axis: &BlendAxis) -> f32 {
     let span = axis.span();
     if span.abs() < 1e-12 {

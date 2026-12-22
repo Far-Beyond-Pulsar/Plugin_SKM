@@ -14,7 +14,7 @@ fn draw_skin(
     gpu: &Gpu,
     renderer: &mut ViewportRenderer,
     uniforms: &ViewportUniforms,
-    skin: Option<&SkinFrame>,
+    skins: &[SkinFrame],
     size: u32,
 ) -> Vec<u8> {
     gpu.render(size, size, |device, queue, view| {
@@ -28,8 +28,7 @@ fn draw_skin(
             &SceneFrame {
                 uniforms,
                 mesh: &[],
-                transform_gizmo: &[],
-                skin,
+                skins,
                 ghost: &[],
                 ribbons: &[],
                 joints: &[],
@@ -61,7 +60,13 @@ fn skin_buffers_survive_playback_lod_switches_and_rebuild_on_reload() {
     );
     let mut render = |mesh: Arc<PreparedSkin>, lod, time, size| {
         let frame = SkinFrame::new(mesh, lod, &world(time), Some("bone1"), [0.5; 4]).unwrap();
-        let rgba = draw_skin(&gpu, &mut renderer, &uniforms, Some(&frame), size);
+        let rgba = draw_skin(
+            &gpu,
+            &mut renderer,
+            &uniforms,
+            std::slice::from_ref(&frame),
+            size,
+        );
         assert!(preview::coverage(&rgba) > 0.2);
         renderer
             .pipelines
@@ -115,22 +120,30 @@ fn skin_buffers_survive_playback_lod_switches_and_rebuild_on_reload() {
         [0.5; 4],
     )
     .unwrap();
-    skin.update(&gpu.device, &gpu.queue, Some(&changed_skeleton));
+    skin.update(
+        &gpu.device,
+        &gpu.queue,
+        std::slice::from_ref(&changed_skeleton),
+    );
     assert_eq!(skin.stats.buffers, 14);
     assert_eq!(skin.stats.palette_uploads, 5);
-    skin.update(&gpu.device, &gpu.queue, None);
-    skin.update(&gpu.device, &gpu.queue, Some(&changed_skeleton));
+    skin.update(&gpu.device, &gpu.queue, &[]);
+    skin.update(
+        &gpu.device,
+        &gpu.queue,
+        std::slice::from_ref(&changed_skeleton),
+    );
     assert_eq!(skin.stats.buffers, 18, "clearing a mesh drops its buffers");
     assert_eq!(skin.stats.palette_uploads, 6);
     let small = SkinFrame::new(fixture(1), 0, &world(0.0), None, [1.0; 4]).unwrap();
-    skin.update(&gpu.device, &gpu.queue, Some(&small));
+    skin.update(&gpu.device, &gpu.queue, std::slice::from_ref(&small));
     assert_eq!(
         skin.stats.buffers, 22,
         "shrinking replaces the palette binding"
     );
     assert_eq!(skin.stats.palette_bytes, 4 * 80 * 3 + 64 * 80 * 3 + 80);
     let unweighted = SkinFrame::new(fixture(0), 0, &world(0.0), None, [1.0; 4]).unwrap();
-    skin.update(&gpu.device, &gpu.queue, Some(&unweighted));
+    skin.update(&gpu.device, &gpu.queue, std::slice::from_ref(&unweighted));
     assert_eq!(skin.stats.buffers, 26);
     assert_eq!(
         skin.stats.palette_uploads, 7,
@@ -161,15 +174,27 @@ fn gpu_preview_instances_keep_independent_palettes_and_recreate_on_a_new_device(
     let mut first = ViewportRenderer::new();
     let mut second = ViewportRenderer::new();
     for _ in 0..12 {
-        draw_skin(&gpu, &mut first, &uniforms, Some(&a), 128);
-        draw_skin(&gpu, &mut second, &uniforms, Some(&b), 128);
+        draw_skin(&gpu, &mut first, &uniforms, std::slice::from_ref(&a), 128);
+        draw_skin(&gpu, &mut second, &uniforms, std::slice::from_ref(&b), 128);
     }
-    let interleaved = draw_skin(&gpu, &mut first, &uniforms, Some(&a), 128);
+    let interleaved = draw_skin(&gpu, &mut first, &uniforms, std::slice::from_ref(&a), 128);
     let mut reference = ViewportRenderer::new();
     for _ in 0..12 {
-        draw_skin(&gpu, &mut reference, &uniforms, Some(&a), 128);
+        draw_skin(
+            &gpu,
+            &mut reference,
+            &uniforms,
+            std::slice::from_ref(&a),
+            128,
+        );
     }
-    let isolated = draw_skin(&gpu, &mut reference, &uniforms, Some(&a), 128);
+    let isolated = draw_skin(
+        &gpu,
+        &mut reference,
+        &uniforms,
+        std::slice::from_ref(&a),
+        128,
+    );
     assert_eq!(
         interleaved, isolated,
         "another preview cannot change the first pose"
@@ -195,7 +220,13 @@ fn gpu_preview_instances_keep_independent_palettes_and_recreate_on_a_new_device(
         .as_ref()
         .unwrap()
         .stats;
-    draw_skin(&gpu, &mut first, &uniforms, Some(&selected), 128);
+    draw_skin(
+        &gpu,
+        &mut first,
+        &uniforms,
+        std::slice::from_ref(&selected),
+        128,
+    );
     let after = first
         .pipelines
         .as_ref()
@@ -216,7 +247,13 @@ fn gpu_preview_instances_keep_independent_palettes_and_recreate_on_a_new_device(
         .device
         .push_error_scope(wgpu::ErrorFilter::Validation);
     let mut recreated = ViewportRenderer::new();
-    draw_skin(&replacement, &mut recreated, &uniforms, Some(&b), 128);
+    draw_skin(
+        &replacement,
+        &mut recreated,
+        &uniforms,
+        std::slice::from_ref(&b),
+        128,
+    );
     let stats = recreated
         .pipelines
         .as_ref()

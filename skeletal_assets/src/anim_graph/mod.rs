@@ -13,6 +13,7 @@
 pub mod builder;
 pub mod catalogue;
 pub mod migrate;
+pub mod rule;
 pub mod validate;
 
 use std::collections::HashMap;
@@ -48,6 +49,9 @@ pub struct GraphParameter {
     pub default: Value,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The values worth trying: what a preview's slider spans. Not a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<[f32; 2]>,
 }
 
 impl GraphParameter {
@@ -58,6 +62,7 @@ impl GraphParameter {
             ty,
             default: ty.default_value(),
             description: String::new(),
+            range: None,
         }
     }
 }
@@ -225,7 +230,8 @@ impl AnimationGraphAsset {
     pub fn parse_migrating(text: &str) -> Result<(Self, Migration), CodecError> {
         let (value, from) = read_envelope(text, POLICY)?;
         if from < 2 {
-            let (asset, migration) = migrate::from_v1(value)?;
+            let (mut asset, migration) = migrate::from_v1(value)?;
+            asset.relink_pins();
             asset.validate_structure().map_err(CodecError::Invalid)?;
             return Ok((asset, migration));
         }
@@ -234,6 +240,7 @@ impl AnimationGraphAsset {
         }
         let mut asset: Self = from_value(value)?;
         asset.version = ANIM_GRAPH_VERSION;
+        asset.relink_pins();
         asset.validate_structure().map_err(CodecError::Invalid)?;
         Ok((
             asset,
@@ -242,6 +249,39 @@ impl AnimationGraphAsset {
                 ..Default::default()
             },
         ))
+    }
+
+    /// Make each pin's list of wires agree with the wires. The wires are what
+    /// counts; a file written by hand or by a tool may leave the lists empty, and
+    /// the graph then refuses new wires on those pins.
+    fn relink_pins(&mut self) {
+        let subs = self.subgraphs.iter_mut().map(|s| &mut s.graph);
+        for g in std::iter::once(&mut self.main).chain(subs) {
+            for node in g.nodes.values_mut() {
+                for pin in node.inputs.iter_mut().chain(node.outputs.iter_mut()) {
+                    pin.pin.connected_to.clear();
+                }
+            }
+            for c in &g.connections {
+                let ends = [
+                    (&c.source_node, &c.source_pin, false),
+                    (&c.target_node, &c.target_pin, true),
+                ];
+                for (node, pin, input) in ends {
+                    let Some(node) = g.nodes.get_mut(node) else {
+                        continue;
+                    };
+                    let pins = if input {
+                        &mut node.inputs
+                    } else {
+                        &mut node.outputs
+                    };
+                    if let Some(p) = pins.iter_mut().find(|p| p.id == *pin) {
+                        p.pin.connected_to.push(c.id.clone());
+                    }
+                }
+            }
+        }
     }
 
     pub fn to_text(&self) -> anyhow::Result<String> {

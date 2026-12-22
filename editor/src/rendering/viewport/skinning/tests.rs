@@ -86,7 +86,8 @@ fn packed_attributes_and_palette_match_wgsl() {
     assert_eq!(offset_of!(SkinVertex, weights), 48);
     assert_eq!(size_of::<SkinJoint>(), 80);
     assert_eq!(offset_of!(SkinJoint, selected), 64);
-    assert_eq!(size_of::<SkinUniforms>(), 32);
+    assert_eq!(size_of::<SkinUniforms>(), 48);
+    assert_eq!(offset_of!(SkinUniforms, tint), 32);
     assert_eq!(offset_of!(SkinUniforms, params), 16);
     assert_eq!(
         super::super::skin_gpu::ATTRIBUTES
@@ -228,7 +229,7 @@ fn wgsl_storage_offsets_match_the_uploaded_bytes() {
     let module = naga::front::wgsl::parse_str(&super::super::shaders::skin()).unwrap();
     for (name, size, offsets) in [
         ("SkinJoint", 80, vec![0, 64]),
-        ("SkinUniforms", 32, vec![0, 16]),
+        ("SkinUniforms", 48, vec![0, 16, 32]),
     ] {
         let ty = module
             .types

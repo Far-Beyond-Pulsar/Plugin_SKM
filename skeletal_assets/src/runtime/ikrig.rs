@@ -1,7 +1,7 @@
 //! IK Rig execution: an `.ikrig` compiled against a runtime skeleton, run as an
 //! ordered solver stack against goals.
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 
 use crate::diagnostics::Diagnostic;
 use crate::ik_rig::{IkRigAsset, PoleSettings, PoleSpace, SolverKind};
@@ -76,6 +76,8 @@ pub type GoalSet = Vec<Option<Effector>>;
 pub struct SolverOutcome {
     pub solver: String,
     pub ran: bool,
+    /// The end cannot get to its goal.
+    pub out_of_reach: bool,
     pub detail: String,
 }
 
@@ -287,6 +289,26 @@ impl CompiledIkRig {
         self.chains.iter().position(|c| c.name == name)
     }
 
+    /// Goals moved by `offsets` from where the pose has their bones, by goal
+    /// index: what an editor or a test drives a rig with.
+    pub fn goals_moved(
+        &self,
+        skel: &RuntimeSkeleton,
+        bones: &[BoneTransform],
+        offset: impl Fn(&RigGoal) -> Option<[f32; 3]>,
+    ) -> GoalSet {
+        let moved = |goal: &RigGoal| {
+            let by = Vec3::from_array(offset(goal)?);
+            let mesh = skel.bone_mesh_space(bones, goal.bone);
+            let (_, rotation, at) = mesh.to_scale_rotation_translation();
+            Some(Effector {
+                translation: at + by,
+                rotation,
+            })
+        };
+        self.goals.iter().map(moved).collect()
+    }
+
     /// Run the solver stack in order. Goals not in `goals` keep their authored
     /// default (the goal bone's current mesh transform plus the default offset).
     /// `alpha` blends the whole result with the input.
@@ -304,6 +326,7 @@ impl CompiledIkRig {
                 outcomes.push(SolverOutcome {
                     solver: solver.name.clone(),
                     ran: false,
+                    out_of_reach: false,
                     detail: "disabled".into(),
                 });
                 continue;
@@ -325,7 +348,7 @@ impl CompiledIkRig {
                 rotation: slerp_short(cur_rot, target.rotation, goal.rotation_alpha),
             };
             let chain = &self.chains[chain_idx];
-            let detail = match &solver.kind {
+            let (out_of_reach, detail) = match &solver.kind {
                 RigSolverKind::TwoBone { pole, params, .. } => {
                     let end = *chain.bones.last().expect("chain checked at compile");
                     let pole_dir = pole.as_ref().and_then(|p| {
@@ -355,27 +378,27 @@ impl CompiledIkRig {
                         params,
                         &self.limits,
                     ) {
-                        Some(r) => format!(
-                            "two-bone stretch {:.3}{}",
-                            r.stretch,
-                            if r.out_of_reach { " out of reach" } else { "" }
-                        ),
-                        None => "no limb".into(),
+                        Some(r) => (r.out_of_reach, format!("two-bone stretch {:.3}", r.stretch)),
+                        None => (false, "no limb".into()),
                     }
                 }
                 RigSolverKind::Fabrik { params, .. } => {
                     match solve_fabrik(skel, bones, &chain.bones, &effector, params, &self.limits) {
-                        Some(r) => format!(
-                            "fabrik {} iterations, tip error {:.4}",
-                            r.iterations, r.tip_error
+                        Some(r) => (
+                            r.tip_error > params.precision * 10.0,
+                            format!(
+                                "fabrik {} iterations, tip error {:.4}",
+                                r.iterations, r.tip_error
+                            ),
                         ),
-                        None => "chain too short".into(),
+                        None => (false, "chain too short".into()),
                     }
                 }
             };
             outcomes.push(SolverOutcome {
                 solver: solver.name.clone(),
                 ran: true,
+                out_of_reach,
                 detail,
             });
         }
@@ -385,7 +408,6 @@ impl CompiledIkRig {
                 *b = i.blend(b, alpha);
             }
         }
-        let _ = Quat::IDENTITY;
         outcomes
     }
 }

@@ -1,4 +1,4 @@
-// Orientation gizmo: axis-end "bubbles" and the translucent disc behind them,
+// Orientation gizmo: axis-end "bubbles",
 // sized in screen pixels and positioned in NDC by the CPU (the gizmo pass uses
 // an identity view-projection). The spokes between the bubbles are drawn with
 // the ribbon pipeline.
@@ -96,14 +96,6 @@ fn fs_bubble(input: BubbleVertexOut) -> @location(0) vec4<f32> {
         discard;
     }
     let kind = i32(round(input.kind));
-
-    if kind == 2 {
-        // Backdrop: faint radial fill with a thin lighter rim.
-        let rim = 1.0 - smoothstep(0.0, 2.0 / input.radius_px, abs(1.0 - d));
-        let a = input.color.a * (0.75 + 0.25 * (1.0 - d)) * edge;
-        let rgb = mix(input.color.rgb, vec3<f32>(1.0), 0.10 * rim);
-        return vec4<f32>(rgb, max(a, rim * 0.22 * edge));
-    }
 
     if kind == 1 {
         // Negative axis: translucent fill and a crisp ring.
