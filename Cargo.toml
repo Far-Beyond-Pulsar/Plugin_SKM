@@ -34,7 +34,7 @@ skeletal_assets = { workspace = true }
 # The id readers the cook asks (`asset_ids`).
 pulsar_content = { workspace = true }
 # The engine seams the plugin registers into (the game's slim feature set).
-engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
+engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 helio_component = { workspace = true }
 pulsar_class = { workspace = true }
 pulsar_events = { workspace = true }
