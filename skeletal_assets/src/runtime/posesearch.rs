@@ -16,6 +16,7 @@ use crate::pose_db::{ChannelKind, Normalization, PoseDbAsset, SearchSettings, Ti
 use super::clip::CompiledClip;
 use super::pose::{BoneTransform, Curves, Pose, RootMotion, RuntimeSkeleton};
 use super::pose_tree::{PoseTree, Visit};
+use super::trajectory::{Moment, Track};
 
 /// A clip the database indexes, after blend-space sources are expanded.
 #[derive(Clone, Debug)]
@@ -255,18 +256,36 @@ fn root_frame(skel: &RuntimeSkeleton, local: &[BoneTransform]) -> (Vec<Vec3>, Ve
     (pos, rot)
 }
 
-/// A desired trajectory for a query: constant velocity in the actor's frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DesiredTrajectory {
-    pub velocity: Vec3,
+/// The trajectory a query asks for, seen from the character.
+#[derive(Clone, Copy, Debug)]
+pub enum DesiredTrajectory<'a> {
+    /// It has been moving like this and goes on, facing where it goes.
+    Steady(Vec3),
+    /// What it did and what it is about to do.
+    Of(&'a Track),
 }
 
-impl DesiredTrajectory {
-    /// A constant desired velocity in the actor frame, from plain numbers.
+impl DesiredTrajectory<'_> {
+    /// A steady velocity from plain numbers.
     pub fn from_array(velocity: [f32; 3]) -> Self {
-        Self {
-            velocity: Vec3::from_array(velocity),
-        }
+        Self::Steady(Vec3::from_array(velocity))
+    }
+
+    fn moments(&self, offsets: &[f32]) -> Vec<Moment> {
+        let velocity = match self {
+            Self::Steady(velocity) => *velocity,
+            Self::Of(track) => match track.moments(offsets) {
+                Some(moments) => return moments,
+                None => Vec3::ZERO,
+            },
+        };
+        let facing = velocity.try_normalize().unwrap_or(Vec3::Z);
+        let moment = |&offset: &f32| Moment {
+            position: velocity * offset,
+            facing,
+            velocity,
+        };
+        offsets.iter().map(moment).collect()
     }
 }
 
@@ -570,8 +589,7 @@ impl PoseIndex {
     }
 
     /// Feature vector for a runtime query: pose channels from `frame`,
-    /// trajectory channels from the desired constant velocity (past offsets
-    /// assume the character has been moving the same way).
+    /// trajectory channels from the desired trajectory.
     pub fn query_vector(
         &self,
         asset: &PoseDbAsset,
@@ -580,29 +598,23 @@ impl PoseIndex {
         desired: &DesiredTrajectory,
     ) -> Vec<f32> {
         let mut out = Vec::with_capacity(self.dims);
-        let speed = desired.velocity.length();
-        let facing = if speed > 1e-4 {
-            desired.velocity / speed
-        } else {
-            Vec3::Z
-        };
         for c in &asset.channels {
             match &c.kind {
                 ChannelKind::Trajectory {
                     offsets,
                     position,
-                    facing: want_facing,
+                    facing,
                     velocity,
                 } => {
-                    for &o in offsets {
+                    for moment in desired.moments(offsets) {
                         push_trajectory(
                             &mut out,
                             *position,
-                            *want_facing,
+                            *facing,
                             *velocity,
-                            desired.velocity * o,
-                            facing,
-                            desired.velocity,
+                            moment.position,
+                            moment.facing,
+                            moment.velocity,
                         );
                     }
                 }
@@ -1013,9 +1025,7 @@ mod tests {
             &db,
             &skel,
             &frame,
-            &DesiredTrajectory {
-                velocity: Vec3::new(0.0, 0.0, 2.0),
-            },
+            &DesiredTrajectory::Steady(Vec3::new(0.0, 0.0, 2.0)),
         );
         let r = index.search(&clips, &q, None, 0.0, &db.search).unwrap();
         assert_eq!(r.clip, 0);
@@ -1025,14 +1035,7 @@ mod tests {
         // standing still with the hand at rest matches idle
         let idle = clips[1].clip.sample(&skel, 0.5);
         let frame = FrameFeatures::from_pose(&skel, &idle, None, 0.0, 0.0);
-        let q = index.query_vector(
-            &db,
-            &skel,
-            &frame,
-            &DesiredTrajectory {
-                velocity: Vec3::ZERO,
-            },
-        );
+        let q = index.query_vector(&db, &skel, &frame, &DesiredTrajectory::Steady(Vec3::ZERO));
         assert_eq!(
             index
                 .search(&clips, &q, None, 0.0, &db.search)
@@ -1056,9 +1059,7 @@ mod tests {
             &db,
             &skel,
             &frame,
-            &DesiredTrajectory {
-                velocity: Vec3::new(0.0, 0.0, 2.0),
-            },
+            &DesiredTrajectory::Steady(Vec3::new(0.0, 0.0, 2.0)),
         );
         let free = index
             .search(&clips, &q, Some((0, 0.0)), 0.0, &db.search)

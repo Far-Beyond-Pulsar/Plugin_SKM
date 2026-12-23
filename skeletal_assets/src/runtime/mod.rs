@@ -19,3 +19,4 @@ mod pose_tree;
 pub mod posesearch;
 pub mod retarget;
 pub mod rootmotion;
+pub mod trajectory;
