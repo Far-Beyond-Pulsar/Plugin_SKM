@@ -1223,6 +1223,7 @@ pub fn flush_animation_notifies(
 ) {
     let players: Vec<_> = world
         .query::<&AnimationComponent>()
+        .filter(|(_, player)| player.notify_playback.has_pending())
         .map(|(entity, _)| entity)
         .collect();
     for instance in players {

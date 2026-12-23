@@ -20,8 +20,8 @@ it is a note the engine ignores and the editors keep when they save. The
 | `meshes/` | `humanoid_blockout.skmesh` | Skeletal Mesh | a box per bone, each rigidly weighted to its joint, skinned to the humanoid skeleton |
 | `meshes/` | `stylized_blockout.skmesh` | Skeletal Mesh | the same idea for the stylized skeleton |
 | `animations/` | `humanoid_idle.animseq` | Animation Sequence | a looping idle |
-| `animations/` | `humanoid_walk.animseq` | Animation Sequence | root motion, notifies with a typed payload schema, a step curve |
-| `animations/` | `humanoid_run.animseq` | Animation Sequence | a faster cycle for blending with the walk |
+| `animations/` | `humanoid_walk.animseq` | Animation Sequence | 1.5 m/s with feet that stay where they land, root motion, notifies with a typed payload schema, a step curve |
+| `animations/` | `humanoid_run.animseq` | Animation Sequence | 4.5 m/s, a cycle for blending with the walk |
 | `animations/` | `humanoid_jump.animseq` | Animation Sequence | a one-shot with notifies, a notify state (begin, tick, end) and a float curve |
 | `animations/` | `humanoid_wave.animseq` | Animation Sequence | only the right arm keyed, an overlay |
 | `animations/` | `humanoid_slash.animseq` | Animation Sequence | an upper-body attack |
@@ -52,5 +52,6 @@ it is a note the engine ignores and the editors keep when they save. The
   files with one id make a reference ambiguous. Give a copy you will edit its
   own `id` (a new UUID) first, or let the editor's duplicate command do it.
 * The Physics plugin's example ragdoll (`skeletal_physics/humanoid_ragdoll.physasset`
-  in its examples) is made for `humanoid_blockout.skmesh`: it carries that
-  mesh's id and names bones of this skeleton.
+  in its examples) fits this skeleton. It names no mesh, so nobody turns into
+  a ragdoll by itself: in your copy of it, set `skeletal_mesh` to
+  `humanoid_blockout.skmesh`'s id (`5ce1e7a1-0000-4000-8000-0000000000a1`).
