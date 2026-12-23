@@ -15,11 +15,13 @@ use skeletal_assets::{
 };
 
 use super::{AnimationComponent, RootMotionMove};
+use crate::course;
 use pulsar_events::{
     EventCategory, EventHub, entity_channel,
     gamma::{DynEvent, DynValue, EventDescriptor, FieldType},
 };
 use pulsar_scenedb::{Entity, World};
+use rayon::prelude::*;
 use skeletal_assets::notifies::{AnimationNotify, NotifyField, NotifyTarget, NotifyValue};
 
 pub(super) fn load_sequence_for_events(path: &std::path::Path) -> Result<AnimSeqAsset, String> {
@@ -812,6 +814,7 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
     let meshes = helio_component::skinning::skinned_mesh_access();
     // The meshes any animator drives: the others hold their own pose.
     let mut animated = std::collections::HashSet::new();
+    let mut shows = Vec::with_capacity(players.len());
     for (turn, instance) in players.into_iter().enumerate() {
         let link = world
             .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
@@ -838,16 +841,34 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
                 player.follow_mesh(Some(binding.clone()));
             }
         }
-        let mut moved = None;
-        if live {
-            player.anim.turn = turn as u32;
-            // a failed suffix is retried in the next AfterScripts publication phase.
-            player.animation_phase_step(delta_seconds);
-            moved = player.take_root_motion();
-        } else if player.anim.started {
+        player.anim.steps = live;
+        player.anim.turn = turn as u32;
+        if !live && player.anim.started {
             player.animation_phase_stopped();
         }
         player.note_driven_meshes(&driven_set);
+        shows.push((instance, driven_set));
+    }
+    course::follow(world, delta_seconds);
+
+    // Every player steps by itself, on every core; what they show and move is
+    // applied after, in their order.
+    let stepping: Vec<_> = world
+        .query_mut::<&mut AnimationComponent>()
+        .map(|(_, player)| player)
+        .filter(|player| player.anim.steps)
+        .collect();
+    // a failed suffix is retried in the next AfterScripts publication phase.
+    let step = |player: &mut AnimationComponent| player.animation_phase_step(delta_seconds);
+    stepping.into_par_iter().for_each(step);
+
+    for (instance, driven_set) in shows {
+        let Some(mut player) = world.get_mut::<AnimationComponent>(instance) else {
+            continue;
+        };
+        let moved = (player.anim.steps)
+            .then(|| player.take_root_motion())
+            .flatten();
         let shown = player.take_shown_pose();
         drop(player);
         if let (Some(access), Some((bones, pose))) = (meshes, shown) {
@@ -855,7 +876,10 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
                 (access.show_pose)(world, mesh, bones.clone(), pose.clone());
             }
         }
-        if let (Some(delta), Some((_, owner))) = (moved, link) {
+        let owner = world
+            .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
+            .map(|link| link.entity());
+        if let (Some(delta), Some(owner)) = (moved, owner) {
             apply_root_motion(world, owner, &delta);
         }
     }

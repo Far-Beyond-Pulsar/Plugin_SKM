@@ -26,6 +26,7 @@ use super::montage::MontageSet;
 use super::pose::RuntimeSkeleton;
 use super::posesearch::{MirrorTable, PoseIndex, SearchClip};
 use super::retarget::RetargetPlan;
+use super::trajectory::Track;
 
 /// A typed value on a data wire.
 #[derive(Clone, Debug, PartialEq)]
@@ -400,6 +401,12 @@ impl CompiledGraph {
     pub fn param_index(&self, name: &str) -> Option<usize> {
         self.params.iter().position(|p| p.name == name)
     }
+
+    /// Whether it picks poses by where the character goes, so that its
+    /// instances need their [`Track`].
+    pub fn searches_poses(&self) -> bool {
+        self.dependencies.iter().any(|(kind, _)| kind == "posedb")
+    }
 }
 
 /// One advance of a sequence clock, reported for notify and event consumers. A span with
@@ -512,6 +519,8 @@ pub struct Env<'a> {
     pub root_motion_in_pose: bool,
     /// See `AnimInstance::set_search_turn`.
     pub search_turn: u32,
+    /// See `AnimInstance::track`.
+    pub track: &'a Track,
 }
 
 #[cfg(test)]

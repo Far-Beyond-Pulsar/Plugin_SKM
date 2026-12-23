@@ -14,14 +14,15 @@ use crate::anim_graph::catalogue::{GraphKind, ParamType};
 use crate::diagnostics::Diagnostic;
 
 use super::clip::CompiledClip;
-use super::graph::machine::Live;
 use super::graph::instance::{GraphInstance, SyncRegistry};
+use super::graph::machine::Live;
 use super::graph::{
     CNode, CompiledGraph, Env, NodeKind, ParamDef, ParamError, ParamValues, PlaybackSpan, Program,
     SearchRecord, SeqCfg, StateEvent, Value,
 };
 use super::montage::{CompiledMontage, MontageEvent, MontageHandle, MontageSet, PlayRefused};
 use super::pose::{Curves, Pose, RootMotion, RuntimeSkeleton};
+use super::trajectory::Track;
 
 /// How a call to [`AnimInstance::advance`] treats time.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,6 +95,8 @@ pub struct AnimInstance {
     /// `false` keeps the root bone's motion in the pose (`NoRootMotionExtraction`).
     extract_root_motion: bool,
     search_turn: u32,
+    /// Where the character has been and is taken, for its Pose Searches.
+    pub track: Track,
     pub report: UpdateReport,
 }
 
@@ -124,6 +127,7 @@ impl AnimInstance {
             accumulator: 0.0,
             extract_root_motion: true,
             search_turn: 0,
+            track: Track::default(),
             report: UpdateReport::default(),
         }
     }
@@ -389,6 +393,7 @@ impl AnimInstance {
                 quiet,
                 root_motion_in_pose: !self.extract_root_motion,
                 search_turn: self.search_turn,
+                track: &self.track,
             };
             root.update(&mut env, 1.0);
             if !env.sync.is_empty() {
