@@ -1,6 +1,9 @@
 //! runtime crossings belong to the live player, not its sampled pose.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use engine_class_derive::{component_events, engine_class};
 use skeletal_assets::{
@@ -11,11 +14,13 @@ use skeletal_assets::{
         graph::{StateEvent, StateEventKind},
         montage::{CompiledMontage, MontageEvent, MontageEventKind, MontageResult},
         playback::{EndReason, NotifyItem, NotifyOccurrence, NotifyOwner, NotifyTracker},
+        pose::RootMotion,
     },
 };
 
-use super::{AnimationComponent, RootMotionMove};
+use super::{AnimationComponent, RootMotionMove, SharedPoses};
 use crate::course;
+use helio_component::skinning::{SharedPose, SkinnedMeshAccess};
 use pulsar_events::{
     EventCategory, EventHub, entity_channel,
     gamma::{DynEvent, DynValue, EventDescriptor, FieldType},
@@ -23,6 +28,7 @@ use pulsar_events::{
 use pulsar_scenedb::{Entity, World};
 use rayon::prelude::*;
 use skeletal_assets::notifies::{AnimationNotify, NotifyField, NotifyTarget, NotifyValue};
+use skeletal_assets::runtime::trajectory::Stand;
 
 pub(super) fn load_sequence_for_events(path: &std::path::Path) -> Result<AnimSeqAsset, String> {
     let text = skeletal_assets::assets::read_text(path).map_err(|e| e.to_string())?;
@@ -799,92 +805,264 @@ fn montage_result_name(result: MontageResult) -> &'static str {
     }
 }
 
+/// What the animation phase read of one animator before it steps.
+struct Prepared {
+    instance: Entity,
+    owner: Option<Entity>,
+    live: bool,
+    driven: Arc<Driven>,
+    /// The leader's mesh and skeleton, where the animator has not followed it.
+    binding: Option<helio_component::skinning::SkinBinding>,
+    /// How much of the view its largest mesh spans.
+    span: Option<f32>,
+    /// Where it is, for one whose graph follows how it moves.
+    stand: Option<Stand>,
+}
+
+/// What one animator's step leaves for the world.
+struct Stepped {
+    moved: Option<RootMotion>,
+    shown: Option<Shown>,
+}
+
+enum Shown {
+    Own(Arc<[String]>, Vec<[[f32; 4]; 4]>),
+    Shared(Arc<SharedPose>),
+}
+
+/// Which meshes animators drove in the last phase, as one number.
+#[derive(Default)]
+struct DrivenBefore(std::sync::atomic::AtomicU64);
+
 /// Animation phase: advance every live animator by `delta_seconds`, show its
 /// pose on the skinned mesh it drives and move its owner by the root motion
 /// the component's mode selects. The engine tick runs this **before** the
 /// ECS schedule, so physics reads this frame's evaluated pose and owner
 /// transform; gameplay and script writes to graph parameters made later in
 /// the frame apply next frame.
+///
+/// Characters too small to tell apart show one pose together (`share.rs`).
+/// Everything that is read or stepped runs on every core; what the players
+/// show and move is applied after, in their order.
 pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
     profiling::profile_scope!("Animation::phase");
-    let players: Vec<Entity> = world
-        .query::<&AnimationComponent>()
-        .map(|(entity, _)| entity)
-        .collect();
     let meshes = helio_component::skinning::skinned_mesh_access();
-    // The meshes any animator drives: the others hold their own pose.
-    let mut animated = std::collections::HashSet::new();
-    let mut shows = Vec::with_capacity(players.len());
-    for (turn, instance) in players.into_iter().enumerate() {
-        let link = world
-            .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
-            .map(|link| (link.is_enabled(), link.entity()));
-        let live = link.is_some_and(|(enabled, owner)| enabled && world.is_alive(owner));
-        // the skinned meshes it drives: the leader's skeleton is the one it plays
-        // on, every mesh bound to that skeleton shows the pose
-        let driven = meshes.map(|access| driven_meshes(world, access, instance));
-        let mesh = meshes.zip(driven.as_ref()).and_then(|(access, driven)| {
-            let leader = driven.leader?;
-            Some((leader, (access.binding)(world, leader)))
-        });
-        let driven_set = driven.map(|d| d.meshes).unwrap_or_default();
-        animated.extend(driven_set.iter().copied());
-        let Some(mut player) = world.get_mut::<AnimationComponent>(instance) else {
-            continue;
-        };
-        // follow the mesh it drives; with none (or no meshes) it keeps what
-        // it plays on
-        if let Some((_, Some(binding))) = &mesh {
-            if player.mesh != binding.mesh
-                || player.skeleton.as_ref().map(|s| s.as_str()) != binding.skeleton.as_deref()
-            {
-                player.follow_mesh(Some(binding.clone()));
-            }
+    let shared = world.extension::<SharedPoses>();
+    shared.begin();
+    let players: Vec<(Entity, Option<Arc<Driven>>)> = world
+        .query::<&AnimationComponent>()
+        .map(|(entity, player)| (entity, player.anim.driven.clone()))
+        .collect();
+    let prepared: Vec<Prepared> = {
+        profiling::profile_scope!("Animation::prepare");
+        let world: &World = world;
+        players
+            .into_par_iter()
+            .map(|(instance, known)| prepare(world, meshes, instance, known))
+            .collect()
+    };
+    for prepared in &prepared {
+        // A change the world hears of: its assets load by it.
+        if let Some(binding) = &prepared.binding
+            && let Some(mut player) = world.get_mut::<AnimationComponent>(prepared.instance)
+        {
+            player.follow_mesh(Some(binding.clone()));
         }
-        player.anim.steps = live;
-        player.anim.turn = turn as u32;
-        if !live && player.anim.started {
-            player.animation_phase_stopped();
+    }
+    let threshold = super::share::threshold(prepared.iter().filter_map(|p| p.span));
+    {
+        let players = world.query_mut::<&mut AnimationComponent>();
+        for ((instance, player), prepared) in players.zip(&prepared) {
+            debug_assert!(instance == prepared.instance);
+            player.anim.steps = prepared.live;
         }
-        player.note_driven_meshes(&driven_set);
-        shows.push((instance, driven_set));
     }
     course::follow(world, delta_seconds);
 
-    // Every player steps by itself, on every core; what they show and move is
-    // applied after, in their order.
-    let stepping: Vec<_> = world
-        .query_mut::<&mut AnimationComponent>()
-        .map(|(_, player)| player)
-        .filter(|player| player.anim.steps)
-        .collect();
-    // a failed suffix is retried in the next AfterScripts publication phase.
-    let step = |player: &mut AnimationComponent| player.animation_phase_step(delta_seconds);
-    stepping.into_par_iter().for_each(step);
+    let stepped: Vec<Stepped> = {
+        profiling::profile_scope!("Animation::steps");
+        let mut players: Vec<(Entity, &mut AnimationComponent)> =
+            world.query_mut::<&mut AnimationComponent>().collect();
+        if players
+            .iter()
+            .zip(&prepared)
+            .any(|(p, q)| p.0 != q.instance)
+        {
+            // Something was added to a player's own object meanwhile.
+            let order: std::collections::HashMap<Entity, usize> =
+                (prepared.iter().map(|p| p.instance)).zip(0..).collect();
+            players.sort_by_key(|(instance, _)| order[instance]);
+        }
+        players
+            .into_par_iter()
+            .zip(&prepared)
+            .enumerate()
+            .map(|(turn, ((_, player), prepared))| {
+                player.phase(turn as u32, prepared, threshold, &shared, delta_seconds)
+            })
+            .collect()
+    };
 
-    for (instance, driven_set) in shows {
-        let Some(mut player) = world.get_mut::<AnimationComponent>(instance) else {
-            continue;
-        };
-        let moved = (player.anim.steps)
-            .then(|| player.take_root_motion())
-            .flatten();
-        let shown = player.take_shown_pose();
-        drop(player);
-        if let (Some(access), Some((bones, pose))) = (meshes, shown) {
-            for mesh in driven_set {
-                (access.show_pose)(world, mesh, bones.clone(), pose.clone());
+    profiling::profile_scope!("Animation::show");
+    for (prepared, stepped) in prepared.iter().zip(stepped) {
+        if let (Some(access), Some(shown)) = (meshes, stepped.shown) {
+            for &mesh in &prepared.driven.set.meshes {
+                match &shown {
+                    Shown::Own(bones, pose) => {
+                        (access.show_pose)(world, mesh, bones.clone(), pose.clone())
+                    }
+                    Shown::Shared(pose) => (access.show_shared)(world, mesh, pose),
+                };
             }
         }
-        let owner = world
-            .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
-            .map(|link| link.entity());
-        if let (Some(delta), Some(owner)) = (moved, owner) {
+        if let (Some(delta), Some(owner)) = (stepped.moved, prepared.owner) {
             apply_root_motion(world, owner, &delta);
         }
     }
+    // The meshes any animator drives: the others hold their own pose.
     if let Some(access) = meshes {
-        (access.set_animated)(world, &animated);
+        let driven = prepared.iter().flat_map(|p| &p.driven.set.meshes);
+        let all = driven.clone().fold(1u64, |sum, mesh| {
+            sum.wrapping_add((mesh.bits() + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        });
+        let before = world.extension::<DrivenBefore>();
+        if before.0.swap(all, std::sync::atomic::Ordering::Relaxed) != all {
+            (access.set_animated)(world, &driven.copied().collect());
+        }
+    }
+}
+
+/// Read what animator `instance` drives, its last answer being `known`.
+fn prepare(
+    world: &World,
+    meshes: Option<&SkinnedMeshAccess>,
+    instance: Entity,
+    known: Option<Arc<Driven>>,
+) -> Prepared {
+    let link = world
+        .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
+        .map(|link| (link.is_enabled(), link.entity()));
+    let live = link.is_some_and(|(enabled, owner)| enabled && world.is_alive(owner));
+    let driven = match (meshes, known) {
+        (Some(access), Some(known)) if known.holds(world, access) => known,
+        (Some(access), _) => Arc::new(Driven::find(world, access, instance)),
+        (None, _) => Arc::default(),
+    };
+    // follow the mesh it drives; with none (or no meshes) it keeps what
+    // it plays on
+    let binding = meshes
+        .zip(driven.set.leader)
+        .zip(world.get::<AnimationComponent>(instance))
+        .and_then(|((access, leader), player)| {
+            let followed = player.anim.driven.as_ref();
+            if followed.is_some_and(|before| Arc::ptr_eq(before, &driven)) {
+                return None;
+            }
+            let binding = (access.binding)(world, leader)?;
+            let skeleton = player.skeleton.as_ref().map(|s| s.as_str());
+            (player.mesh != binding.mesh || skeleton != binding.skeleton.as_deref())
+                .then_some(binding)
+        });
+    let span = meshes.and_then(|access| {
+        let spans = driven.set.meshes.iter();
+        spans
+            .filter_map(|mesh| (access.span)(world, *mesh))
+            .reduce(f32::max)
+    });
+    let player = world.get::<AnimationComponent>(instance);
+    let follows = live && player.is_some_and(|player| player.follows_motion());
+    let stand = link
+        .filter(|_| follows)
+        .and_then(|(_, owner)| course::stand(world, owner));
+    Prepared {
+        instance,
+        owner: link.map(|(_, owner)| owner),
+        live,
+        driven,
+        binding,
+        span,
+        stand,
+    }
+}
+
+impl AnimationComponent {
+    /// Its part of the animation phase, on any core.
+    fn phase(
+        &mut self,
+        turn: u32,
+        prepared: &Prepared,
+        threshold: f32,
+        shared: &SharedPoses,
+        seconds: f32,
+    ) -> Stepped {
+        self.anim.driven = Some(prepared.driven.clone());
+        self.anim.turn = turn;
+        if !prepared.live && self.anim.started {
+            self.animation_phase_stopped();
+        }
+        self.note_driven_meshes(&prepared.driven.set.meshes);
+        let mut moved = None;
+        if prepared.live {
+            self.plan_share(prepared.span, threshold);
+            if let Some(stand) = prepared.stand {
+                self.follow_motion(stand, seconds);
+            }
+            // a failed suffix is retried in the next AfterScripts publication phase.
+            self.animation_phase_step(seconds);
+            self.find_shared(shared);
+            moved = self.take_root_motion();
+        }
+        let own = self.take_shown_pose();
+        let shown = own
+            .map(|(bones, pose)| Shown::Own(bones, pose))
+            .or_else(|| self.take_shared().map(Shown::Shared));
+        Stepped { moved, shown }
+    }
+}
+
+/// What an animator drives and what that was read from, so that it is looked
+/// up again only when one of those changed.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Driven {
+    set: DrivenMeshes,
+    owner: Option<Entity>,
+    /// The components of its owner.
+    attached: Vec<Entity>,
+    /// Its owner's skinned meshes and what each is bound to.
+    bound: Vec<(Entity, Option<u64>)>,
+}
+
+impl Driven {
+    fn find(world: &World, access: &SkinnedMeshAccess, instance: Entity) -> Self {
+        use pulsar_world_registry::pulsar_scene_model::attachments;
+        let owner = attachments::owner_of(world, instance);
+        let attached = owner.map_or_else(Vec::new, |owner| attachments::instances(world, owner));
+        let bound = attached
+            .iter()
+            .map(|mesh| (*mesh, (access.bound)(world, *mesh)))
+            .filter(|(_, bound)| bound.is_some())
+            .collect();
+        Self {
+            set: driven_meshes(world, access, instance),
+            owner,
+            attached,
+            bound,
+        }
+    }
+
+    /// Whether it would be found the same again.
+    fn holds(&self, world: &World, access: &SkinnedMeshAccess) -> bool {
+        use pulsar_world_registry::pulsar_scene_model::attachments::ComponentAttachments;
+        let Some(owner) = self.owner else {
+            return false;
+        };
+        world
+            .get::<ComponentAttachments>(owner)
+            .is_some_and(|list| list.0 == self.attached)
+            && self
+                .bound
+                .iter()
+                .all(|(mesh, bound)| (access.bound)(world, *mesh) == *bound)
     }
 }
 
@@ -1037,6 +1215,107 @@ fn apply_root_motion(
     }
 }
 
+/// The assets the animators of a world play that can raise events, by address,
+/// each with the first descriptor the session's hub has of it.
+#[derive(Default)]
+struct RegisteredEvents(Mutex<HashMap<usize, Registered>>);
+
+struct Registered {
+    /// Held, so its address stays its own.
+    _asset: PlayedAsset,
+    descriptor: Option<Arc<EventDescriptor>>,
+}
+
+/// An asset whose events scripts may subscribe to before the first is raised.
+enum PlayedAsset {
+    Sequence(Arc<AnimSeqAsset>),
+    Montage(Arc<CompiledMontage>),
+}
+
+impl PlayedAsset {
+    fn address(&self) -> usize {
+        match self {
+            Self::Sequence(sequence) => Arc::as_ptr(sequence) as usize,
+            Self::Montage(montage) => Arc::as_ptr(montage) as usize,
+        }
+    }
+
+    fn register(&self, hub: &EventHub) -> Result<(), String> {
+        match self {
+            Self::Sequence(sequence) => register_animation_notifies(sequence, hub),
+            Self::Montage(montage) => register_montage_events(montage, hub),
+        }
+    }
+
+    /// One descriptor it registers: none when it raises nothing.
+    fn first_descriptor(&self) -> Option<u64> {
+        match self {
+            Self::Sequence(sequence) => {
+                let features = &sequence.features;
+                let notify = features.notifies.first();
+                notify
+                    .map(animation_notify_descriptor_id(sequence))
+                    .or_else(|| {
+                        let state = features.notify_states.first()?;
+                        Some(animation_notify_state_descriptor(sequence, state).id)
+                    })
+            }
+            Self::Montage(montage) => {
+                let kind = MONTAGE_LIFECYCLE_KINDS.first()?;
+                Some(montage_lifecycle_descriptor(&montage.id, kind).id)
+            }
+        }
+    }
+}
+
+/// Make the events of what the live animators play known to the session, before
+/// its scripts run. An asset is registered once per session however many
+/// animators play it.
+pub fn register_notify_events(world: &World, hub: &EventHub) {
+    profiling::profile_scope!("Animation::register_notify_events");
+    let mut played: HashMap<usize, PlayedAsset> = HashMap::new();
+    for (_, player) in world.query::<&AnimationComponent>() {
+        if !player.anim.steps {
+            continue;
+        }
+        let sequence = player.loaded_animation.iter().cloned();
+        let instance = player.anim.instance.iter();
+        let montages = instance.flat_map(|instance| instance.montages.instances());
+        played.extend(
+            sequence
+                .map(PlayedAsset::Sequence)
+                .chain(montages.map(|montage| PlayedAsset::Montage(montage.montage.clone())))
+                .map(|asset| (asset.address(), asset)),
+        );
+    }
+    let registered = world.extension::<RegisteredEvents>();
+    let mut registered = registered.0.lock().unwrap_or_else(PoisonError::into_inner);
+    registered.retain(|address, _| played.contains_key(address));
+    for (address, asset) in played {
+        // A world can outlive a session: the hub must still have what it was given.
+        let known = registered.get(&address).is_some_and(|before| {
+            before.descriptor.as_ref().is_none_or(|old| {
+                hub.descriptor(old.id)
+                    .is_some_and(|current| Arc::ptr_eq(old, &current))
+            })
+        });
+        if known {
+            continue;
+        }
+        if let Err(error) = asset.register(hub) {
+            tracing::warn!(%error, "could not register animation notifies");
+        }
+        let descriptor = asset.first_descriptor().and_then(|id| hub.descriptor(id));
+        registered.insert(
+            address,
+            Registered {
+                _asset: asset,
+                descriptor,
+            },
+        );
+    }
+}
+
 /// called after scripts release World, immediately before the AfterScripts flush.
 /// object references are resolved from the source owner's current script instance.
 /// A component that was disabled keeps the events its teardown produced (state
@@ -1048,6 +1327,7 @@ pub fn flush_animation_notifies(
 ) {
     let players: Vec<_> = world
         .query::<&AnimationComponent>()
+        .filter(|(_, player)| player.notify_playback.has_pending())
         .map(|(entity, _)| entity)
         .collect();
     for instance in players {
@@ -1221,8 +1501,6 @@ pub(super) struct NotifyPlayback {
     generation: i64,
     pending: VecDeque<PendingNotify>,
     tracker: NotifyTracker,
-    registered_descriptor: Option<Arc<EventDescriptor>>,
-    registered_sequence: Option<Arc<AnimSeqAsset>>,
 }
 
 impl NotifyPlayback {
@@ -1504,61 +1782,6 @@ impl AnimationComponent {
         collected
     }
 
-    pub(super) fn register_notify_events(&mut self, hub: &EventHub) -> Result<(), String> {
-        // Montages that are playing can raise their lifecycle and own notifies
-        let montages: Vec<Arc<CompiledMontage>> = self
-            .anim
-            .instance
-            .as_ref()
-            .map(|i| {
-                i.montages
-                    .instances()
-                    .iter()
-                    .map(|m| m.montage.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for montage in montages {
-            register_montage_events(&montage, hub)?;
-        }
-        let Some(sequence) = &self.loaded_animation else {
-            return Ok(());
-        };
-        if self
-            .notify_playback
-            .registered_descriptor
-            .as_ref()
-            .is_some_and(|old| {
-                hub.descriptor(old.id)
-                    .is_some_and(|current| Arc::ptr_eq(old, &current))
-            })
-            && self
-                .notify_playback
-                .registered_sequence
-                .as_ref()
-                .is_some_and(|old| Arc::ptr_eq(old, sequence))
-        {
-            return Ok(());
-        }
-        register_animation_notifies(sequence, hub)?;
-        // a descriptor identifies this registration without retaining the session bus.
-        self.notify_playback.registered_descriptor = sequence
-            .features
-            .notifies
-            .first()
-            .map(animation_notify_descriptor_id(sequence))
-            .or_else(|| {
-                sequence
-                    .features
-                    .notify_states
-                    .first()
-                    .map(|s| animation_notify_state_descriptor(sequence, s).id)
-            })
-            .and_then(|id| hub.descriptor(id));
-        self.notify_playback.registered_sequence = Some(sequence.clone());
-        Ok(())
-    }
-
     /// Register the descriptor of every queued occurrence (graph players, Blend
     /// Space samples and Montages, not just the single-sequence player).
     fn register_pending_events(&mut self, hub: &EventHub) -> Result<(), String> {
@@ -1756,7 +1979,7 @@ mod tests {
         owner: Entity,
     ) {
         p.animation_phase_step(dt);
-        p.tick(context, dt);
+        p.register_pending_events(hub).unwrap();
         let targets = vec![Some(owner); p.notify_playback.pending.len()];
         let _ = p.publish_directed_notifies(&context.events, hub, owner, &targets);
     }
@@ -1765,6 +1988,7 @@ mod tests {
     fn frame(world: &mut World, hub: &EventHub, dt: f32, state: &mut ComponentRuntimeState) {
         run_animation_phase(world, dt);
         pulsar_world_registry::tick_live_components(world, hub, dt, 1, state);
+        register_notify_events(world, hub);
     }
 
     fn registered_hub() -> EventHub {
@@ -2046,9 +2270,7 @@ mod tests {
     fn runtime_clock_keeps_large_cycle_offsets_and_zero_duration_is_silent() {
         let mut p = player();
         p.seek_animation(1_099_511_627_776.25).unwrap();
-        let hub = registered_hub();
-        let mut world = World::new();
-        p.begin_play(&mut ComponentContext::new(world.spawn(), &hub));
+        p.reconcile_notify_playback();
         p.advance(0.25);
         assert_eq!(p.notify_playback.pending.len(), 2);
         assert_eq!(p.notify_playback.pending[0].event.cycle, 1_099_511_627_776);

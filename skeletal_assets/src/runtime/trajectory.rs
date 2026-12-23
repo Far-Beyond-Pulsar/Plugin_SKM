@@ -56,6 +56,85 @@ pub struct Track {
     pub heading: Option<Heading>,
 }
 
+/// How fast and which way a character goes over the ground.
+///
+/// What moves it may do so in steps some frames apart (a far NPC, a physics
+/// tick), so it is measured from place to place and not from frame to frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pace {
+    /// The last place it was in, and since when.
+    at: Option<DVec3>,
+    waited: f32,
+    /// Between the last two places, seconds. `None` while it stands.
+    step: Option<f32>,
+    measured: Vec3,
+    /// What was measured, evened out.
+    velocity: Vec3,
+}
+
+impl Pace {
+    /// Nearer than this it is in the same place, m.
+    const SAME: f64 = 1e-4;
+    /// It stands once it stays this much longer than its steps take, and at
+    /// least this long, seconds. The first step may take up to [`Self::FIRST`].
+    const LATE: f32 = 1.5;
+    const SOON: f32 = 0.05;
+    const FIRST: f32 = 0.3;
+    /// Seconds in which it changes to most of what is measured.
+    const EVENS: f32 = 0.1;
+
+    /// The character is at `now`, `seconds` after it was last said.
+    pub fn note(&mut self, now: DVec3, seconds: f32) {
+        let seconds = seconds.max(0.0);
+        self.waited += seconds;
+        let Some(before) = self.at.replace(now) else {
+            self.waited = 0.0;
+            return;
+        };
+        let moved = (now - before).with_y(0.0);
+        if moved.length() > Self::SAME {
+            let waited = std::mem::take(&mut self.waited);
+            let speed = moved.length() / f64::from(waited);
+            // The first step began at some time since it stood.
+            let began = self.step.is_some();
+            self.step = Some(if began { waited } else { Self::FIRST });
+            if speed > LEAP {
+                *self = Self {
+                    at: Some(now),
+                    ..Self::default()
+                };
+            } else if began {
+                self.measured = (moved / f64::from(waited)).as_vec3();
+            }
+        } else {
+            // A slow one adds up until it is somewhere else.
+            self.at = Some(before.with_y(now.y));
+            let step = self.step.unwrap_or_default();
+            if self.waited > (step * Self::LATE).max(Self::SOON) {
+                self.step = None;
+                self.measured = Vec3::ZERO;
+            }
+        }
+        self.velocity += (self.measured - self.velocity) * (1.0 - (-seconds / Self::EVENS).exp());
+        if self.step.is_none() && self.velocity.length() < 0.01 {
+            self.velocity = Vec3::ZERO;
+        }
+    }
+
+    /// In m/s.
+    pub fn speed(&self) -> f32 {
+        self.velocity.length()
+    }
+
+    /// In degrees from the way a character turned by `rotation` faces,
+    /// positive to its right. `None` while it hardly moves.
+    pub fn direction(&self, rotation: DQuat) -> Option<f32> {
+        let seen = rotation.inverse().as_quat() * self.velocity;
+        // It faces along z, with x to its left.
+        (self.speed() > CREEP).then(|| (-seen.x).atan2(seen.z).to_degrees())
+    }
+}
+
 /// A moment of a trajectory, seen from the character.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Moment {
@@ -299,5 +378,71 @@ mod tests {
         };
         near(before.position, Vec3::ZERO, 1e-6);
         near(after.position, Vec3::ZERO, 1e-6);
+    }
+
+    /// Speeds seen while walking along +x at 2 m/s for two seconds, moved
+    /// every `every` frames of `frame` seconds, and then while standing for one.
+    fn paces(frame: f32, every: usize) -> (Vec<f32>, Vec<f32>, Pace) {
+        let mut pace = Pace::default();
+        let frames = |seconds: f32| (seconds / frame).round() as usize;
+        let place = |i: usize| 2.0 * f64::from(frame) * (i - i % every) as f64;
+        pace.note(DVec3::ZERO, frame);
+        // It stood for a while before.
+        (0..frames(1.0)).for_each(|_| pace.note(DVec3::ZERO, frame));
+        let mut see = |at: f64| {
+            pace.note(DVec3::X * at, frame);
+            pace.speed()
+        };
+        let walks = (1..=frames(2.0)).map(|i| see(place(i))).collect();
+        let last = place(frames(2.0));
+        let stands = (0..frames(1.0)).map(|_| see(last)).collect();
+        (walks, stands, pace)
+    }
+
+    #[test]
+    fn a_pace_is_the_same_moved_every_frame_or_some_frames_apart() {
+        for (frame, every) in [
+            (1.0 / 60.0, 1),
+            (1.0 / 60.0, 15),
+            (1.0 / 144.0, 3),
+            (0.1, 1),
+        ] {
+            let (walks, stands, pace) = paces(frame, every);
+            let steady = &walks[walks.len() / 2..];
+            assert!(
+                steady.iter().all(|speed| (speed - 2.0).abs() < 0.1),
+                "moved every {every} of {frame}: {steady:?}"
+            );
+            // Never faster than it goes, from the first step on.
+            assert!(walks.iter().all(|speed| *speed < 2.1), "{walks:?}");
+            assert_eq!(stands.last(), Some(&0.0));
+            assert_eq!(pace.direction(DQuat::IDENTITY), None);
+        }
+    }
+
+    #[test]
+    fn which_way_it_goes_is_told_from_the_way_it_faces() {
+        let mut pace = Pace::default();
+        for frame in 0..60 {
+            pace.note(DVec3::X * f64::from(frame) * 0.03, 1.0 / 60.0);
+        }
+        // It faces along +z turned by the angle: ahead, to its left, right, back.
+        let seen = |degrees: f64| pace.direction(DQuat::from_rotation_y(degrees.to_radians()));
+        for (facing, told) in [(90.0, 0.0), (0.0, -90.0), (180.0, 90.0), (120.0, 30.0)] {
+            let seen = seen(facing).unwrap();
+            assert!((seen - told).abs() < 0.1, "facing {facing}: {seen}");
+        }
+    }
+
+    #[test]
+    fn falling_and_being_put_elsewhere_are_no_pace() {
+        let mut pace = Pace::default();
+        for frame in 0..60 {
+            pace.note(DVec3::NEG_Y * f64::from(frame), 1.0 / 60.0);
+        }
+        assert_eq!(pace.speed(), 0.0);
+        pace.note(DVec3::X * 50.0, 1.0 / 60.0);
+        pace.note(DVec3::X * 50.0, 1.0 / 60.0);
+        assert_eq!(pace.speed(), 0.0);
     }
 }

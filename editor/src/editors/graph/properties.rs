@@ -9,6 +9,7 @@ use pulsar_reflection::{
 use serde_json::{json, Value};
 use skeletal_assets::anim_graph::catalogue::{node_def, GraphKind, ParamType, PropDef, PropKind};
 use skeletal_assets::anim_graph::rule::{RuleSource, SimpleRule, COMPARISONS};
+use skeletal_assets::anim_graph::Motion;
 use ui::button::{Button, ButtonVariants};
 use ui::{ActiveTheme, IconName, Sizable};
 
@@ -697,6 +698,34 @@ impl GraphEditor {
                 )
             });
             rows.push(ui.row("Slider range", ends.into(), cx));
+        }
+        if p.ty == ParamType::Float {
+            let options = [
+                (None, "Scripts"),
+                (Some(Motion::Speed), "How fast it moves (cm/s)"),
+                (Some(Motion::Direction), "Which way it moves (degrees)"),
+            ];
+            let (name, now) = (name.to_string(), p.follows);
+            let label = options.iter().find(|(follows, _)| *follows == now);
+            let source = ui.choice(
+                "parameter-follows",
+                label.map_or("", |(_, label)| label),
+                move |_, _| {
+                    let item = |&(follows, label): &(Option<Motion>, &'static str)| {
+                        let name = name.clone();
+                        Item::new(label, move |e: &mut Self, w, cx| {
+                            edit(e, w, cx, |m| {
+                                m.set_parameter_follows(&name, follows);
+                                Ok(())
+                            });
+                        })
+                        .checked(follows == now)
+                    };
+                    options.iter().map(item).collect()
+                },
+                cx,
+            );
+            rows.push(ui.row("Filled by", vec![source], cx));
         }
         let about = name.to_string();
         let note = ui.text(

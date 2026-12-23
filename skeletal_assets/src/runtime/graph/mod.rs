@@ -15,6 +15,7 @@ use std::sync::Arc;
 use glam::Vec3;
 
 use crate::anim_graph::catalogue::{GraphKind, ParamType};
+use crate::anim_graph::Motion;
 use crate::diagnostics::Diagnostic;
 use crate::montage::BlendCurve;
 
@@ -100,6 +101,8 @@ pub struct ParamDef {
     pub name: String,
     pub ty: ParamType,
     pub default: Value,
+    /// The movement it follows until something sets it.
+    pub follows: Option<Motion>,
 }
 
 /// Current parameter values of one instance, indexed like the graph's `params`.
@@ -425,6 +428,8 @@ pub struct PlaybackSpan {
     /// Contribution weight of the producing node.
     pub weight: f32,
     pub origin: SpanOrigin,
+    /// The clip plays with left and right swapped.
+    pub mirrored: bool,
     /// For a Montage segment that continues across its loop seam: the `(clip_start, clip_end)`
     /// window it loops over. A span that starts at the window start right after one that ended at
     /// its end is the same run, not a jump.

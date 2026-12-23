@@ -39,6 +39,17 @@ const POLICY: VersionPolicy = VersionPolicy {
     unversioned_as: Some(1),
 };
 
+/// How the character moves, as a number a parameter can follow on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    /// How fast it goes over the ground, cm/s.
+    Speed,
+    /// Which way it goes, in degrees from the way it faces: 90 to its right,
+    /// -90 to its left. It stays as it was while the character stands.
+    Direction,
+}
+
 /// A named, typed value the component sets and nodes read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GraphParameter {
@@ -52,6 +63,9 @@ pub struct GraphParameter {
     /// The values worth trying: what a preview's slider spans. Not a limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<[f32; 2]>,
+    /// The movement it follows until something sets it. Only a float has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<Motion>,
 }
 
 impl GraphParameter {
@@ -63,6 +77,7 @@ impl GraphParameter {
             default: ty.default_value(),
             description: String::new(),
             range: None,
+            follows: None,
         }
     }
 }
