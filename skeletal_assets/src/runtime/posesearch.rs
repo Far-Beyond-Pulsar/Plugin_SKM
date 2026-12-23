@@ -15,6 +15,7 @@ use crate::pose_db::{ChannelKind, Normalization, PoseDbAsset, SearchSettings, Ti
 
 use super::clip::CompiledClip;
 use super::pose::{BoneTransform, Curves, Pose, RootMotion, RuntimeSkeleton};
+use super::pose_tree::{PoseTree, Visit};
 
 /// A clip the database indexes, after blend-space sources are expanded.
 #[derive(Clone, Debug)]
@@ -190,6 +191,8 @@ pub struct PoseIndex {
     pub features: Vec<f32>,
     pub mean: Vec<f32>,
     pub inv_std: Vec<f32>,
+    /// The entries grouped by likeness, for [`Self::search`].
+    tree: PoseTree,
 }
 
 /// One frame's pose-derived feature inputs, all in the root bone's frame.
@@ -418,28 +421,45 @@ impl PoseIndex {
             )
             .repair("Check source exclusions and the sampling end margin")]);
         }
+        Ok(Self::from_features(spans, entries, features))
+    }
+
+    /// The index of `entries`, one row of `features` each. Entries of one clip
+    /// are together and in time order.
+    pub fn from_features(
+        spans: Vec<ChannelSpan>,
+        entries: Vec<IndexEntry>,
+        features: Vec<f32>,
+    ) -> Self {
+        let dims: usize = spans.iter().map(|s| s.len).sum();
         let n = entries.len();
         let (mut mean, mut inv_std) = (vec![0.0f32; dims], vec![1.0f32; dims]);
-        for span in spans.iter().filter(|s| s.standardize) {
+        let mut unit = vec![1.0f32; dims];
+        for span in &spans {
             for d in span.start..span.start + span.len {
-                let m = (0..n).map(|e| features[e * dims + d] as f64).sum::<f64>() / n as f64;
-                let var = (0..n)
-                    .map(|e| (features[e * dims + d] as f64 - m).powi(2))
-                    .sum::<f64>()
-                    / n as f64;
-                mean[d] = m as f32;
-                let sd = var.sqrt() as f32;
-                inv_std[d] = if sd > 1e-6 { 1.0 / sd } else { 1.0 };
+                if span.standardize {
+                    let m = (0..n).map(|e| features[e * dims + d] as f64).sum::<f64>() / n as f64;
+                    let var = (0..n)
+                        .map(|e| (features[e * dims + d] as f64 - m).powi(2))
+                        .sum::<f64>()
+                        / n as f64;
+                    mean[d] = m as f32;
+                    let sd = var.sqrt() as f32;
+                    inv_std[d] = if sd > 1e-6 { 1.0 / sd } else { 1.0 };
+                }
+                unit[d] = inv_std[d] / (span.len as f32).sqrt();
             }
         }
-        Ok(Self {
+        let tree = PoseTree::build(&features, dims, &unit);
+        Self {
             spans,
             dims,
             entries,
             features,
             mean,
             inv_std,
-        })
+            tree,
+        }
     }
 
     fn clip_features(
@@ -611,16 +631,23 @@ impl PoseIndex {
         }
     }
 
+    /// What a squared difference of each feature adds to a cost.
+    fn scale(&self) -> Vec<f32> {
+        let mut scale = vec![0.0; self.dims];
+        for s in &self.spans {
+            let own = s.start..s.start + s.len;
+            for (k, inv_std) in scale[own.clone()].iter_mut().zip(&self.inv_std[own]) {
+                let unit = if s.standardize { *inv_std } else { 1.0 };
+                *k = unit * unit * s.weight / s.len as f32;
+            }
+        }
+        scale
+    }
+
     /// What every entry costs against `query`, in entry order, bias included.
     pub fn costs(&self, clips: &[SearchClip], query: &[f32], out: &mut Vec<f32>) {
         out.clear();
-        let mut scale = vec![0.0; self.dims];
-        for s in &self.spans {
-            for d in s.start..s.start + s.len {
-                let unit = if s.standardize { self.inv_std[d] } else { 1.0 };
-                scale[d] = unit * unit * s.weight / s.len as f32;
-            }
-        }
+        let scale = self.scale();
         let rows = self.features.chunks_exact(self.dims.max(1));
         out.extend(self.entries.iter().zip(rows).map(|(entry, row)| {
             let parts = row.iter().zip(query).zip(&scale);
@@ -631,13 +658,19 @@ impl PoseIndex {
 
     /// Cost of one entry against `query`, with the contribution of each channel.
     pub fn cost(&self, entry: usize, query: &[f32]) -> (f32, Vec<f32>) {
+        let per: Vec<f32> = self.channel_costs(entry, query).collect();
+        (per.iter().fold(0.0, |total, c| total + c), per)
+    }
+
+    fn channel_costs<'a>(
+        &'a self,
+        entry: usize,
+        query: &'a [f32],
+    ) -> impl Iterator<Item = f32> + 'a {
         let row = &self.features[entry * self.dims..(entry + 1) * self.dims];
-        let mut per = Vec::with_capacity(self.spans.len());
-        let mut total = 0.0;
-        for s in &self.spans {
+        self.spans.iter().map(move |s| {
             if s.len == 0 {
-                per.push(0.0);
-                continue;
+                return 0.0;
             }
             let mut sum = 0.0;
             for d in s.start..s.start + s.len {
@@ -645,11 +678,26 @@ impl PoseIndex {
                     - self.normalised(d, query[d], s.standardize);
                 sum += diff * diff;
             }
-            let c = s.weight * sum / s.len as f32;
-            per.push(c);
-            total += c;
-        }
-        (total, per)
+            s.weight * sum / s.len as f32
+        })
+    }
+
+    /// The entry of `clip` nearest to `time`; the earlier one if two are.
+    fn entry_at(&self, clip: u32, time: f32) -> Option<usize> {
+        let first = self.entries.partition_point(|e| e.clip < clip);
+        let own = &self.entries[first..];
+        let own = &own[..own.partition_point(|e| e.clip == clip)];
+        let after = own.partition_point(|e| e.time < time);
+        let before = after.checked_sub(1).map(|i| {
+            // The first of those with that time.
+            own.partition_point(|e| e.time < own[i].time)
+        });
+        let gap = |i: usize| (own[i].time - time).abs();
+        let nearest = match before {
+            Some(i) if after == own.len() || gap(i) <= gap(after) => i,
+            _ => after,
+        };
+        (nearest < own.len()).then_some(first + nearest)
     }
 
     /// Best matches for `query`. `current` is the `(clip, time)` being played:
@@ -666,32 +714,27 @@ impl PoseIndex {
         if self.entries.is_empty() || query.len() != self.dims {
             return None;
         }
-        let continuing = current.and_then(|(clip, time)| {
-            self.entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.clip == clip)
-                .min_by(|a, b| {
-                    (a.1.time - time)
-                        .abs()
-                        .total_cmp(&(b.1.time - time).abs())
-                        .then(a.0.cmp(&b.0))
-                })
-                .map(|(i, _)| i)
-        });
-        let mut scored: Vec<(f32, usize, Vec<f32>)> = Vec::with_capacity(self.entries.len());
-        for i in 0..self.entries.len() {
-            let (mut c, per) = self.cost(i, query);
-            c += clips[self.entries[i].clip as usize].cost_bias;
-            if continuing == Some(i) {
-                c = (c * (1.0 - node_bias.clamp(0.0, 1.0))
-                    - settings.continuing_pose_bias.max(0.0))
-                .max(0.0);
-            }
-            scored.push((c, i, per));
+        let continuing = current.and_then(|(clip, time)| self.entry_at(clip, time));
+        let mut best = Best {
+            index: self,
+            clips,
+            query,
+            continuing,
+            keep: settings.candidate_count.max(1) as usize,
+            least_bias: clips.iter().map(|c| c.cost_bias).reduce(f32::min)?,
+            found: Vec::new(),
+        };
+        // The pose already playing is usually close, which rules out most
+        // groups from the start.
+        if let Some(entry) = continuing {
+            let c = best.cost(entry);
+            let c = c * (1.0 - node_bias.clamp(0.0, 1.0)) - settings.continuing_pose_bias.max(0.0);
+            best.offer(c.max(0.0), entry);
         }
-        scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let (cost, entry, breakdown) = scored[0].clone();
+        self.tree
+            .search(&self.features, query, &self.scale(), &mut best);
+        let candidates = best.found;
+        let &(entry, cost) = candidates.first()?;
         let e = self.entries[entry];
         Some(SearchResult {
             entry,
@@ -702,18 +745,14 @@ impl PoseIndex {
             breakdown: self
                 .spans
                 .iter()
-                .zip(breakdown)
+                .zip(self.channel_costs(entry, query))
                 .map(|(s, c)| ChannelCost {
                     channel: s.name.clone(),
                     cost: c,
                 })
                 .collect(),
             continuing: continuing == Some(entry),
-            candidates: scored
-                .iter()
-                .take(settings.candidate_count.max(1) as usize)
-                .map(|(c, i, _)| (*i, *c))
-                .collect(),
+            candidates,
         })
     }
 
@@ -729,6 +768,9 @@ impl PoseIndex {
         }
         for v in self.features.iter().chain(&self.mean).chain(&self.inv_std) {
             out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &i in self.tree.order() {
+            put32(&mut out, i);
         }
         out
     }
@@ -750,7 +792,7 @@ impl PoseIndex {
         };
         let dims = u32_at(0)? as usize;
         let n = u32_at(4)? as usize;
-        if dims != want_dims || bytes.len() != 8 + n * 8 + (n * dims + 2 * dims) * 4 {
+        if dims != want_dims || bytes.len() != 8 + n * 8 + (n * dims + 2 * dims) * 4 + n * 4 {
             return None;
         }
         let mut o = 8;
@@ -772,6 +814,14 @@ impl PoseIndex {
         let features = take(n * dims)?;
         let mean = take(dims)?;
         let inv_std = take(dims)?;
+        let order: Vec<u32> = (0..n).map(|i| u32_at(o + i * 4)).collect::<Option<_>>()?;
+        let mut seen = vec![false; n];
+        for &i in &order {
+            if std::mem::replace(seen.get_mut(i as usize)?, true) {
+                return None;
+            }
+        }
+        let tree = PoseTree::from_order(order, &features, dims);
         Some(Self {
             spans,
             dims,
@@ -779,7 +829,59 @@ impl PoseIndex {
             features,
             mean,
             inv_std,
+            tree,
         })
+    }
+}
+
+/// The best entries met so far during a search.
+struct Best<'a> {
+    index: &'a PoseIndex,
+    clips: &'a [SearchClip],
+    query: &'a [f32],
+    /// Already offered, at its discount.
+    continuing: Option<usize>,
+    keep: usize,
+    least_bias: f32,
+    /// `(entry, cost)`, best first, the lower entry first among equals.
+    found: Vec<(usize, f32)>,
+}
+
+impl Best<'_> {
+    fn cost(&self, entry: usize) -> f32 {
+        let clip = self.index.entries[entry].clip as usize;
+        let costs = self.index.channel_costs(entry, self.query);
+        costs.fold(0.0, |total, c| total + c) + self.clips[clip].cost_bias
+    }
+
+    fn offer(&mut self, cost: f32, entry: usize) {
+        let at = self
+            .found
+            .partition_point(|&(i, c)| c.total_cmp(&cost).then(i.cmp(&entry)).is_lt());
+        if at < self.keep {
+            self.found.truncate(self.keep - 1);
+            self.found.insert(at, (entry, cost));
+        }
+    }
+}
+
+impl Visit for Best<'_> {
+    fn limit(&self) -> f32 {
+        match self.found.last() {
+            Some(&(_, worst)) if self.found.len() == self.keep => {
+                let room = worst - self.least_bias;
+                // The tree adds up in another order than `cost` does, so what is
+                // equal but for rounding is let through and measured properly.
+                room + 1e-4 * room.abs() + 1e-6 * (1.0 + worst.abs() + self.least_bias.abs())
+            }
+            _ => f32::INFINITY,
+        }
+    }
+
+    fn pose(&mut self, entry: usize) {
+        if self.continuing != Some(entry) {
+            self.offer(self.cost(entry), entry);
+        }
     }
 }
 
@@ -980,6 +1082,137 @@ mod tests {
             idx.search(&twin, &q0, None, 0.0, &db.search).unwrap().clip,
             0
         );
+    }
+
+    /// What `search` must answer, found by measuring every entry.
+    fn full_scan(
+        index: &PoseIndex,
+        clips: &[SearchClip],
+        query: &[f32],
+        current: Option<(u32, f32)>,
+        node_bias: f32,
+        settings: &SearchSettings,
+    ) -> Vec<(usize, f32)> {
+        let gap = |i: usize, t: f32| (index.entries[i].time - t).abs();
+        let continuing = current.and_then(|(clip, t)| {
+            (0..index.entries.len())
+                .filter(|&i| index.entries[i].clip == clip)
+                .min_by(|&a, &b| gap(a, t).total_cmp(&gap(b, t)).then(a.cmp(&b)))
+        });
+        let mut all: Vec<(usize, f32)> = (0..index.entries.len())
+            .map(|i| {
+                let c = index.cost(i, query).0 + clips[index.entries[i].clip as usize].cost_bias;
+                if continuing != Some(i) {
+                    return (i, c);
+                }
+                let c = c * (1.0 - node_bias) - settings.continuing_pose_bias;
+                (i, c.max(0.0))
+            })
+            .collect();
+        all.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        all.truncate(settings.candidate_count as usize);
+        all
+    }
+
+    #[test]
+    fn the_search_answers_exactly_what_measuring_every_pose_would() {
+        let (_, base, _) = setup();
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let (mut asked, mut stayed) = (0, 0);
+        for case in 0..60 {
+            // Channels of awkward sizes, some unweighted, some not standardised.
+            let mut spans: Vec<ChannelSpan> = Vec::new();
+            let mut dims = 0;
+            for c in 0..1 + case % 7 {
+                let len = [3, 1, 4, 0, 27, 3, 6][(c + case) % 7];
+                spans.push(ChannelSpan {
+                    name: c.to_string(),
+                    start: dims,
+                    len,
+                    weight: [1.0, 0.3, 4.0, 0.0][(c + case / 7) % 4],
+                    standardize: (c + case) % 3 != 0,
+                });
+                dims += len;
+            }
+            let clips: Vec<SearchClip> = (0..5)
+                .map(|i| SearchClip {
+                    cost_bias: if case % 2 == 0 { 0.0 } else { random() - 0.5 },
+                    ..base[i % 2].clone()
+                })
+                .collect();
+            // Motion that drifts, with stretches that repeat exactly.
+            let count: usize = [1, 15, 16, 17, 65, 700, 1500][case % 7];
+            let (mut entries, mut features) = (Vec::new(), Vec::new());
+            let mut at: Vec<f32> = (0..dims).map(|_| random() * 4.0).collect();
+            for i in 0..count {
+                entries.push(IndexEntry {
+                    clip: (i * 5 / count) as u32,
+                    time: i as f32 / 30.0,
+                });
+                if i % 40 > 5 {
+                    at.iter_mut().for_each(|v| *v += (random() - 0.5) * 0.3);
+                }
+                features.extend_from_slice(&at);
+            }
+            let index = PoseIndex::from_features(spans, entries, features);
+            for ask in 0..40 {
+                let from = (random() * count as f32) as usize;
+                let mut query = index.features[from * dims..(from + 1) * dims].to_vec();
+                let far = [0.0, 0.1, 3.0][ask % 3];
+                query.iter_mut().for_each(|v| *v += (random() - 0.5) * far);
+                if ask == 39 && dims > 0 {
+                    query[0] = f32::NAN;
+                }
+                let current = (ask % 4 != 0).then(|| {
+                    let near = index.entries[from];
+                    (near.clip, near.time + (random() - 0.5) * 0.2)
+                });
+                let node_bias = [0.0, 0.2, 1.0][ask % 3];
+                let settings = SearchSettings {
+                    candidate_count: [1, 1, 5, 4000][ask % 4],
+                    continuing_pose_bias: [0.0, 0.05][ask % 2],
+                    ..SearchSettings::default()
+                };
+                let want = full_scan(&index, &clips, &query, current, node_bias, &settings);
+                let got = index
+                    .search(&clips, &query, current, node_bias, &settings)
+                    .unwrap();
+                let bits = |v: &[(usize, f32)]| -> Vec<(usize, u32)> {
+                    v.iter().map(|&(i, c)| (i, c.to_bits())).collect()
+                };
+                assert_eq!(bits(&got.candidates), bits(&want), "case {case}, {ask}");
+                assert_eq!((got.entry, got.cost.to_bits()), bits(&want)[0]);
+                asked += 1;
+                stayed += got.continuing as usize;
+            }
+        }
+        assert!(asked == 2400 && stayed > 50, "{stayed} of {asked} stayed");
+    }
+
+    #[test]
+    fn a_damaged_index_file_is_refused() {
+        let (skel, clips, db) = setup();
+        let index = PoseIndex::build(&db, &skel, &clips, None).unwrap();
+        let good = index.to_payload();
+        let last = good.len() - 4;
+        for bad in [0u32, 9999] {
+            let mut bytes = good.clone();
+            bytes[last..].copy_from_slice(&bad.to_le_bytes());
+            // A pose twice (another then never found), or one that is not there.
+            let twice = bytes[last - 4 * 13..last]
+                .chunks(4)
+                .any(|c| c == bad.to_le_bytes());
+            assert_eq!(
+                PoseIndex::from_payload(&db, &bytes).is_none(),
+                twice || bad == 9999
+            );
+        }
     }
 
     #[test]

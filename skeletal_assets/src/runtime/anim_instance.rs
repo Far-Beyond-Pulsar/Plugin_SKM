@@ -93,6 +93,7 @@ pub struct AnimInstance {
     accumulator: f32,
     /// `false` keeps the root bone's motion in the pose (`NoRootMotionExtraction`).
     extract_root_motion: bool,
+    search_turn: u32,
     pub report: UpdateReport,
 }
 
@@ -122,8 +123,16 @@ impl AnimInstance {
             previous: bind,
             accumulator: 0.0,
             extract_root_motion: true,
+            search_turn: 0,
             report: UpdateReport::default(),
         }
+    }
+
+    /// Which of many characters this is. Those with different turns repeat
+    /// their Pose Searches in different frames, so a crowd that starts together
+    /// does not search together.
+    pub fn set_search_turn(&mut self, turn: u32) {
+        self.search_turn = turn;
     }
 
     pub fn skeleton(&self) -> &Arc<RuntimeSkeleton> {
@@ -379,6 +388,7 @@ impl AnimInstance {
                 next_uid: &mut self.next_uid,
                 quiet,
                 root_motion_in_pose: !self.extract_root_motion,
+                search_turn: self.search_turn,
             };
             root.update(&mut env, 1.0);
             if !env.sync.is_empty() {
