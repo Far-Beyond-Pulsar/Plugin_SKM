@@ -510,6 +510,8 @@ pub struct Env<'a> {
     pub quiet: bool,
     /// `NoRootMotionExtraction`: the root bone's motion stays in the pose.
     pub root_motion_in_pose: bool,
+    /// See `AnimInstance::set_search_turn`.
+    pub search_turn: u32,
 }
 
 #[cfg(test)]
