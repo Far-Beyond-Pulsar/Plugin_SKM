@@ -2,8 +2,7 @@
 //! What one Pose Search query costs in databases of growing length, beside
 //! measuring every pose. The motion is generated: gaits of drifting speed,
 //! turn and style, 30 poses a second, in the features of a usual database
-//! (feet, pelvis, and the path at three moments). Recorded motion is more
-//! varied, and its searches take a few times longer.
+//! (feet, pelvis, and the path at three moments).
 use skeletal_assets::animation::AnimationClip;
 use skeletal_assets::assets::AnimSeqAsset;
 use skeletal_assets::math::Transform;
