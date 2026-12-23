@@ -9,8 +9,9 @@ use pulsar_scene_model::components::{Transform, TransformValue};
 use pulsar_scene_model::motion::Course;
 use pulsar_scenedb::{Entity, World};
 use serde_json::json;
-use skeletal_assets::anim_graph::AnimationGraphAsset;
 use skeletal_assets::anim_graph::builder::GraphBuilder;
+use skeletal_assets::anim_graph::catalogue::ParamType;
+use skeletal_assets::anim_graph::{AnimationGraphAsset, GraphParameter, Motion};
 use skeletal_assets::animation::{AnimationClip, BoneTrack, Keyframe};
 use skeletal_assets::assets::AnimSeqAsset;
 use skeletal_assets::ids::SkeletonId;
@@ -18,6 +19,7 @@ use skeletal_assets::math::{Transform as AssetTransform, Vec3 as AssetVec3};
 use skeletal_assets::pose_db::{
     ChannelKind, FeatureChannel, Normalization, PoseDbAsset, PoseDbSource, PoseSource,
 };
+use skeletal_assets::runtime::graph::Value as Parameter;
 use skeletal_assets::runtime::graph::compile::compile_graph;
 
 const TICK: f32 = 1.0 / 60.0;
@@ -179,6 +181,69 @@ fn a_search_finds_the_motion_that_goes_where_the_mover_goes() {
     assert!(clip == STOP && (1.5..2.0).contains(&at), "{clip} at {at}");
     // What was said once is not believed for ever.
     assert_eq!(walk(&mut world, 0.1, 2.0, None).0, AHEAD);
+}
+
+#[test]
+fn a_parameter_follows_how_its_character_moves_until_it_is_set() {
+    let rig = rig();
+    let mut asset = AnimationGraphAsset::default();
+    let skeleton = SkeletonId::parse(rig.skeleton.id.as_str()).unwrap();
+    asset.skeleton = Some(skeleton.to_ref());
+    let follows = |name: &str, motion| GraphParameter {
+        follows: Some(motion),
+        ..GraphParameter::new(name, ParamType::Float)
+    };
+    asset.parameters = vec![
+        follows("Speed", Motion::Speed),
+        follows("Way", Motion::Direction),
+    ];
+    let mut b = GraphBuilder::new("main", &[]);
+    b.node("out", "anim.output_pose", &[]);
+    b.node("bind", "anim.reference_pose", &[]);
+    b.wire("bind", "out", "pose");
+    asset.main = b.into_graph();
+    let out = compile_graph(&asset, &rig.source);
+    let graph = out
+        .graph
+        .unwrap_or_else(|| panic!("{:#?}", out.diagnostics));
+    let mut world = World::new();
+    // It looks along -z and is moved to its right, its mesh turned to look
+    // the same way.
+    let mover = object(&mut world, DVec3::ZERO, 0.0);
+    let mesh = object(&mut world, DVec3::NEG_Y, 180.0);
+    world.insert(mesh, Parent(mover));
+    let player = component(&rig, &graph);
+    let instance = pulsar_world_registry::attach_value(&mut world, mesh, player).unwrap();
+    let mut x = 0.0;
+    let mut walk = |world: &mut World, speed: f64| {
+        for _ in 0..60 {
+            x += speed * f64::from(TICK);
+            let mut at = world.get_mut::<Transform>(mover).unwrap();
+            at.get_mut().position[0] = x;
+            drop(at);
+            run_animation_phase(world, TICK);
+        }
+        let player = world.get::<AnimationComponent>(instance).unwrap();
+        ["Speed", "Way"].map(
+            |name| match player.animation().unwrap().parameter(name).cloned() {
+                Some(Parameter::Float(value)) => value,
+                other => panic!("{name}: {other:?}"),
+            },
+        )
+    };
+    let [speed, way] = walk(&mut world, 1.5);
+    assert!((speed - 150.0).abs() < 3.0 && (way - 90.0).abs() < 1.0);
+    // It stands as it went.
+    let [speed, way] = walk(&mut world, 0.0);
+    assert!(speed == 0.0 && (way - 90.0).abs() < 1.0, "{speed}, {way}");
+    // Who sets one has it.
+    let mut player = world.get_mut::<AnimationComponent>(instance).unwrap();
+    player
+        .set_animation_parameter("Speed", Parameter::Float(7.0))
+        .unwrap();
+    drop(player);
+    let [speed, way] = walk(&mut world, -1.5);
+    assert!(speed == 7.0 && (way + 90.0).abs() < 1.0, "{speed}, {way}");
 }
 
 #[test]

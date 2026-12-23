@@ -11,6 +11,7 @@ use std::sync::Arc;
 use glam::Mat4;
 
 use crate::anim_graph::catalogue::{GraphKind, ParamType};
+use crate::anim_graph::Motion;
 use crate::diagnostics::Diagnostic;
 
 use super::clip::{wrap_position, CompiledClip};
@@ -22,7 +23,7 @@ use super::graph::{
 };
 use super::montage::{CompiledMontage, MontageEvent, MontageHandle, MontageSet, PlayRefused};
 use super::pose::{Curves, Pose, RootMotion, RuntimeSkeleton};
-use super::trajectory::Track;
+use super::trajectory::{Pace, Stand, Track};
 
 /// How a call to [`AnimInstance::advance`] treats time.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,6 +87,10 @@ pub struct AnimInstance {
     root: Option<GraphInstance>,
     params: ParamValues,
     param_defs: Vec<ParamDef>,
+    /// The parameters that follow how the character moves: those of the graph
+    /// that do, without the ones that were set.
+    following: Vec<(usize, Motion)>,
+    pace: Pace,
     pub montages: MontageSet,
     sync: SyncRegistry,
     next_uid: u64,
@@ -123,6 +128,8 @@ impl AnimInstance {
             root: None,
             params: ParamValues::default(),
             param_defs: Vec::new(),
+            following: Vec::new(),
+            pace: Pace::default(),
             montages: MontageSet::default(),
             sync: SyncRegistry::default(),
             next_uid: 1,
@@ -186,6 +193,15 @@ impl AnimInstance {
                 }
             }
         }
+        // What was set stays set.
+        let was_set: Vec<&str> = (self.param_defs.iter().enumerate())
+            .filter(|(i, d)| d.follows.is_some() && !self.following.iter().any(|(f, _)| f == i))
+            .map(|(_, d)| d.name.as_str())
+            .collect();
+        self.following = (graph.params.iter().enumerate())
+            .filter(|(_, d)| !was_set.contains(&d.name.as_str()))
+            .filter_map(|(i, d)| Some((i, d.follows?)))
+            .collect();
         let mut root = GraphInstance::new(graph.main.clone(), &mut self.next_uid);
         if let Some(old) = self.root.take() {
             root.adopt(old);
@@ -203,6 +219,7 @@ impl AnimInstance {
         self.root = None;
         self.params = ParamValues::default();
         self.param_defs.clear();
+        self.following.clear();
         self.montages.cancel_all();
         self.sync.clear();
         let bind = Arc::new(self.skeleton.bind_pose());
@@ -245,7 +262,8 @@ impl AnimInstance {
     }
 
     /// Write a parameter. The type must match the declaration exactly and the
-    /// value must be finite. The graph reads it on its next update.
+    /// value must be finite. The graph reads it on its next update. One that
+    /// followed how the character moves is the caller's from now on.
     pub fn set_parameter(&mut self, name: &str, value: Value) -> Result<(), ParamError> {
         let i = self
             .param_defs
@@ -268,7 +286,28 @@ impl AnimInstance {
             return Err(ParamError::NotFinite(name.to_string()));
         }
         self.params.values[i] = value;
+        self.following.retain(|&(followed, _)| followed != i);
         Ok(())
+    }
+
+    /// Whether any parameter follows how the character moves.
+    pub fn follows_motion(&self) -> bool {
+        !self.following.is_empty()
+    }
+
+    /// The character stands here, `seconds` after it was last said: fill the
+    /// parameters that follow how it moves.
+    pub fn follow_motion(&mut self, stand: Stand, seconds: f32) {
+        self.pace.note(stand.at, seconds);
+        for &(i, motion) in &self.following {
+            let value = match motion {
+                Motion::Speed => Some(self.pace.speed() * 100.0),
+                Motion::Direction => self.pace.direction(stand.rotation),
+            };
+            if let Some(value) = value {
+                self.params.values[i] = Value::Float(value);
+            }
+        }
     }
 
     pub fn set_float(&mut self, name: &str, v: f32) -> Result<(), ParamError> {

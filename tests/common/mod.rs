@@ -14,7 +14,8 @@ use pulsar_reflection::{
 };
 use serde_json::json;
 use skeletal_assets::anim_graph::builder::GraphBuilder;
-use skeletal_assets::anim_graph::AnimationGraphAsset;
+use skeletal_assets::anim_graph::catalogue::ParamType;
+use skeletal_assets::anim_graph::{AnimationGraphAsset, GraphParameter, Motion};
 use skeletal_assets::animation::{AnimationClip, BoneTrack, Keyframe};
 use skeletal_assets::assets::{AnimSeqAsset, SkeletonAsset};
 use skeletal_assets::math::{Transform as AssetTransform, Vec3 as AssetVec3};
@@ -138,6 +139,10 @@ pub fn open_project_of(bones: usize) -> Project {
     b.node("slot", "anim.slot", &[("slot", json!("Body"))]);
     b.wire("p", "slot", "source").wire("slot", "out", "pose");
     graph.main = b.into_graph();
+    graph.parameters.push(GraphParameter {
+        follows: Some(Motion::Speed),
+        ..GraphParameter::new("Speed", ParamType::Float)
+    });
     let graph_id = graph.id.as_str().to_string();
     let graph_path = write("locomotion.animgraph", graph.to_text().unwrap());
     index

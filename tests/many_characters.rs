@@ -17,6 +17,9 @@ use common::{open_project_of, Game, Project, PROJECT};
 use meshes_component::components::{ShownShared, SkeletalMeshComponent};
 use pulsar_reflection::{AssetRef, SkeletonAssetKind};
 use pulsar_scenedb::{Entity, World};
+use pulsar_world_registry::pulsar_scene_model::components::{Transform, TransformValue};
+use pulsar_world_registry::pulsar_scene_model::Parent;
+use skeletal_assets::runtime::graph::Value;
 
 /// Bones of a game character without fingers and face.
 const BONES: usize = 60;
@@ -26,7 +29,12 @@ fn character(
     project: &Project,
     mesh: &Arc<skeletal_assets::skmesh::SkeletalMeshAsset>,
 ) -> Entity {
+    // On a child of what moves, as an NPC's body is.
+    let mover = world.spawn();
+    world.insert(mover, Transform::new(TransformValue::default()));
     let owner = world.spawn();
+    world.insert(owner, Transform::new(TransformValue::default()));
+    world.insert(owner, Parent(mover));
     let entity =
         pulsar_world_registry::attach_value(world, owner, SkeletalMeshComponent::default())
             .expect("the meshes plugin registers the component");
@@ -181,14 +189,20 @@ fn one_that_comes_closer_is_where_it_would_have_been() {
 fn the_cost_of_a_crowd() {
     let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
     let project = open_project_of(BONES);
+    // They walk, and the graph follows how fast.
     for (count, span) in [(1_000, None), (1_000, Some(0.03)), (10_000, Some(0.03))] {
-        let (game, _) = crowd(&project, count);
+        let (game, animators) = crowd(&project, count);
         if let Some(span) = span {
             game.with(|w| drawn_as(w, span));
         }
         let mut took: Vec<f32> = (0..180)
-            .map(|_| {
+            .map(|frame| {
                 game.with(|w| {
+                    let movers: Vec<Entity> = w.query::<&Parent>().map(|(_, p)| p.0).collect();
+                    for mover in movers {
+                        let mut at = w.get_mut::<Transform>(mover).unwrap();
+                        at.get_mut().position[0] = f64::from(frame) * 0.02;
+                    }
                     let started = std::time::Instant::now();
                     run_animation_phase(w, 1.0 / 60.0);
                     started.elapsed().as_secs_f32() * 1e3
@@ -197,6 +211,13 @@ fn the_cost_of_a_crowd() {
             .skip(120)
             .collect();
         took.sort_by(f32::total_cmp);
+        game.with(|w| {
+            let instance = animator(w, animators[0]).animation().unwrap();
+            match instance.parameter("Speed") {
+                Some(Value::Float(speed)) => assert!((speed - 120.0).abs() < 1.0, "{speed}"),
+                other => panic!("{other:?}"),
+            }
+        });
         println!(
             "{count} characters, {}: {:.2} ms median, {:.2} ms at most",
             span.map_or("each its own".into(), |s| format!("{s} of the view large")),

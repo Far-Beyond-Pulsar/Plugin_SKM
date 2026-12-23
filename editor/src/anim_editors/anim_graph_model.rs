@@ -23,7 +23,7 @@ use skeletal_assets::anim_graph::rule::{RuleSource, SimpleRule};
 use skeletal_assets::anim_graph::validate::validate;
 use skeletal_assets::anim_graph::{
     data_connection, instantiate_node, refresh_node_pins, AnimSubGraph, AnimationGraphAsset,
-    GraphParameter,
+    GraphParameter, Motion,
 };
 use skeletal_assets::diagnostics::Diagnostic;
 
@@ -1184,6 +1184,14 @@ impl AnimGraphModel {
             (true, ())
         });
         Ok(())
+    }
+
+    pub fn set_parameter_follows(&mut self, name: &str, follows: Option<Motion>) {
+        self.doc.apply("Set what fills a parameter", |a| {
+            if let Some(p) = a.parameters.iter_mut().find(|p| p.name == name) {
+                p.follows = follows;
+            }
+        });
     }
 
     pub fn set_parameter_note(&mut self, name: &str, note: &str) {

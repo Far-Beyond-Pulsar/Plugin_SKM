@@ -495,6 +495,23 @@ impl AnimationComponent {
         self.advance(delta_seconds);
     }
 
+    /// Whether its graph has parameters that follow how its character moves.
+    pub(crate) fn follows_motion(&self) -> bool {
+        let instance = self.anim.instance.as_ref();
+        instance.is_some_and(|instance| instance.follows_motion())
+    }
+
+    /// Its character stands here, `seconds` after it was last said.
+    pub(crate) fn follow_motion(
+        &mut self,
+        stand: skeletal_assets::runtime::trajectory::Stand,
+        seconds: f32,
+    ) {
+        if let Some(instance) = self.anim.instance.as_mut() {
+            instance.follow_motion(stand, seconds);
+        }
+    }
+
     /// The track its pose searches follow, when it takes part in this animation
     /// phase and has any.
     pub(crate) fn track_mut(&mut self) -> Option<&mut skeletal_assets::runtime::trajectory::Track> {

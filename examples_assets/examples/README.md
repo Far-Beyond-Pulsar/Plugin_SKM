@@ -29,7 +29,7 @@ it is a note the engine ignores and the editors keep when they save. The
 | `blend_spaces/` | `humanoid_strafe.blendspace` | Blend Space | 2D by direction (wrapping) and speed |
 | `montages/` | `sword_slash.montage` | Animation Montage | a masked upper-body slot track, sections that chain, blend in and out, notifies |
 | `montages/` | `wave_twice.montage` | Animation Montage | an inline mask, a trimmed clip looped twice, overlap interruption |
-| `animation_graphs/` | `humanoid_locomotion.animgraph` | Animation Graph | a state machine (Idle, Locomotion, Jump) with transition rules driven by parameters, then a slot for montages |
+| `animation_graphs/` | `humanoid_locomotion.animgraph` | Animation Graph | a state machine (Idle, Locomotion, Jump) with transition rules driven by parameters, then a slot for montages; its `Speed` follows how fast the character moves |
 | `animation_graphs/` | `humanoid_upper_body_layer.animgraph` | Animation Graph | a layered blend per bone through a skeleton mask |
 | `ik_rigs/` | `humanoid.ikrig` | IK Rig | chains, goals, two-bone and FABRIK solvers, joint limits |
 | `ik_rigs/` | `stylized.ikrig` | IK Rig | the same chain names on a different skeleton |

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use glam::Vec3;
 
 use crate::anim_graph::catalogue::{GraphKind, ParamType};
+use crate::anim_graph::Motion;
 use crate::diagnostics::Diagnostic;
 use crate::montage::BlendCurve;
 
@@ -100,6 +101,8 @@ pub struct ParamDef {
     pub name: String,
     pub ty: ParamType,
     pub default: Value,
+    /// The movement it follows until something sets it.
+    pub follows: Option<Motion>,
 }
 
 /// Current parameter values of one instance, indexed like the graph's `params`.

@@ -25,6 +25,7 @@ use pulsar_events::{
 use pulsar_scenedb::{Entity, World};
 use rayon::prelude::*;
 use skeletal_assets::notifies::{AnimationNotify, NotifyField, NotifyTarget, NotifyValue};
+use skeletal_assets::runtime::trajectory::Stand;
 
 pub(super) fn load_sequence_for_events(path: &std::path::Path) -> Result<AnimSeqAsset, String> {
     let text = skeletal_assets::assets::read_text(path).map_err(|e| e.to_string())?;
@@ -811,6 +812,8 @@ struct Prepared {
     binding: Option<helio_component::skinning::SkinBinding>,
     /// How much of the view its largest mesh spans.
     span: Option<f32>,
+    /// Where it is, for one whose graph follows how it moves.
+    stand: Option<Stand>,
 }
 
 /// What one animator's step leaves for the world.
@@ -963,6 +966,11 @@ fn prepare(
             .filter_map(|mesh| (access.span)(world, *mesh))
             .reduce(f32::max)
     });
+    let player = world.get::<AnimationComponent>(instance);
+    let follows = live && player.is_some_and(|player| player.follows_motion());
+    let stand = link
+        .filter(|_| follows)
+        .and_then(|(_, owner)| course::stand(world, owner));
     Prepared {
         instance,
         owner: link.map(|(_, owner)| owner),
@@ -970,6 +978,7 @@ fn prepare(
         driven,
         binding,
         span,
+        stand,
     }
 }
 
@@ -992,6 +1001,9 @@ impl AnimationComponent {
         let mut moved = None;
         if prepared.live {
             self.plan_share(prepared.span, threshold);
+            if let Some(stand) = prepared.stand {
+                self.follow_motion(stand, seconds);
+            }
             // a failed suffix is retried in the next AfterScripts publication phase.
             self.animation_phase_step(seconds);
             self.find_shared(shared);
