@@ -25,7 +25,7 @@ const TURN: f32 = 9.0;
 const CREEP: f32 = 0.2;
 
 /// Where whoever moves a character says it takes it, in the world.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Heading {
     /// What it goes through next, nearest first. It stops at the last.
     pub way: Vec<DVec3>,
@@ -36,6 +36,21 @@ pub struct Heading {
     /// goes.
     pub front: Vec3,
     pub faces: Option<Vec3>,
+    /// Away from the ground there: it turns about this.
+    pub up: Vec3,
+}
+
+impl Default for Heading {
+    fn default() -> Self {
+        Self {
+            way: Vec::new(),
+            speed: 0.0,
+            acceleration: 0.0,
+            front: Vec3::ZERO,
+            faces: None,
+            up: Vec3::Y,
+        }
+    }
 }
 
 /// Where a character is.
@@ -140,8 +155,9 @@ impl Track {
             let (a, b) = (of(step as usize)?, of(step as usize + 1)?);
             let part = step.fract();
             let turned = a.turned + (b.turned - a.turned) * part as f32;
-            // Turned about the world's up, seen from the character.
-            let up = home.as_quat() * Vec3::Y;
+            // Turned about its up, seen from the character.
+            let up = self.heading.as_ref().map_or(Vec3::Y, |heading| heading.up);
+            let up = home.as_quat() * up;
             let facing = Quat::from_axis_angle(up, turned) * Vec3::Z;
             let velocity = a.velocity.lerp(b.velocity, part as f32);
             Some(seen(a.at.lerp(b.at, part), facing, velocity))
@@ -164,10 +180,12 @@ impl Track {
                 let wanted = heading.wanted(here, &mut next);
                 let most = heading.acceleration.max(0.1) * step;
                 here.velocity += (wanted - here.velocity).clamp_length_max(most);
-                let faces = heading.faces.unwrap_or(here.velocity).with_y(0.0);
+                let up = heading.up;
+                let flat = |v: Vec3| v.reject_from_normalized(up);
+                let faces = flat(heading.faces.unwrap_or(here.velocity));
                 if faces.length() > CREEP {
-                    let front = Quat::from_rotation_y(here.turned) * heading.front.with_y(0.0);
-                    let left = front.cross(faces).y.atan2(front.dot(faces));
+                    let front = Quat::from_axis_angle(up, here.turned) * flat(heading.front);
+                    let left = front.cross(faces).dot(up).atan2(front.dot(faces));
                     here.turned += left.clamp(-TURN * step, TURN * step);
                 }
             }
@@ -257,6 +275,7 @@ mod tests {
             acceleration: 20.0,
             front: Vec3::X,
             faces: None,
+            up: Vec3::Y,
         });
         let [a, b, c] = track.moments(&[0.4, 1.0, 2.5]).unwrap()[..] else {
             panic!("three moments");
@@ -273,6 +292,39 @@ mod tests {
         };
         near(d.position, b.position, 1e-4);
         near(d.facing, Vec3::Z, 0.01);
+    }
+
+    /// On the side of a planet it is the same, seen from the character.
+    #[test]
+    fn around_a_corner_on_a_planets_side() {
+        let side = DQuat::from_rotation_z(-std::f64::consts::FRAC_PI_2);
+        let seen = |turn: DQuat| {
+            let mut track = Track::default();
+            for frame in 0..=120 {
+                let level = stand(f64::from(frame) / 30.0, 5.0, std::f64::consts::FRAC_PI_2);
+                let turned = Stand {
+                    at: turn * level.at,
+                    rotation: turn * level.rotation,
+                };
+                track.note(turned, 1.0 / 60.0);
+            }
+            track.heading = Some(Heading {
+                way: [DVec3::new(5.0, 0.0, 5.0), DVec3::new(5.0, 0.0, 3.0)]
+                    .map(|p| turn * p)
+                    .to_vec(),
+                speed: 2.0,
+                acceleration: 20.0,
+                front: turn.as_quat() * Vec3::X,
+                faces: None,
+                up: turn.as_quat() * Vec3::Y,
+            });
+            track.moments(&[-0.5, 0.4, 1.0]).unwrap()
+        };
+        for (level, turned) in seen(DQuat::IDENTITY).iter().zip(seen(side)) {
+            near(turned.position, level.position, 1e-3);
+            near(turned.facing, level.facing, 1e-3);
+            near(turned.velocity, level.velocity, 1e-3);
+        }
     }
 
     #[test]
