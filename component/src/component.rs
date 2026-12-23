@@ -109,6 +109,8 @@ pub(crate) struct AnimRuntime {
     skeleton: Option<Arc<RuntimeSkeleton>>,
     skeleton_source: usize,
     key: Option<RuntimeKey>,
+    /// Its place among the world's animators, see `AnimInstance::set_search_turn`.
+    pub(crate) turn: u32,
     /// The first animation phase of this live period has run.
     started: bool,
     montages: HashMap<String, Arc<CompiledMontage>>,
