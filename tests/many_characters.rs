@@ -61,7 +61,7 @@ fn crowd(project: &Project, count: usize) -> (Game, Vec<Entity>) {
     game.tick_until("the animators draw a pose", |w| {
         animators.iter().all(|a| {
             w.get::<AnimationComponent>(*a)
-                .is_some_and(|a| a.bone_world_pose.len() == BONES)
+                .is_some_and(|a| a.loaded_graph.is_some() && a.bone_world_pose.len() == BONES)
         })
     });
     game.with(|w| {
