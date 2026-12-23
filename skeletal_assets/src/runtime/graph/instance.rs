@@ -225,6 +225,8 @@ pub struct SearchState {
     pub fade_elapsed: f32,
     pub fade_duration: f32,
     pub since_search: f32,
+    /// It has only searched once, at once.
+    pub began: bool,
     pub last_pose: Option<Arc<Pose>>,
     pub prev_pose: Option<Arc<Pose>>,
     pub used_fallback: bool,
@@ -481,7 +483,12 @@ impl GraphInstance {
                         *c = 0.0;
                     }
                 } else {
-                    st.x = super::super::blendspace::smooth(st.x, tx, dt, cfg.space.x_axis.smoothing_time);
+                    st.x = super::super::blendspace::smooth(
+                        st.x,
+                        tx,
+                        dt,
+                        cfg.space.x_axis.smoothing_time,
+                    );
                     st.y = super::super::blendspace::smooth(
                         st.y,
                         ty,
@@ -756,6 +763,7 @@ impl GraphInstance {
                         quiet: env.quiet,
                         root_motion_in_pose: env.root_motion_in_pose,
                         search_turn: env.search_turn,
+                        track: env.track,
                     };
                     inst.update(&mut child_env, w);
                     st.inst = Some(inst);
@@ -776,6 +784,7 @@ impl GraphInstance {
         // trajectory inputs: fallback(0), speed(1), direction(2)
         let speed_in = self.in_f32(env, n, 1, speed).max(0.0);
         let dir_in = self.link(n, 2).map(|u| self.value(env, u).as_vec3());
+        let asked = speed != 0.0 || self.link(n, 1).is_some() || dir_in.is_some();
         let uid = self.uid;
         let tick = self.tick;
         let skeleton = node.skeleton.clone();
@@ -800,15 +809,17 @@ impl GraphInstance {
         };
         st.used_fallback = false;
         st.since_search += dt;
-        let due = st.current.is_none() || st.since_search >= cfg.interval;
-        if due {
+        if dt > 0.0 && std::mem::take(&mut st.began) {
             // The first search is at once; the next comes part of an interval
             // later, a different part for each character. Steps of the golden
             // ratio spread any number of them evenly.
-            st.since_search = match st.current {
-                None => cfg.interval * (env.search_turn as f64 * 0.618_033_988_75).fract() as f32,
-                Some(_) => 0.0,
-            };
+            let part = (env.search_turn as f64 * 0.618_033_988_75).fract();
+            st.since_search += cfg.interval * part as f32;
+        }
+        let due = st.current.is_none() || st.since_search >= cfg.interval;
+        if due {
+            st.since_search = 0.0;
+            st.began = st.current.is_none();
             let pose = st
                 .last_pose
                 .clone()
@@ -828,8 +839,11 @@ impl GraphInstance {
             let frame =
                 FrameFeatures::from_pose(&skeleton, &pose, prev.as_deref(), dt.max(1e-3), phase);
             let direction = dir_in.unwrap_or(Vec3::Z).normalize_or_zero();
-            let desired = DesiredTrajectory {
-                velocity: direction * speed_in,
+            // What the graph asks for, or else where the character really goes.
+            let desired = if asked {
+                DesiredTrajectory::Steady(direction * speed_in)
+            } else {
+                DesiredTrajectory::Of(env.track)
             };
             let query = db
                 .index
@@ -1404,6 +1418,7 @@ impl GraphInstance {
                             quiet: env.quiet,
                             root_motion_in_pose: env.root_motion_in_pose,
                             search_turn: env.search_turn,
+                            track: env.track,
                         };
                         let out = inst.evaluate(&mut child_env);
                         st.inst = Some(inst);

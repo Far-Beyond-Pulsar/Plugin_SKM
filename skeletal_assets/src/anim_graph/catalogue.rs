@@ -454,9 +454,9 @@ pub static CATALOGUE: &[NodeDef] = &[
     ))),
     skeletal(stateful_node(node(
         "anim.pose_search", "Pose Search", "Sources",
-        "Motion matching: picks the best pose in a pose database for the query and plays it.",
+        "Motion matching: picks the best pose in a pose database for the query and plays it. It follows where the character has been and where it is going by itself.",
         POSE,
-        &[opt("fallback", T::Pose, "Played when the database cannot be used"), opt("trajectory_speed", T::Float, "Desired speed for trajectory channels"), opt("trajectory_direction", T::Vector, "Desired direction for trajectory channels")],
+        &[opt("fallback", T::Pose, "Played when the database cannot be used"), opt("trajectory_speed", T::Float, "Speed to look for instead of the character's own way"), opt("trajectory_direction", T::Vector, "Direction to look for instead of the character's own way")],
         POSE_OUT,
         &[
             need("database", P::Asset(POSEDB_KIND), "The pose database"),
@@ -464,9 +464,9 @@ pub static CATALOGUE: &[NodeDef] = &[
             prop("blend_time", P::Float { min: 0.0, max: 5.0 }, "0.2", "Seconds to blend to a newly chosen pose"),
             prop("continuing_bias", P::Float { min: 0.0, max: 1.0 }, "0.1", "Cost discount for staying in the current clip"),
             prop("query_debug", P::Bool, "false", "Record the cost breakdown for the debugger"),
-            prop("trajectory_speed", P::Float { min: 0.0, max: 100.0 }, "0.0", "Default desired speed for trajectory channels"),
+            prop("trajectory_speed", P::Float { min: 0.0, max: 100.0 }, "0.0", "Speed to look for instead of the character's own way; 0 follows the character"),
         ],
-        eval("Every search interval builds a query from the current pose and trajectory inputs, finds the minimum-cost database pose, and blends to it; plays the chosen clip between searches; outputs the fallback pose if the database is missing or empty.", RM::FromSource, CF::FromSource),
+        eval("Every search interval builds a query from the current pose and the path of the character (or the trajectory inputs, when any is given), finds the minimum-cost database pose, and blends to it; plays the chosen clip between searches; outputs the fallback pose if the database is missing or empty.", RM::FromSource, CF::FromSource),
     ))),
     node(
         "anim.reference_pose", "Reference Pose", "Sources",

@@ -113,6 +113,8 @@ pub(crate) struct AnimRuntime {
     pub(crate) turn: u32,
     /// The first animation phase of this live period has run.
     started: bool,
+    /// It takes part in this animation phase.
+    pub(crate) steps: bool,
     montages: HashMap<String, Arc<CompiledMontage>>,
     montage_events: Vec<MontageEvent>,
     /// The compiled clip of the internal single-sequence player, kept across a
@@ -480,6 +482,15 @@ impl AnimationComponent {
             return;
         }
         self.advance(delta_seconds);
+    }
+
+    /// The track its pose searches follow, when it takes part in this animation
+    /// phase and has any.
+    pub(crate) fn track_mut(&mut self) -> Option<&mut skeletal_assets::runtime::trajectory::Track> {
+        let searches = self.loaded_graph.as_ref()?.searches_poses();
+        let instance = self.anim.instance.as_mut();
+        let follows = searches && self.anim.steps;
+        instance.filter(|_| follows).map(|i| &mut i.track)
     }
 
     /// The component left the live set (disabled or its owner is gone).
@@ -2257,6 +2268,10 @@ mod link_tests {
 #[cfg(test)]
 #[path = "phase3_tests.rs"]
 mod phase3_tests;
+
+#[cfg(test)]
+#[path = "course_tests.rs"]
+mod course_tests;
 
 #[cfg(test)]
 #[path = "phase5_tests.rs"]

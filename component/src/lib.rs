@@ -22,6 +22,7 @@
 
 pub mod anim_source;
 mod component;
+mod course;
 pub mod records;
 
 pub use component::*;
