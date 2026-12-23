@@ -13,7 +13,7 @@ use glam::Mat4;
 use crate::anim_graph::catalogue::{GraphKind, ParamType};
 use crate::diagnostics::Diagnostic;
 
-use super::clip::CompiledClip;
+use super::clip::{wrap_position, CompiledClip};
 use super::graph::instance::{GraphInstance, SyncRegistry};
 use super::graph::machine::Live;
 use super::graph::{
@@ -95,6 +95,10 @@ pub struct AnimInstance {
     /// `false` keeps the root bone's motion in the pose (`NoRootMotionExtraction`).
     extract_root_motion: bool,
     search_turn: u32,
+    /// [`Self::advance`] samples the pose. Without, only clocks move.
+    poses: bool,
+    /// The clocks moved past the pose held in [`Self::pose`].
+    behind: bool,
     /// Where the character has been and is taken, for its Pose Searches.
     pub track: Track,
     pub report: UpdateReport,
@@ -127,6 +131,8 @@ impl AnimInstance {
             accumulator: 0.0,
             extract_root_motion: true,
             search_turn: 0,
+            poses: true,
+            behind: false,
             track: Track::default(),
             report: UpdateReport::default(),
         }
@@ -202,6 +208,7 @@ impl AnimInstance {
         let bind = Arc::new(self.skeleton.bind_pose());
         self.previous = self.pose.clone();
         self.pose = bind;
+        self.behind = false;
     }
 
     /// Cancel everything before the owner goes away. Each montage reports `Cancelled`.
@@ -338,9 +345,11 @@ impl AnimInstance {
         for d in deltas {
             self.report.substeps += 1;
             advanced += d;
-            let out = self.update_once(d, mode);
-            root_motion = root_motion.then(&out.root_motion);
-            montage_root_motion = montage_root_motion.then(&out.montage_root_motion);
+            self.update_once(d, mode);
+            if self.poses {
+                root_motion = root_motion.then(&self.pose.root_motion);
+                montage_root_motion = montage_root_motion.then(&self.pose.montage_root_motion);
+            }
             // one advance can run several updates (fixed stepping): keep them all, in order
             spans.append(&mut self.report.spans);
             timelines.append(&mut self.report.montage_timelines);
@@ -361,7 +370,7 @@ impl AnimInstance {
         self.pose.clone()
     }
 
-    fn update_once(&mut self, dt: f32, mode: UpdateMode) -> Arc<Pose> {
+    fn update_once(&mut self, dt: f32, mode: UpdateMode) {
         let quiet = mode == UpdateMode::Scrub;
         self.montages.root_motion_in_pose = !self.extract_root_motion;
         self.montages.update(dt);
@@ -372,6 +381,30 @@ impl AnimInstance {
         } else {
             self.montages.drain_events();
         }
+        self.behind = true;
+        self.run_graph(dt, quiet, true, self.poses);
+        if !quiet {
+            for inst in self
+                .montages
+                .instances()
+                .iter()
+                .chain(self.montages.finished())
+            {
+                montage_playback(
+                    inst,
+                    &mut self.report.spans,
+                    &mut self.report.montage_timelines,
+                );
+            }
+            self.report
+                .finished_montages
+                .extend(self.montages.finished().iter().map(|i| i.handle));
+        }
+    }
+
+    /// The graph's passes: `update` moves its clocks by `dt`, `evaluate`
+    /// samples the pose at where they are.
+    fn run_graph(&mut self, dt: f32, quiet: bool, update: bool, evaluate: bool) {
         let mut pose = None;
         if let (Some(root), Some(_graph)) = (self.root.as_mut(), self.graph.as_ref()) {
             self.sync.clear();
@@ -395,16 +428,19 @@ impl AnimInstance {
                 search_turn: self.search_turn,
                 track: &self.track,
             };
-            root.update(&mut env, 1.0);
-            if !env.sync.is_empty() {
-                let groups = env.sync.resolve(dt);
-                let mut tmp = Vec::new();
-                root.apply_sync(&groups, dt, &mut tmp, quiet);
-                env.spans.extend(tmp);
+            if update {
+                root.update(&mut env, 1.0);
+                if !env.sync.is_empty() {
+                    let groups = env.sync.resolve(dt);
+                    let mut tmp = Vec::new();
+                    root.apply_sync(&groups, dt, &mut tmp, quiet);
+                    env.spans.extend(tmp);
+                }
             }
-            let out = root.evaluate(&mut env);
+            if evaluate {
+                pose = Some(root.evaluate(&mut env));
+            }
             root.machine_trace(env.trace);
-            pose = Some(out);
             if !quiet {
                 self.report.spans.extend(spans);
                 self.report.searches.extend(searches);
@@ -412,22 +448,8 @@ impl AnimInstance {
             }
             self.report.trace = trace;
         }
-        if !quiet {
-            for inst in self
-                .montages
-                .instances()
-                .iter()
-                .chain(self.montages.finished())
-            {
-                montage_playback(
-                    inst,
-                    &mut self.report.spans,
-                    &mut self.report.montage_timelines,
-                );
-            }
-            self.report
-                .finished_montages
-                .extend(self.montages.finished().iter().map(|i| i.handle));
+        if !evaluate {
+            return;
         }
         // a pose with a non-finite bone (a degenerate clip or solver input) never
         // reaches the palette: the previous pose is kept and the problem is traced
@@ -441,8 +463,75 @@ impl AnimInstance {
             Some(p) => p,
             None => Arc::new(self.skeleton.bind_pose()),
         };
-        self.previous = std::mem::replace(&mut self.pose, new.clone());
-        new
+        self.behind = false;
+        self.previous = std::mem::replace(&mut self.pose, new);
+    }
+
+    /// Whether [`Self::advance`] also samples the pose (it does by default). A
+    /// character that shows a pose someone else made only needs its clocks
+    /// moved: its state machines, Montages and notifies run all the same, and
+    /// [`Self::catch_up`] samples the pose when it is asked for. Root motion
+    /// is part of the pose, so one its animation moves has to sample.
+    pub fn set_poses(&mut self, poses: bool) {
+        self.poses = poses;
+    }
+
+    /// The pose at where the clocks are now, sampled if an advance skipped it.
+    pub fn catch_up(&mut self) -> &Arc<Pose> {
+        if self.behind {
+            self.run_graph(0.0, true, false, true);
+        }
+        &self.pose
+    }
+
+    /// What the pose at the clocks is made of: which clips, where in them and
+    /// how much of each, with `step` seconds of a clip counted as one place.
+    /// Two characters on one graph with the same number look alike. What
+    /// comes on top of the clips (IK, a bone the graph turns) does not count:
+    /// it does not show where poses are shared. `None` before the first
+    /// advance and for one with no graph.
+    pub fn look(&self, step: f32) -> Option<u64> {
+        /// Parts of a pose told apart, by weight.
+        const SHARES: f32 = 4.0;
+        /// Clips under the heaviest count in longer steps, so a blend of two
+        /// that run on their own does not make every pairing another pose.
+        const UNDER: f32 = 4.0;
+        use std::hash::{Hash, Hasher};
+        let spans = &self.report.spans;
+        let total: f32 = spans.iter().map(|s| s.weight).sum();
+        let heaviest = spans
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.weight.total_cmp(&b.1.weight).then(b.0.cmp(&a.0)))?
+            .0;
+        if self.graph.is_none() || total <= 0.0 {
+            return None;
+        }
+        let mut hash = std::hash::DefaultHasher::new();
+        step.to_bits().hash(&mut hash);
+        for (i, span) in spans.iter().enumerate() {
+            let share = (span.weight / total * SHARES).round() as u32;
+            if share == 0 {
+                continue;
+            }
+            let (at, _) = wrap_position(span.to, span.clip.duration, span.looping);
+            let step = if i == heaviest { step } else { step * UNDER };
+            // The asset where it is known: what plays one sequence with no
+            // graph compiles a clip of its own.
+            let clip = match &span.clip.source {
+                Some(source) => Arc::as_ptr(source) as usize,
+                None => Arc::as_ptr(&span.clip) as usize,
+            };
+            clip.hash(&mut hash);
+            ((at / step) as u32, share, span.mirrored).hash(&mut hash);
+            span.origin.hash(&mut hash);
+        }
+        Some(hash.finish())
+    }
+
+    /// Whether the pose held is older than the clocks.
+    pub fn is_behind(&self) -> bool {
+        self.behind
     }
 
     /// Re-evaluate the current state without advancing time or reporting anything
@@ -450,10 +539,12 @@ impl AnimInstance {
     pub fn refresh(&mut self) -> Arc<Pose> {
         let keep = self.previous.clone();
         let report = std::mem::take(&mut self.report);
-        let pose = self.update_once(0.0, UpdateMode::Scrub);
+        let poses = std::mem::replace(&mut self.poses, true);
+        self.update_once(0.0, UpdateMode::Scrub);
+        self.poses = poses;
         self.previous = keep;
         self.report = report;
-        pose
+        self.pose.clone()
     }
 
     /// Skinning palette: mesh-space bone matrices times the skeleton's inverse
@@ -543,6 +634,7 @@ fn montage_playback(
                         looping: false,
                         weight: inst.weight,
                         origin: origin(),
+                        mirrored: false,
                         seam: (seg.loop_count > 1 && !seg.restart_states_on_loop)
                             .then_some((seg.clip_start as f64, seg.clip_end as f64)),
                     });

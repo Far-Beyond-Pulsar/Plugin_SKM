@@ -55,6 +55,10 @@ use std::collections::HashMap;
 
 use crate::anim_source::ProjectAnimSource;
 
+#[path = "share.rs"]
+mod share;
+pub(crate) use share::SharedPoses;
+
 #[path = "notifies.rs"]
 mod notifies;
 pub use notifies::{
@@ -120,6 +124,10 @@ pub(crate) struct AnimRuntime {
     /// The compiled clip of the internal single-sequence player, kept across a
     /// direction change so its notify playbacks keep their asset.
     single_clip: Option<(usize, Arc<CompiledClip>)>,
+    /// The meshes it drove in the last phase.
+    pub(crate) driven: Option<Arc<notifies::Driven>>,
+    /// How it shows one pose with others.
+    share: share::Share,
 }
 
 impl Clone for AnimRuntime {
@@ -340,6 +348,8 @@ pub struct AnimationComponent {
     /// Evaluated parent-composed transforms in skeleton-local space, ordered
     /// exactly like `loaded_skeleton.bones`. These are pre-inverse-bind and
     /// intended for runtime consumers such as articulated physics bodies.
+    /// Its own pose, which stays behind while it shows one with others:
+    /// [`Self::animated_pose`] is the one shown.
     #[serde(skip)]
     pub bone_world_pose: Vec<[[f32; 4]; 4]>,
     /// The pose shown on the mesh: the animation's, with the bones physics
@@ -436,13 +446,14 @@ impl AnimationComponent {
         if self.shown_meshes != meshes {
             self.shown_meshes = meshes.to_vec();
             self.shown_generation = self.pose_generation.wrapping_sub(1);
+            self.tell_again();
         }
     }
 
     /// The drawn pose to show on the mesh, once per change: `None` when the
-    /// mesh shows the latest one already.
+    /// mesh shows the latest one already, or one shared with others.
     pub fn take_shown_pose(&mut self) -> Option<(Arc<[String]>, Vec<[[f32; 4]; 4]>)> {
-        if self.shown_generation == self.pose_generation {
+        if self.shares_pose() || self.shown_generation == self.pose_generation {
             return None;
         }
         self.shown_generation = self.pose_generation;
@@ -684,17 +695,27 @@ impl AnimationComponent {
             self.clear_pose();
             return;
         }
-        let (Some(instance), Some(runtime)) = (&self.anim.instance, &self.anim.skeleton) else {
+        let held = self.physics_pose.is_some() || !self.physics_bone_overrides.is_empty();
+        if self.anim.share.step.is_some() && !held {
+            // It shows a pose with others ([`Self::find_shared`]).
+            return;
+        }
+        let Some(instance) = self.anim.instance.as_mut() else {
             return;
         };
-        let pose = instance.pose().clone();
+        let pose = instance.catch_up().clone();
+        self.anim.share.shown = None;
+        let Some(runtime) = &self.anim.skeleton else {
+            return;
+        };
         if pose.bones.len() != runtime.len() {
             self.clear_pose();
             return;
         }
-        if self.bone_ids.len() != runtime.len() || !self.bone_ids.iter().eq(runtime.ids.iter()) {
-            self.bone_ids = runtime.ids.iter().cloned().collect();
-        }
+        self.name_bones();
+        let Some(runtime) = &self.anim.skeleton else {
+            return;
+        };
         let mesh_space = runtime.to_mesh_space(&pose.bones);
         // what physics reads is the animation's own pose; bones physics owns replace
         // theirs only in what is drawn
@@ -722,6 +743,15 @@ impl AnimationComponent {
             _ => drawn,
         };
         self.set_drawn_pose(drawn.iter().map(|m| m.to_cols_array_2d()).collect());
+    }
+
+    /// Bring [`Self::bone_ids`] in line with the skeleton it plays on.
+    fn name_bones(&mut self) {
+        if let Some(runtime) = &self.anim.skeleton
+            && !self.bone_ids.iter().eq(runtime.ids.iter())
+        {
+            self.bone_ids = runtime.ids.iter().cloned().collect();
+        }
     }
 
     /// Recompute [`Self::diagnostics`] from the resolved links.

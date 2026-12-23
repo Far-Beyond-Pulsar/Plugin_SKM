@@ -11,11 +11,13 @@ use skeletal_assets::{
         graph::{StateEvent, StateEventKind},
         montage::{CompiledMontage, MontageEvent, MontageEventKind, MontageResult},
         playback::{EndReason, NotifyItem, NotifyOccurrence, NotifyOwner, NotifyTracker},
+        pose::RootMotion,
     },
 };
 
-use super::{AnimationComponent, RootMotionMove};
+use super::{AnimationComponent, RootMotionMove, SharedPoses};
 use crate::course;
+use helio_component::skinning::{SharedPose, SkinnedMeshAccess};
 use pulsar_events::{
     EventCategory, EventHub, entity_channel,
     gamma::{DynEvent, DynValue, EventDescriptor, FieldType},
@@ -799,92 +801,253 @@ fn montage_result_name(result: MontageResult) -> &'static str {
     }
 }
 
+/// What the animation phase read of one animator before it steps.
+struct Prepared {
+    instance: Entity,
+    owner: Option<Entity>,
+    live: bool,
+    driven: Arc<Driven>,
+    /// The leader's mesh and skeleton, where the animator has not followed it.
+    binding: Option<helio_component::skinning::SkinBinding>,
+    /// How much of the view its largest mesh spans.
+    span: Option<f32>,
+}
+
+/// What one animator's step leaves for the world.
+struct Stepped {
+    moved: Option<RootMotion>,
+    shown: Option<Shown>,
+}
+
+enum Shown {
+    Own(Arc<[String]>, Vec<[[f32; 4]; 4]>),
+    Shared(Arc<SharedPose>),
+}
+
+/// Which meshes animators drove in the last phase, as one number.
+#[derive(Default)]
+struct DrivenBefore(std::sync::atomic::AtomicU64);
+
 /// Animation phase: advance every live animator by `delta_seconds`, show its
 /// pose on the skinned mesh it drives and move its owner by the root motion
 /// the component's mode selects. The engine tick runs this **before** the
 /// ECS schedule, so physics reads this frame's evaluated pose and owner
 /// transform; gameplay and script writes to graph parameters made later in
 /// the frame apply next frame.
+///
+/// Characters too small to tell apart show one pose together (`share.rs`).
+/// Everything that is read or stepped runs on every core; what the players
+/// show and move is applied after, in their order.
 pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
     profiling::profile_scope!("Animation::phase");
-    let players: Vec<Entity> = world
-        .query::<&AnimationComponent>()
-        .map(|(entity, _)| entity)
-        .collect();
     let meshes = helio_component::skinning::skinned_mesh_access();
-    // The meshes any animator drives: the others hold their own pose.
-    let mut animated = std::collections::HashSet::new();
-    let mut shows = Vec::with_capacity(players.len());
-    for (turn, instance) in players.into_iter().enumerate() {
-        let link = world
-            .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
-            .map(|link| (link.is_enabled(), link.entity()));
-        let live = link.is_some_and(|(enabled, owner)| enabled && world.is_alive(owner));
-        // the skinned meshes it drives: the leader's skeleton is the one it plays
-        // on, every mesh bound to that skeleton shows the pose
-        let driven = meshes.map(|access| driven_meshes(world, access, instance));
-        let mesh = meshes.zip(driven.as_ref()).and_then(|(access, driven)| {
-            let leader = driven.leader?;
-            Some((leader, (access.binding)(world, leader)))
-        });
-        let driven_set = driven.map(|d| d.meshes).unwrap_or_default();
-        animated.extend(driven_set.iter().copied());
-        let Some(mut player) = world.get_mut::<AnimationComponent>(instance) else {
-            continue;
-        };
-        // follow the mesh it drives; with none (or no meshes) it keeps what
-        // it plays on
-        if let Some((_, Some(binding))) = &mesh {
-            if player.mesh != binding.mesh
-                || player.skeleton.as_ref().map(|s| s.as_str()) != binding.skeleton.as_deref()
-            {
-                player.follow_mesh(Some(binding.clone()));
-            }
+    let shared = world.extension::<SharedPoses>();
+    shared.begin();
+    let players: Vec<(Entity, Option<Arc<Driven>>)> = world
+        .query::<&AnimationComponent>()
+        .map(|(entity, player)| (entity, player.anim.driven.clone()))
+        .collect();
+    let prepared: Vec<Prepared> = {
+        profiling::profile_scope!("Animation::prepare");
+        let world: &World = world;
+        players
+            .into_par_iter()
+            .map(|(instance, known)| prepare(world, meshes, instance, known))
+            .collect()
+    };
+    for prepared in &prepared {
+        // A change the world hears of: its assets load by it.
+        if let Some(binding) = &prepared.binding
+            && let Some(mut player) = world.get_mut::<AnimationComponent>(prepared.instance)
+        {
+            player.follow_mesh(Some(binding.clone()));
         }
-        player.anim.steps = live;
-        player.anim.turn = turn as u32;
-        if !live && player.anim.started {
-            player.animation_phase_stopped();
+    }
+    let threshold = super::share::threshold(prepared.iter().filter_map(|p| p.span));
+    {
+        let players = world.query_mut::<&mut AnimationComponent>();
+        for ((instance, player), prepared) in players.zip(&prepared) {
+            debug_assert!(instance == prepared.instance);
+            player.anim.steps = prepared.live;
         }
-        player.note_driven_meshes(&driven_set);
-        shows.push((instance, driven_set));
     }
     course::follow(world, delta_seconds);
 
-    // Every player steps by itself, on every core; what they show and move is
-    // applied after, in their order.
-    let stepping: Vec<_> = world
-        .query_mut::<&mut AnimationComponent>()
-        .map(|(_, player)| player)
-        .filter(|player| player.anim.steps)
-        .collect();
-    // a failed suffix is retried in the next AfterScripts publication phase.
-    let step = |player: &mut AnimationComponent| player.animation_phase_step(delta_seconds);
-    stepping.into_par_iter().for_each(step);
+    let stepped: Vec<Stepped> = {
+        profiling::profile_scope!("Animation::steps");
+        let mut players: Vec<(Entity, &mut AnimationComponent)> =
+            world.query_mut::<&mut AnimationComponent>().collect();
+        if players
+            .iter()
+            .zip(&prepared)
+            .any(|(p, q)| p.0 != q.instance)
+        {
+            // Something was added to a player's own object meanwhile.
+            let order: std::collections::HashMap<Entity, usize> =
+                (prepared.iter().map(|p| p.instance)).zip(0..).collect();
+            players.sort_by_key(|(instance, _)| order[instance]);
+        }
+        players
+            .into_par_iter()
+            .zip(&prepared)
+            .enumerate()
+            .map(|(turn, ((_, player), prepared))| {
+                player.phase(turn as u32, prepared, threshold, &shared, delta_seconds)
+            })
+            .collect()
+    };
 
-    for (instance, driven_set) in shows {
-        let Some(mut player) = world.get_mut::<AnimationComponent>(instance) else {
-            continue;
-        };
-        let moved = (player.anim.steps)
-            .then(|| player.take_root_motion())
-            .flatten();
-        let shown = player.take_shown_pose();
-        drop(player);
-        if let (Some(access), Some((bones, pose))) = (meshes, shown) {
-            for mesh in driven_set {
-                (access.show_pose)(world, mesh, bones.clone(), pose.clone());
+    profiling::profile_scope!("Animation::show");
+    for (prepared, stepped) in prepared.iter().zip(stepped) {
+        if let (Some(access), Some(shown)) = (meshes, stepped.shown) {
+            for &mesh in &prepared.driven.set.meshes {
+                match &shown {
+                    Shown::Own(bones, pose) => {
+                        (access.show_pose)(world, mesh, bones.clone(), pose.clone())
+                    }
+                    Shown::Shared(pose) => (access.show_shared)(world, mesh, pose),
+                };
             }
         }
-        let owner = world
-            .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
-            .map(|link| link.entity());
-        if let (Some(delta), Some(owner)) = (moved, owner) {
+        if let (Some(delta), Some(owner)) = (stepped.moved, prepared.owner) {
             apply_root_motion(world, owner, &delta);
         }
     }
+    // The meshes any animator drives: the others hold their own pose.
     if let Some(access) = meshes {
-        (access.set_animated)(world, &animated);
+        let driven = prepared.iter().flat_map(|p| &p.driven.set.meshes);
+        let all = driven.clone().fold(1u64, |sum, mesh| {
+            sum.wrapping_add((mesh.bits() + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        });
+        let before = world.extension::<DrivenBefore>();
+        if before.0.swap(all, std::sync::atomic::Ordering::Relaxed) != all {
+            (access.set_animated)(world, &driven.copied().collect());
+        }
+    }
+}
+
+/// Read what animator `instance` drives, its last answer being `known`.
+fn prepare(
+    world: &World,
+    meshes: Option<&SkinnedMeshAccess>,
+    instance: Entity,
+    known: Option<Arc<Driven>>,
+) -> Prepared {
+    let link = world
+        .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
+        .map(|link| (link.is_enabled(), link.entity()));
+    let live = link.is_some_and(|(enabled, owner)| enabled && world.is_alive(owner));
+    let driven = match (meshes, known) {
+        (Some(access), Some(known)) if known.holds(world, access) => known,
+        (Some(access), _) => Arc::new(Driven::find(world, access, instance)),
+        (None, _) => Arc::default(),
+    };
+    // follow the mesh it drives; with none (or no meshes) it keeps what
+    // it plays on
+    let binding = meshes
+        .zip(driven.set.leader)
+        .zip(world.get::<AnimationComponent>(instance))
+        .and_then(|((access, leader), player)| {
+            let followed = player.anim.driven.as_ref();
+            if followed.is_some_and(|before| Arc::ptr_eq(before, &driven)) {
+                return None;
+            }
+            let binding = (access.binding)(world, leader)?;
+            let skeleton = player.skeleton.as_ref().map(|s| s.as_str());
+            (player.mesh != binding.mesh || skeleton != binding.skeleton.as_deref())
+                .then_some(binding)
+        });
+    let span = meshes.and_then(|access| {
+        let spans = driven.set.meshes.iter();
+        spans
+            .filter_map(|mesh| (access.span)(world, *mesh))
+            .reduce(f32::max)
+    });
+    Prepared {
+        instance,
+        owner: link.map(|(_, owner)| owner),
+        live,
+        driven,
+        binding,
+        span,
+    }
+}
+
+impl AnimationComponent {
+    /// Its part of the animation phase, on any core.
+    fn phase(
+        &mut self,
+        turn: u32,
+        prepared: &Prepared,
+        threshold: f32,
+        shared: &SharedPoses,
+        seconds: f32,
+    ) -> Stepped {
+        self.anim.driven = Some(prepared.driven.clone());
+        self.anim.turn = turn;
+        if !prepared.live && self.anim.started {
+            self.animation_phase_stopped();
+        }
+        self.note_driven_meshes(&prepared.driven.set.meshes);
+        let mut moved = None;
+        if prepared.live {
+            self.plan_share(prepared.span, threshold);
+            // a failed suffix is retried in the next AfterScripts publication phase.
+            self.animation_phase_step(seconds);
+            self.find_shared(shared);
+            moved = self.take_root_motion();
+        }
+        let own = self.take_shown_pose();
+        let shown = own
+            .map(|(bones, pose)| Shown::Own(bones, pose))
+            .or_else(|| self.take_shared().map(Shown::Shared));
+        Stepped { moved, shown }
+    }
+}
+
+/// What an animator drives and what that was read from, so that it is looked
+/// up again only when one of those changed.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Driven {
+    set: DrivenMeshes,
+    owner: Option<Entity>,
+    /// The components of its owner.
+    attached: Vec<Entity>,
+    /// Its owner's skinned meshes and what each is bound to.
+    bound: Vec<(Entity, Option<u64>)>,
+}
+
+impl Driven {
+    fn find(world: &World, access: &SkinnedMeshAccess, instance: Entity) -> Self {
+        use pulsar_world_registry::pulsar_scene_model::attachments;
+        let owner = attachments::owner_of(world, instance);
+        let attached = owner.map_or_else(Vec::new, |owner| attachments::instances(world, owner));
+        let bound = attached
+            .iter()
+            .map(|mesh| (*mesh, (access.bound)(world, *mesh)))
+            .filter(|(_, bound)| bound.is_some())
+            .collect();
+        Self {
+            set: driven_meshes(world, access, instance),
+            owner,
+            attached,
+            bound,
+        }
+    }
+
+    /// Whether it would be found the same again.
+    fn holds(&self, world: &World, access: &SkinnedMeshAccess) -> bool {
+        use pulsar_world_registry::pulsar_scene_model::attachments::ComponentAttachments;
+        let Some(owner) = self.owner else {
+            return false;
+        };
+        world
+            .get::<ComponentAttachments>(owner)
+            .is_some_and(|list| list.0 == self.attached)
+            && self
+                .bound
+                .iter()
+                .all(|(mesh, bound)| (access.bound)(world, *mesh) == *bound)
     }
 }
 

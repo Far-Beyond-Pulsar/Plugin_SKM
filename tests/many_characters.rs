@@ -1,0 +1,207 @@
+//! A crowd of animated characters: those too small to tell apart show one pose
+//! together, and what the animation phase costs, through the real wiring
+//! (`tests/animator_meshes.rs`). Headless: no window and no GPU.
+//!
+//! `cargo test --release --test many_characters -- --ignored --nocapture`
+//! prints the cost.
+
+mod common;
+
+use meshes_plugin as _;
+use skeletal_animation_plugin as _;
+
+use std::sync::Arc;
+
+use animation_component::{run_animation_phase, AnimationComponent};
+use common::{open_project_of, Game, Project, PROJECT};
+use meshes_component::components::{ShownShared, SkeletalMeshComponent};
+use pulsar_reflection::{AssetRef, SkeletonAssetKind};
+use pulsar_scenedb::{Entity, World};
+
+/// Bones of a game character without fingers and face.
+const BONES: usize = 60;
+
+fn character(
+    world: &mut World,
+    project: &Project,
+    mesh: &Arc<skeletal_assets::skmesh::SkeletalMeshAsset>,
+) -> Entity {
+    let owner = world.spawn();
+    let entity =
+        pulsar_world_registry::attach_value(world, owner, SkeletalMeshComponent::default())
+            .expect("the meshes plugin registers the component");
+    let mut component = world.get_mut::<SkeletalMeshComponent>(entity).unwrap();
+    component.loaded_mesh = Some(mesh.clone());
+    component.mesh_skeleton = AssetRef::<SkeletonAssetKind>::parse(&project.skeleton_id);
+    drop(component);
+    let mut animator = AnimationComponent::default();
+    animator.animation_graph = AssetRef::parse(&project.graph_id);
+    animator.playing = true;
+    animator.playback_rate = 1.0;
+    pulsar_world_registry::attach_value(world, owner, animator).unwrap()
+}
+
+fn mesh_asset() -> Arc<skeletal_assets::skmesh::SkeletalMeshAsset> {
+    let mut asset = skeletal_assets::skmesh::SkeletalMeshAsset::new(None);
+    asset.joints = (0..BONES)
+        .map(|i| skeletal_assets::skmesh::Joint {
+            bone: format!("b{i}"),
+            inverse_bind: skeletal_assets::math::Mat4::IDENTITY.0,
+        })
+        .collect();
+    Arc::new(asset)
+}
+
+/// `count` characters, each at its own point of the walk.
+fn crowd(project: &Project, count: usize) -> (Game, Vec<Entity>) {
+    let mut game = Game::new();
+    let mesh = mesh_asset();
+    let animators: Vec<Entity> =
+        game.with(|w| (0..count).map(|_| character(w, project, &mesh)).collect());
+    game.tick_until("the animators draw a pose", |w| {
+        animators.iter().all(|a| {
+            w.get::<AnimationComponent>(*a)
+                .is_some_and(|a| a.bone_world_pose.len() == BONES)
+        })
+    });
+    game.with(|w| {
+        for (i, a) in animators.iter().enumerate() {
+            let mut a = w.get_mut::<AnimationComponent>(*a).unwrap();
+            a.advance((i as f32 * 0.618_034).fract() * 2.0);
+        }
+    });
+    (game, animators)
+}
+
+/// Their meshes are drawn `span` of the view's height large.
+fn drawn_as(world: &World, span: f32) {
+    // The largest answer of the last tenth of a second counts, for several
+    // views of one scene.
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    for (_, mesh) in world.query::<&SkeletalMeshComponent>() {
+        mesh.drawn_as(span, true);
+    }
+}
+
+fn animator(world: &World, entity: Entity) -> &AnimationComponent {
+    world.get::<AnimationComponent>(entity).unwrap()
+}
+
+/// The largest distance between a bone's places in two poses.
+fn apart(a: &[[[f32; 4]; 4]], b: &[[[f32; 4]; 4]]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    let far = |(a, b): (&[[f32; 4]; 4], &[[f32; 4]; 4])| {
+        (0..3)
+            .map(|i| (a[3][i] - b[3][i]).abs())
+            .fold(0.0, f32::max)
+    };
+    a.iter().zip(b).map(far).fold(0.0, f32::max)
+}
+
+#[test]
+fn far_characters_show_one_pose_together() {
+    let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
+    let project = open_project_of(BONES);
+    let (game, animators) = crowd(&project, 300);
+    game.with(|w| {
+        drawn_as(w, 0.3);
+        run_animation_phase(w, 1.0 / 60.0);
+        assert!(animators.iter().all(|a| !animator(w, *a).shares_pose()));
+        let own: Vec<_> = animators
+            .iter()
+            .map(|a| animator(w, *a).animated_pose().to_vec())
+            .collect();
+
+        drawn_as(w, 0.03);
+        run_animation_phase(w, 0.0);
+        let mut poses = std::collections::HashSet::new();
+        for (a, own) in animators.iter().zip(&own) {
+            let a = animator(w, *a);
+            assert!(a.shares_pose());
+            poses.insert(a.animated_pose().as_ptr());
+            // 2 m a second for a thirtieth of one.
+            let off = apart(a.animated_pose(), own);
+            assert!(off < 2.0 / 30.0 + 0.01, "{off} m from where it is");
+        }
+        // Two seconds of one clip at thirty poses a second.
+        assert!((30..=61).contains(&poses.len()), "{} poses", poses.len());
+        for (_, shown) in w.query::<&ShownShared>() {
+            assert!(poses.contains(&shown.0.pose.as_ptr()));
+        }
+        assert_eq!(w.query::<&ShownShared>().count(), animators.len());
+    });
+}
+
+#[test]
+fn one_that_comes_closer_is_where_it_would_have_been() {
+    let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
+    let project = open_project_of(BONES);
+    let (game, animators) = crowd(&project, 8);
+    let run = |span: f32| {
+        game.with(|w| {
+            drawn_as(w, span);
+            for _ in 0..25 {
+                run_animation_phase(w, 1.0 / 60.0);
+            }
+        });
+    };
+    let poses = || {
+        game.with(|w| {
+            let own = |a: &Entity| {
+                let a = animator(w, *a);
+                assert!(!a.shares_pose());
+                a.animated_pose().to_vec()
+            };
+            animators.iter().map(own).collect::<Vec<_>>()
+        })
+    };
+    // The walk is two seconds, 120 phases: 25, 94 and the one that brings
+    // them back are one round of it.
+    run(0.3);
+    let before = poses();
+    run(0.01);
+    game.with(|w| assert!(animators.iter().all(|a| animator(w, *a).shares_pose())));
+    game.with(|w| {
+        drawn_as(w, 0.01);
+        for _ in 0..94 {
+            run_animation_phase(w, 1.0 / 60.0);
+        }
+        drawn_as(w, 0.3);
+        run_animation_phase(w, 1.0 / 60.0);
+        assert_eq!(w.query::<&ShownShared>().count(), 0);
+    });
+    for (before, after) in before.iter().zip(&poses()) {
+        let off = apart(before, after);
+        assert!(off < 0.01, "{off} m from where it was a round ago");
+    }
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn the_cost_of_a_crowd() {
+    let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
+    let project = open_project_of(BONES);
+    for (count, span) in [(1_000, None), (1_000, Some(0.03)), (10_000, Some(0.03))] {
+        let (game, _) = crowd(&project, count);
+        if let Some(span) = span {
+            game.with(|w| drawn_as(w, span));
+        }
+        let mut took: Vec<f32> = (0..180)
+            .map(|_| {
+                game.with(|w| {
+                    let started = std::time::Instant::now();
+                    run_animation_phase(w, 1.0 / 60.0);
+                    started.elapsed().as_secs_f32() * 1e3
+                })
+            })
+            .skip(120)
+            .collect();
+        took.sort_by(f32::total_cmp);
+        println!(
+            "{count} characters, {}: {:.2} ms median, {:.2} ms at most",
+            span.map_or("each its own".into(), |s| format!("{s} of the view large")),
+            took[took.len() / 2],
+            took[took.len() - 1]
+        );
+    }
+}

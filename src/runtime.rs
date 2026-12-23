@@ -70,7 +70,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             Some(SkeletalPose {
                 mesh: animator.mesh.clone(),
                 bone_ids: animator.bone_ids.to_vec(),
-                bone_world_pose: animator.bone_world_pose.clone(),
+                bone_world_pose: animator.animated_pose().to_vec(),
             })
         },
         drive_bones: |world, instance, bones| {
