@@ -30,9 +30,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use engine_class_derive::{
-    engine_class, register_component_runtime, register_scene_props_applier, world_component,
-};
+use engine_class_derive::{engine_class, register_scene_props_applier, world_component};
 use pulsar_reflection::{
     AnimationGraphAssetKind, AnimationMontageAssetKind, AnimationSequenceAssetKind, AssetKind,
     AssetRef, Reflectable, ScenePropsProjector, SkeletonAssetKind,
@@ -68,7 +66,8 @@ pub use notifies::{
     animation_notify_state_descriptor, animation_source_for_file,
     component_animation_notify_events, flush_animation_notifies, montage_lifecycle_descriptor,
     montage_notify_descriptor, montage_notify_state_descriptor, project_animation_notify_events,
-    register_animation_notifies, register_montage_events, run_animation_phase, show_pose,
+    register_animation_notifies, register_montage_events, register_notify_events,
+    run_animation_phase, show_pose,
 };
 
 /// The animator's class name: its records, events and script references.
@@ -595,7 +594,6 @@ impl AnimationComponent {
     /// whether a new playback started (the assets changed): unaccepted notify
     /// events of the old playback are discarded then.
     pub(crate) fn ensure_runtime(&mut self) -> bool {
-        profiling::profile_scope!("Animation::ensure_runtime");
         let key = RuntimeKey {
             skeleton: ptr_of(&self.loaded_skeleton),
             graph: ptr_of(&self.loaded_graph),
@@ -606,6 +604,7 @@ impl AnimationComponent {
         if self.anim.key == Some(key) && self.anim.instance.is_some() {
             return false;
         }
+        profiling::profile_scope!("Animation::ensure_runtime");
         let previous = self.anim.key;
         // the runtime skeleton: the mesh's, or an empty one so an animation can
         // still run its clock (and notifies) before a mesh has loaded
@@ -1777,23 +1776,6 @@ fn animation_property_written(component: &mut AnimationComponent, property: Opti
     component.refresh_diagnostics();
 }
 
-#[register_component_runtime]
-impl AnimationComponent {
-    fn begin_play(&mut self, _context: &mut pulsar_world_registry::ComponentContext) {
-        // playback itself begins in the animation phase, which has already run this frame
-        self.reconcile_notify_playback();
-    }
-
-    /// Lifecycle only: the animation advances in the engine's animation phase
-    /// ([`run_animation_phase`]), before physics, not here.
-    fn tick(&mut self, context: &mut pulsar_world_registry::ComponentContext, _delta_seconds: f32) {
-        self.reconcile_notify_playback();
-        if let Err(error) = self.register_notify_events(context.events.hub()) {
-            tracing::warn!(%error, "could not register animation notifies");
-        }
-    }
-}
-
 /// A mesh-space matrix between `animated` and `owned`: translation and scale lerp, rotation slerp.
 fn blend_mesh_space(animated: &glam::Mat4, owned: &glam::Mat4, weight: f32) -> glam::Mat4 {
     if weight >= 1.0 - 1e-6 {
@@ -1901,6 +1883,7 @@ mod animation_runtime_tests {
     fn frame(world: &mut World, hub: &EventHub, dt: f32, state: &mut ComponentRuntimeState) {
         run_animation_phase(world, dt);
         pulsar_world_registry::tick_live_components(world, hub, dt, 1, state);
+        register_notify_events(world, hub);
         flush_animation_notifies(world, hub, |_, _| None);
         hub.flush(FlushPoint::AfterScripts);
     }

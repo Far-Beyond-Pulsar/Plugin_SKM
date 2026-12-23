@@ -239,6 +239,7 @@ pub(super) fn registered_hub() -> EventHub {
 pub(super) fn frame(world: &mut World, hub: &EventHub, dt: f32, state: &mut ComponentRuntimeState) {
     run_animation_phase(world, dt);
     pulsar_world_registry::tick_live_components(world, hub, dt, 1, state);
+    register_notify_events(world, hub);
     flush_animation_notifies(world, hub, |_, _| None);
     hub.flush(FlushPoint::AfterScripts);
 }

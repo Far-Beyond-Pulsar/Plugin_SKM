@@ -1,6 +1,9 @@
 //! runtime crossings belong to the live player, not its sampled pose.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use engine_class_derive::{component_events, engine_class};
 use skeletal_assets::{
@@ -1212,6 +1215,107 @@ fn apply_root_motion(
     }
 }
 
+/// The assets the animators of a world play that can raise events, by address,
+/// each with the first descriptor the session's hub has of it.
+#[derive(Default)]
+struct RegisteredEvents(Mutex<HashMap<usize, Registered>>);
+
+struct Registered {
+    /// Held, so its address stays its own.
+    _asset: PlayedAsset,
+    descriptor: Option<Arc<EventDescriptor>>,
+}
+
+/// An asset whose events scripts may subscribe to before the first is raised.
+enum PlayedAsset {
+    Sequence(Arc<AnimSeqAsset>),
+    Montage(Arc<CompiledMontage>),
+}
+
+impl PlayedAsset {
+    fn address(&self) -> usize {
+        match self {
+            Self::Sequence(sequence) => Arc::as_ptr(sequence) as usize,
+            Self::Montage(montage) => Arc::as_ptr(montage) as usize,
+        }
+    }
+
+    fn register(&self, hub: &EventHub) -> Result<(), String> {
+        match self {
+            Self::Sequence(sequence) => register_animation_notifies(sequence, hub),
+            Self::Montage(montage) => register_montage_events(montage, hub),
+        }
+    }
+
+    /// One descriptor it registers: none when it raises nothing.
+    fn first_descriptor(&self) -> Option<u64> {
+        match self {
+            Self::Sequence(sequence) => {
+                let features = &sequence.features;
+                let notify = features.notifies.first();
+                notify
+                    .map(animation_notify_descriptor_id(sequence))
+                    .or_else(|| {
+                        let state = features.notify_states.first()?;
+                        Some(animation_notify_state_descriptor(sequence, state).id)
+                    })
+            }
+            Self::Montage(montage) => {
+                let kind = MONTAGE_LIFECYCLE_KINDS.first()?;
+                Some(montage_lifecycle_descriptor(&montage.id, kind).id)
+            }
+        }
+    }
+}
+
+/// Make the events of what the live animators play known to the session, before
+/// its scripts run. An asset is registered once per session however many
+/// animators play it.
+pub fn register_notify_events(world: &World, hub: &EventHub) {
+    profiling::profile_scope!("Animation::register_notify_events");
+    let mut played: HashMap<usize, PlayedAsset> = HashMap::new();
+    for (_, player) in world.query::<&AnimationComponent>() {
+        if !player.anim.steps {
+            continue;
+        }
+        let sequence = player.loaded_animation.iter().cloned();
+        let instance = player.anim.instance.iter();
+        let montages = instance.flat_map(|instance| instance.montages.instances());
+        played.extend(
+            sequence
+                .map(PlayedAsset::Sequence)
+                .chain(montages.map(|montage| PlayedAsset::Montage(montage.montage.clone())))
+                .map(|asset| (asset.address(), asset)),
+        );
+    }
+    let registered = world.extension::<RegisteredEvents>();
+    let mut registered = registered.0.lock().unwrap_or_else(PoisonError::into_inner);
+    registered.retain(|address, _| played.contains_key(address));
+    for (address, asset) in played {
+        // A world can outlive a session: the hub must still have what it was given.
+        let known = registered.get(&address).is_some_and(|before| {
+            before.descriptor.as_ref().is_none_or(|old| {
+                hub.descriptor(old.id)
+                    .is_some_and(|current| Arc::ptr_eq(old, &current))
+            })
+        });
+        if known {
+            continue;
+        }
+        if let Err(error) = asset.register(hub) {
+            tracing::warn!(%error, "could not register animation notifies");
+        }
+        let descriptor = asset.first_descriptor().and_then(|id| hub.descriptor(id));
+        registered.insert(
+            address,
+            Registered {
+                _asset: asset,
+                descriptor,
+            },
+        );
+    }
+}
+
 /// called after scripts release World, immediately before the AfterScripts flush.
 /// object references are resolved from the source owner's current script instance.
 /// A component that was disabled keeps the events its teardown produced (state
@@ -1397,8 +1501,6 @@ pub(super) struct NotifyPlayback {
     generation: i64,
     pending: VecDeque<PendingNotify>,
     tracker: NotifyTracker,
-    registered_descriptor: Option<Arc<EventDescriptor>>,
-    registered_sequence: Option<Arc<AnimSeqAsset>>,
 }
 
 impl NotifyPlayback {
@@ -1680,61 +1782,6 @@ impl AnimationComponent {
         collected
     }
 
-    pub(super) fn register_notify_events(&mut self, hub: &EventHub) -> Result<(), String> {
-        // Montages that are playing can raise their lifecycle and own notifies
-        let montages: Vec<Arc<CompiledMontage>> = self
-            .anim
-            .instance
-            .as_ref()
-            .map(|i| {
-                i.montages
-                    .instances()
-                    .iter()
-                    .map(|m| m.montage.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for montage in montages {
-            register_montage_events(&montage, hub)?;
-        }
-        let Some(sequence) = &self.loaded_animation else {
-            return Ok(());
-        };
-        if self
-            .notify_playback
-            .registered_descriptor
-            .as_ref()
-            .is_some_and(|old| {
-                hub.descriptor(old.id)
-                    .is_some_and(|current| Arc::ptr_eq(old, &current))
-            })
-            && self
-                .notify_playback
-                .registered_sequence
-                .as_ref()
-                .is_some_and(|old| Arc::ptr_eq(old, sequence))
-        {
-            return Ok(());
-        }
-        register_animation_notifies(sequence, hub)?;
-        // a descriptor identifies this registration without retaining the session bus.
-        self.notify_playback.registered_descriptor = sequence
-            .features
-            .notifies
-            .first()
-            .map(animation_notify_descriptor_id(sequence))
-            .or_else(|| {
-                sequence
-                    .features
-                    .notify_states
-                    .first()
-                    .map(|s| animation_notify_state_descriptor(sequence, s).id)
-            })
-            .and_then(|id| hub.descriptor(id));
-        self.notify_playback.registered_sequence = Some(sequence.clone());
-        Ok(())
-    }
-
     /// Register the descriptor of every queued occurrence (graph players, Blend
     /// Space samples and Montages, not just the single-sequence player).
     fn register_pending_events(&mut self, hub: &EventHub) -> Result<(), String> {
@@ -1932,7 +1979,7 @@ mod tests {
         owner: Entity,
     ) {
         p.animation_phase_step(dt);
-        p.tick(context, dt);
+        p.register_pending_events(hub).unwrap();
         let targets = vec![Some(owner); p.notify_playback.pending.len()];
         let _ = p.publish_directed_notifies(&context.events, hub, owner, &targets);
     }
@@ -1941,6 +1988,7 @@ mod tests {
     fn frame(world: &mut World, hub: &EventHub, dt: f32, state: &mut ComponentRuntimeState) {
         run_animation_phase(world, dt);
         pulsar_world_registry::tick_live_components(world, hub, dt, 1, state);
+        register_notify_events(world, hub);
     }
 
     fn registered_hub() -> EventHub {
@@ -2222,9 +2270,7 @@ mod tests {
     fn runtime_clock_keeps_large_cycle_offsets_and_zero_duration_is_silent() {
         let mut p = player();
         p.seek_animation(1_099_511_627_776.25).unwrap();
-        let hub = registered_hub();
-        let mut world = World::new();
-        p.begin_play(&mut ComponentContext::new(world.spawn(), &hub));
+        p.reconcile_notify_playback();
         p.advance(0.25);
         assert_eq!(p.notify_playback.pending.len(), 2);
         assert_eq!(p.notify_playback.pending[0].event.cycle, 1_099_511_627_776);

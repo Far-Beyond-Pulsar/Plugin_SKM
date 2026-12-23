@@ -2,26 +2,27 @@
 //! runtime contribution, grouped by the engine seam it plugs into.
 
 use animation_component::{
-    animation_asset_changed, flush_animation_notifies, records, relink_animators,
-    run_animation_phase, show_pose, AnimationComponent,
+    animation_asset_changed, flush_animation_notifies, records, register_notify_events,
+    relink_animators, run_animation_phase, show_pose, AnimationComponent,
 };
 use engine_backend::scene::game_hooks::{
     AssetChangedRegistration, AssetLinksChangedRegistration, ScriptVariableResolver,
     TickPhaseRegistration,
 };
-use engine_backend::scene::{
-    ClassSpec, ComponentsBuilder,
-};
+use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use helio_component::skinning::{SkeletalPose, SkeletalPoseAccess};
 use pulsar_class::records::RecordMigrationRegistration;
 use pulsar_scenedb::World;
+use pulsar_world_registry::systems::{System, COMPONENTS};
 
 /// Everything the animation plugin registers for a game.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
-    p.components()
-        .class::<AnimationComponent>(ClassSpec::default());
+    p.components().class::<AnimationComponent>(ClassSpec {
+        systems: &[NOTIFY_EVENTS],
+        ..ClassSpec::default()
+    });
 
     // ── Game loop ───────────────────────────────────────────────────────────
 
@@ -111,6 +112,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         kind_of: animation_change,
     });
 }
+
+/// What the animators play can be subscribed to before the first script runs.
+const NOTIFY_EVENTS: System = System::new("pulsar.animation.notify_events", |frame| {
+    register_notify_events(frame.world, frame.events);
+})
+.after(&[COMPONENTS]);
 
 fn publish_animation_notifies(
     world: &mut World,
