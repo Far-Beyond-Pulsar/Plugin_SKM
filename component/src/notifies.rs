@@ -812,7 +812,7 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
     let meshes = helio_component::skinning::skinned_mesh_access();
     // The meshes any animator drives: the others hold their own pose.
     let mut animated = std::collections::HashSet::new();
-    for instance in players {
+    for (turn, instance) in players.into_iter().enumerate() {
         let link = world
             .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
             .map(|link| (link.is_enabled(), link.entity()));
@@ -840,6 +840,7 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
         }
         let mut moved = None;
         if live {
+            player.anim.turn = turn as u32;
             // a failed suffix is retried in the next AfterScripts publication phase.
             player.animation_phase_step(delta_seconds);
             moved = player.take_root_motion();
@@ -1414,6 +1415,7 @@ impl AnimationComponent {
             return Ok(());
         };
         instance.set_root_motion_extraction(policy.mode.extracts());
+        instance.set_search_turn(self.anim.turn);
         instance.advance(scaled, TimeStep::Variable, UpdateMode::Play);
         let position = instance.single_sequence_position();
         if position.is_some_and(|p| !p.is_finite() || p.abs() > f32::MAX as f64) {

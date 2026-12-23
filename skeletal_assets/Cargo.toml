@@ -24,3 +24,7 @@ tempfile = { workspace = true }
 [[bench]]
 name = "track_sampling"
 harness = false
+
+[[bench]]
+name = "pose_search"
+harness = false

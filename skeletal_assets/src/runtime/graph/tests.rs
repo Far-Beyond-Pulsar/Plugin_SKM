@@ -1600,6 +1600,43 @@ fn pose_search_picks_the_matching_clip_reports_its_cost_and_plays_the_fallback_w
         .any(|d| d.code == "graph.pose_search_unavailable"));
 }
 
+#[test]
+fn characters_that_start_together_do_not_keep_searching_together() {
+    let mut f = Fixture::new();
+    let (db_id, _, _) = pose_db(&mut f);
+    let asset = f.graph(&[], |b| {
+        b.node(
+            "ps",
+            "anim.pose_search",
+            &[
+                ("database", js(&db_id)),
+                ("search_interval", json!(0.1)),
+                ("query_debug", json!(true)),
+            ],
+        );
+        b.wire("ps", "out", "pose");
+    });
+    const CHARACTERS: usize = 60;
+    let mut crowd: Vec<_> = (0..CHARACTERS)
+        .map(|turn| {
+            let mut inst = f.instance(&asset);
+            inst.set_search_turn(turn as u32);
+            inst
+        })
+        .collect();
+    let mut searches = |inst: &mut AnimInstance| {
+        step(inst, 0.01);
+        inst.report.searches.len()
+    };
+    let mut frame = || -> usize { crowd.iter_mut().map(&mut searches).sum() };
+    assert_eq!(frame(), CHARACTERS, "everyone needs a first pose at once");
+    // Six of sixty a frame when ten frames pass between searches.
+    let after: Vec<usize> = (0..30).map(|_| frame()).collect();
+    assert!(after.iter().all(|&n| n <= 12), "{after:?}");
+    let total: usize = after.iter().sum();
+    assert!((150..=200).contains(&total), "{total} in 30 frames");
+}
+
 // ---- sync groups ----------------------------------------------------------------------------------------
 
 #[test]

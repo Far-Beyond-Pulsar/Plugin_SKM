@@ -755,6 +755,7 @@ impl GraphInstance {
                         next_uid: &mut *env.next_uid,
                         quiet: env.quiet,
                         root_motion_in_pose: env.root_motion_in_pose,
+                        search_turn: env.search_turn,
                     };
                     inst.update(&mut child_env, w);
                     st.inst = Some(inst);
@@ -801,7 +802,13 @@ impl GraphInstance {
         st.since_search += dt;
         let due = st.current.is_none() || st.since_search >= cfg.interval;
         if due {
-            st.since_search = 0.0;
+            // The first search is at once; the next comes part of an interval
+            // later, a different part for each character. Steps of the golden
+            // ratio spread any number of them evenly.
+            st.since_search = match st.current {
+                None => cfg.interval * (env.search_turn as f64 * 0.618_033_988_75).fract() as f32,
+                Some(_) => 0.0,
+            };
             let pose = st
                 .last_pose
                 .clone()
@@ -1396,6 +1403,7 @@ impl GraphInstance {
                             next_uid: &mut *env.next_uid,
                             quiet: env.quiet,
                             root_motion_in_pose: env.root_motion_in_pose,
+                            search_turn: env.search_turn,
                         };
                         let out = inst.evaluate(&mut child_env);
                         st.inst = Some(inst);

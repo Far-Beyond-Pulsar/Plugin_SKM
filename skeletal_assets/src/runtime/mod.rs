@@ -15,6 +15,7 @@ pub mod memory;
 pub mod montage;
 pub mod playback;
 pub mod pose;
+mod pose_tree;
 pub mod posesearch;
 pub mod retarget;
 pub mod rootmotion;
