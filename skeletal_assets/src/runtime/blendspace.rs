@@ -9,13 +9,16 @@
 
 use std::sync::Arc;
 
+use smallvec::{smallvec, SmallVec};
+
 use crate::blend_space::{BlendAxis, BlendSpaceAsset, EdgePolicy, SampleLoop, SyncMode};
 
 use super::clip::CompiledClip;
+use super::name::Name;
 
 #[derive(Clone, Debug)]
 pub struct CompiledSample {
-    pub id: String,
+    pub id: Name,
     pub clip: Arc<CompiledClip>,
     pub x: f32,
     pub y: f32,
@@ -32,6 +35,9 @@ pub struct SampleWeight {
     pub weight: f32,
 }
 
+/// The samples at one point of a blend space: three at most.
+pub type SampleWeights = SmallVec<[SampleWeight; 3]>;
+
 #[derive(Clone, Debug)]
 pub struct CompiledBlendSpace {
     pub id: String,
@@ -39,7 +45,7 @@ pub struct CompiledBlendSpace {
     pub y_axis: Option<BlendAxis>,
     pub samples: Vec<CompiledSample>,
     pub sync_mode: SyncMode,
-    pub leader: Option<String>,
+    pub leader: Option<Name>,
     triangles: Vec<[usize; 3]>,
     /// Sample indices ordered along the line for 1D spaces and for 2D spaces
     /// whose samples are collinear (no triangle exists).
@@ -58,7 +64,7 @@ impl CompiledBlendSpace {
             .iter()
             .zip(clips)
             .map(|(s, clip)| CompiledSample {
-                id: s.id.clone(),
+                id: Name::new(&s.id),
                 clip,
                 x: s.x,
                 y: s.y.unwrap_or(0.0),
@@ -76,7 +82,7 @@ impl CompiledBlendSpace {
             x_axis: asset.x_axis.clone(),
             y_axis: asset.y_axis.clone(),
             sync_mode: asset.sync.mode,
-            leader: asset.sync.leader.clone(),
+            leader: asset.sync.leader.as_deref().map(Name::new),
             samples,
             triangles: Vec::new(),
             line: Vec::new(),
@@ -137,7 +143,7 @@ impl CompiledBlendSpace {
 
     /// Contributing samples and normalised weights for an input, ordered by
     /// sample index. The result always has at least one entry.
-    pub fn solve(&self, x: f32, y: f32) -> Vec<SampleWeight> {
+    pub fn solve(&self, x: f32, y: f32) -> SampleWeights {
         let (x, y) = self.clamp_input(x, y);
         let mut out = if !self.triangles.is_empty() {
             self.solve_2d(x, y)
@@ -147,7 +153,7 @@ impl CompiledBlendSpace {
         out.retain(|w| w.weight > 1e-6);
         let total: f32 = out.iter().map(|w| w.weight).sum();
         if out.is_empty() || total <= 0.0 {
-            return vec![SampleWeight {
+            return smallvec![SampleWeight {
                 sample: self.line.first().copied().unwrap_or(0),
                 weight: 1.0,
             }];
@@ -159,9 +165,9 @@ impl CompiledBlendSpace {
         out
     }
 
-    fn solve_line(&self, x: f32, y: f32) -> Vec<SampleWeight> {
+    fn solve_line(&self, x: f32, y: f32) -> SampleWeights {
         let one = |i: usize| {
-            vec![SampleWeight {
+            smallvec![SampleWeight {
                 sample: i,
                 weight: 1.0,
             }]
@@ -172,7 +178,7 @@ impl CompiledBlendSpace {
         }
         // Parameter along the line: x for 1D; the projection onto the first-to-last
         // segment for collinear 2D samples.
-        let (t_of, t_in): (Vec<f32>, f32) = if self.y_axis.is_none() {
+        let (t_of, t_in): (SmallVec<[f32; 16]>, f32) = if self.y_axis.is_none() {
             (line.iter().map(|&i| self.samples[i].x).collect(), x)
         } else {
             let a = self.normalised(&self.samples[line[0]]);
@@ -206,7 +212,7 @@ impl CompiledBlendSpace {
             } else {
                 ((t_in - lo_t) / span).clamp(0.0, 1.0)
             };
-            vec![
+            smallvec![
                 SampleWeight {
                     sample: line[lo],
                     weight: 1.0 - w,
@@ -228,7 +234,7 @@ impl CompiledBlendSpace {
             } else {
                 ((t - lo_t) / span).clamp(0.0, 1.0)
             };
-            return vec![
+            return smallvec![
                 SampleWeight {
                     sample: line[n - 1],
                     weight: 1.0 - w,
@@ -243,17 +249,17 @@ impl CompiledBlendSpace {
         pair(hi - 1, hi, t_of[hi - 1], t_of[hi])
     }
 
-    fn solve_2d(&self, x: f32, y: f32) -> Vec<SampleWeight> {
+    fn solve_2d(&self, x: f32, y: f32) -> SampleWeights {
         let ya = self.y_axis.as_ref().expect("2D space");
         let p = [norm(x, &self.x_axis), norm(y, ya)];
-        let pts: Vec<[f32; 2]> = self.samples.iter().map(|s| self.normalised(s)).collect();
-        let mut best: Option<(f32, Vec<SampleWeight>)> = None;
+        let pts: SmallVec<[[f32; 2]; 16]> = self.samples.iter().map(|s| self.normalised(s)).collect();
+        let mut best: Option<(f32, SampleWeights)> = None;
         for tri in &self.triangles {
             let [a, b, c] = *tri;
             let bary = barycentric(p, pts[a], pts[b], pts[c]);
             let inside = bary.iter().all(|&w| w >= -1e-5);
             if inside {
-                let w: Vec<_> = tri
+                let w: SampleWeights = tri
                     .iter()
                     .zip(bary)
                     .map(|(&s, w)| SampleWeight {
@@ -273,7 +279,7 @@ impl CompiledBlendSpace {
                 if better {
                     best = Some((
                         d,
-                        vec![
+                        smallvec![
                             SampleWeight {
                                 sample: tri[i],
                                 weight: 1.0 - t,

@@ -43,6 +43,7 @@ pub mod ik_rig;
 pub mod mask_library;
 pub mod montage;
 pub mod picker;
+pub mod packed;
 pub mod pose_db;
 pub mod report;
 pub mod retarget;

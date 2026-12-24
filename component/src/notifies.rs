@@ -20,7 +20,7 @@ use skeletal_assets::{
 
 use super::{AnimationComponent, RootMotionMove, SharedPoses};
 use crate::course;
-use helio_component::skinning::{SharedPose, SkinnedMeshAccess};
+use helio_component::skinning::{OwnPose, SharedPose, SkinnedMeshAccess};
 use pulsar_events::{
     EventCategory, EventHub, entity_channel,
     gamma::{DynEvent, DynValue, EventDescriptor, FieldType},
@@ -607,33 +607,27 @@ pub fn component_animation_notify_events(
     catalog
 }
 
-/// How a pending occurrence is also shown to the generic component event bridge.
+/// Something an animator raised, as its step left it. What a listener is told of it is
+/// made when there is one: most of what a crowd raises is heard by nobody.
 #[derive(Debug)]
-enum Bridge {
-    /// `AnimationComponent.animation_notify`: notifies and notify-state phases.
-    Notify,
-    /// `AnimationComponent.montage_<kind>`.
+enum Raised {
+    /// A notify, or a phase of a notify state, from a playback instance.
+    Played(NotifyOccurrence),
+    /// `kind` is one of [`MONTAGE_LIFECYCLE_KINDS`]: `interrupted` is the extra event
+    /// raised after `ended` when the result is an interruption.
     Montage {
+        event: MontageEvent,
         kind: &'static str,
-        event: MontageLifecycleEvent,
     },
-    /// `AnimationComponent.anim_state_entered` and the other three state machine events.
-    State {
-        kind: StateEventKind,
-        event: AnimStateEvent,
-    },
+    /// A state machine event of the graph the component plays.
+    State { event: StateEvent, graph_id: String },
 }
 
 /// One occurrence waiting for delivery through the component's event channel.
 #[derive(Debug)]
 struct PendingNotify {
-    event: AnimationNotifyEvent,
-    bridge: Bridge,
-    /// The canonical per-asset event, published on the target entity's channel.
-    authored: DynEvent,
-    /// Registered on whichever bus finally delivers the occurrence.
-    descriptor: EventDescriptor,
-    target: NotifyTarget,
+    raised: Raised,
+    generation: i64,
     generic_accepted: bool,
 }
 
@@ -647,153 +641,251 @@ fn payload_values(fields: &[NotifyField]) -> impl Iterator<Item = DynValue> + '_
 }
 
 impl PendingNotify {
-    /// A notify, or a phase of a notify state, from a playback instance.
-    fn from_occurrence(occurrence: &NotifyOccurrence, generation: i64) -> Self {
-        let descriptor = match (&occurrence.owner, occurrence.item) {
-            (NotifyOwner::Sequence(s), NotifyItem::Notify(i)) => {
-                animation_notify_descriptor(s, &s.features.notifies[i])
-            }
-            (NotifyOwner::Sequence(s), NotifyItem::State(i)) => {
-                animation_notify_state_descriptor(s, &s.features.notify_states[i])
-            }
-            (NotifyOwner::Montage(m), NotifyItem::Notify(i)) => {
-                montage_notify_descriptor(&m.id, &m.notifies[i])
-            }
-            (NotifyOwner::Montage(m), NotifyItem::State(i)) => {
-                montage_notify_state_descriptor(&m.id, &m.notify_states[i])
-            }
-        };
-        let event = AnimationNotifyEvent {
-            sequence_id: occurrence.owner.id(),
-            notify_id: occurrence.id().to_owned(),
-            notify_name: occurrence.name().to_owned(),
-            clip_time: occurrence.asset_time() as f64,
-            playback_time: occurrence.position,
-            cycle: occurrence.cycle,
-            generation,
-            playback_instance: occurrence.instance as i64,
-            notify_phase: occurrence.phase.name().to_owned(),
-            tick_delta: occurrence.delta as f64,
-            end_reason: occurrence.end_reason.map_or("", EndReason::name).to_owned(),
-            source_kind: occurrence.owner.kind().to_owned(),
-        };
-        let mut fields = vec![
-            DynValue::U64(0),
-            DynValue::U64(0),
-            DynValue::Str(event.sequence_id.clone()),
-            DynValue::Str(event.notify_id.clone()),
-            DynValue::Str(event.notify_name.clone()),
-            DynValue::F64(event.clip_time),
-            DynValue::F64(event.playback_time),
-            DynValue::I64(event.cycle),
-            DynValue::I64(generation),
-            DynValue::I64(event.playback_instance),
-            DynValue::Str(event.notify_phase.clone()),
-            DynValue::F64(event.tick_delta),
-            DynValue::Str(event.end_reason.clone()),
-            DynValue::Str(event.source_kind.clone()),
-        ];
-        fields.extend(payload_values(occurrence.fields()));
+    fn new(raised: Raised, generation: i64) -> Self {
         Self {
-            authored: DynEvent::new(descriptor.id, fields),
-            descriptor,
-            target: occurrence.target().clone(),
+            raised,
+            generation,
             generic_accepted: false,
-            bridge: Bridge::Notify,
-            event,
         }
     }
 
-    /// A Montage lifecycle event of one instance. `interrupted` is the extra
-    /// event raised after `ended` when the result is an interruption.
-    fn lifecycle(event: &MontageEvent, kind: &'static str, generation: i64) -> Self {
-        let mut data = MontageLifecycleEvent {
-            montage_id: event.montage.clone(),
-            instance: event.handle.0 as i64,
-            generation,
-            ..Default::default()
-        };
-        match &event.kind {
-            MontageEventKind::SectionChanged { from, to } => {
-                data.section_from = from.clone().unwrap_or_default();
-                data.section_to = to.clone();
+    /// The event of `AnimationComponent` that shows this occurrence, whatever raised it.
+    fn generic_name(&self) -> &'static str {
+        match &self.raised {
+            Raised::Played(_) => "AnimationComponent.animation_notify",
+            Raised::Montage { kind, .. } => match *kind {
+                "started" => "AnimationComponent.montage_started",
+                "blended_in" => "AnimationComponent.montage_blended_in",
+                "section_changed" => "AnimationComponent.montage_section_changed",
+                "blending_out" => "AnimationComponent.montage_blending_out",
+                "ended" => "AnimationComponent.montage_ended",
+                _ => "AnimationComponent.montage_interrupted",
+            },
+            Raised::State { event, .. } => match event.kind {
+                StateEventKind::Entered => "AnimationComponent.anim_state_entered",
+                StateEventKind::Exited => "AnimationComponent.anim_state_exited",
+                StateEventKind::TransitionStarted => "AnimationComponent.anim_transition_started",
+                StateEventKind::TransitionCompleted => {
+                    "AnimationComponent.anim_transition_completed"
+                }
+            },
+        }
+    }
+
+    fn publish_generic(
+        &self,
+        events: &pulsar_world_registry::ComponentEventWriter<'_>,
+    ) -> Result<(), String> {
+        match &self.raised {
+            Raised::Played(occurrence) => {
+                events.animation_notify(notify_event(occurrence, self.generation))
             }
-            MontageEventKind::Ended(result) => {
-                data.result = montage_result_name(*result).to_owned();
-                if let MontageResult::Interrupted { by } = result {
-                    data.interrupted_by = by.0 as i64;
+            Raised::Montage { event, kind } => {
+                let event = lifecycle_event(event, kind, self.generation);
+                match *kind {
+                    "started" => events.montage_started(event),
+                    "blended_in" => events.montage_blended_in(event),
+                    "section_changed" => events.montage_section_changed(event),
+                    "blending_out" => events.montage_blending_out(event),
+                    "ended" => events.montage_ended(event),
+                    _ => events.montage_interrupted(event),
                 }
             }
-            _ => {}
+            Raised::State { event, graph_id } => {
+                let data = state_event(event, graph_id, self.generation);
+                match event.kind {
+                    StateEventKind::Entered => events.anim_state_entered(data),
+                    StateEventKind::Exited => events.anim_state_exited(data),
+                    StateEventKind::TransitionStarted => events.anim_transition_started(data),
+                    StateEventKind::TransitionCompleted => events.anim_transition_completed(data),
+                }
+            }
         }
-        if kind == "interrupted" {
-            data.result = "interrupted".to_owned();
+    }
+
+    /// Whom the asset's own event is for.
+    fn target(&self) -> &NotifyTarget {
+        match &self.raised {
+            Raised::Played(occurrence) => occurrence.target(),
+            Raised::Montage { .. } | Raised::State { .. } => &NotifyTarget::Self_,
         }
-        let descriptor = montage_lifecycle_descriptor(&event.montage, kind);
-        let authored = DynEvent::new(
-            descriptor.id,
-            vec![
-                DynValue::U64(0),
-                DynValue::U64(0),
-                DynValue::Str(data.montage_id.clone()),
-                DynValue::I64(data.instance),
-                DynValue::Str(data.section_from.clone()),
-                DynValue::Str(data.section_to.clone()),
-                DynValue::Str(data.result.clone()),
-                DynValue::I64(data.interrupted_by),
-                DynValue::I64(generation),
-            ],
-        );
-        Self {
-            event: AnimationNotifyEvent::default(),
-            bridge: Bridge::Montage { kind, event: data },
-            authored,
-            descriptor,
-            target: NotifyTarget::Self_,
-            generic_accepted: false,
+    }
+
+    /// The asset's own event `id`, as raised by `source` for `target`.
+    fn authored(&self, id: u64, target: Entity, source: Entity) -> DynEvent {
+        let mut fields = vec![DynValue::U64(target.bits()), DynValue::U64(source.bits())];
+        match &self.raised {
+            Raised::Played(occurrence) => {
+                let event = notify_event(occurrence, self.generation);
+                fields.extend([
+                    DynValue::Str(event.sequence_id),
+                    DynValue::Str(event.notify_id),
+                    DynValue::Str(event.notify_name),
+                    DynValue::F64(event.clip_time),
+                    DynValue::F64(event.playback_time),
+                    DynValue::I64(event.cycle),
+                    DynValue::I64(event.generation),
+                    DynValue::I64(event.playback_instance),
+                    DynValue::Str(event.notify_phase),
+                    DynValue::F64(event.tick_delta),
+                    DynValue::Str(event.end_reason),
+                    DynValue::Str(event.source_kind),
+                ]);
+                fields.extend(payload_values(occurrence.fields()));
+            }
+            Raised::Montage { event, kind } => {
+                let data = lifecycle_event(event, kind, self.generation);
+                fields.extend([
+                    DynValue::Str(data.montage_id),
+                    DynValue::I64(data.instance),
+                    DynValue::Str(data.section_from),
+                    DynValue::Str(data.section_to),
+                    DynValue::Str(data.result),
+                    DynValue::I64(data.interrupted_by),
+                    DynValue::I64(data.generation),
+                ]);
+            }
+            Raised::State { event, graph_id } => {
+                let data = state_event(event, graph_id, self.generation);
+                fields.extend([
+                    DynValue::Str(data.graph_id),
+                    DynValue::Str(data.machine),
+                    DynValue::Str(data.state),
+                    DynValue::Str(data.from_state),
+                    DynValue::Str(data.to_state),
+                    DynValue::Str(data.transition),
+                    DynValue::I64(data.generation),
+                ]);
+            }
+        }
+        DynEvent::new(id, fields)
+    }
+}
+
+fn notify_event(occurrence: &NotifyOccurrence, generation: i64) -> AnimationNotifyEvent {
+    AnimationNotifyEvent {
+        sequence_id: occurrence.owner.id(),
+        notify_id: occurrence.id().to_owned(),
+        notify_name: occurrence.name().to_owned(),
+        clip_time: occurrence.asset_time() as f64,
+        playback_time: occurrence.position,
+        cycle: occurrence.cycle,
+        generation,
+        playback_instance: occurrence.instance as i64,
+        notify_phase: occurrence.phase.name().to_owned(),
+        tick_delta: occurrence.delta as f64,
+        end_reason: occurrence.end_reason.map_or("", EndReason::name).to_owned(),
+        source_kind: occurrence.owner.kind().to_owned(),
+    }
+}
+
+fn lifecycle_event(event: &MontageEvent, kind: &str, generation: i64) -> MontageLifecycleEvent {
+    let mut data = MontageLifecycleEvent {
+        montage_id: event.montage.clone(),
+        instance: event.handle.0 as i64,
+        generation,
+        ..Default::default()
+    };
+    match &event.kind {
+        MontageEventKind::SectionChanged { from, to } => {
+            data.section_from = from.clone().unwrap_or_default();
+            data.section_to = to.clone();
+        }
+        MontageEventKind::Ended(result) => {
+            data.result = montage_result_name(*result).to_owned();
+            if let MontageResult::Interrupted { by } = result {
+                data.interrupted_by = by.0 as i64;
+            }
+        }
+        _ => {}
+    }
+    if kind == "interrupted" {
+        data.result = "interrupted".to_owned();
+    }
+    data
+}
+
+fn state_event(event: &StateEvent, graph_id: &str, generation: i64) -> AnimStateEvent {
+    AnimStateEvent {
+        graph_id: graph_id.to_owned(),
+        machine: event.machine.clone(),
+        state: event.state.clone(),
+        from_state: event.from_state.clone(),
+        to_state: event.to_state.clone(),
+        transition: event.transition.clone(),
+        generation,
+    }
+}
+
+/// The ids of the assets' own events raised in one flush, each made and registered on
+/// the session's hub once however many animators raised it.
+#[derive(Default)]
+struct RaisedIds {
+    /// By the address of the asset, held so it stays its own, and the item in it.
+    played: HashMap<(usize, NotifyItem), (NotifyOwner, u64)>,
+    /// By asset id, then kind of event.
+    named: HashMap<String, Vec<(&'static str, u64)>>,
+}
+
+impl RaisedIds {
+    fn of(&mut self, raised: &Raised, hub: &EventHub) -> u64 {
+        match raised {
+            Raised::Played(occurrence) => {
+                let key = (occurrence.owner.address(), occurrence.item);
+                let (_, id) = self.played.entry(key).or_insert_with(|| {
+                    let id = register(hub, occurrence_descriptor(occurrence));
+                    (occurrence.owner.clone(), id)
+                });
+                *id
+            }
+            Raised::Montage { event, kind } => self.named(&event.montage, kind, || {
+                register(hub, montage_lifecycle_descriptor(&event.montage, kind))
+            }),
+            Raised::State { event, graph_id } => self.named(graph_id, event.kind.name(), || {
+                register(hub, anim_state_descriptor(graph_id, event.kind))
+            }),
+        }
+    }
+
+    fn named(&mut self, asset: &str, kind: &'static str, id: impl FnOnce() -> u64) -> u64 {
+        if !self.named.contains_key(asset) {
+            self.named.insert(asset.to_owned(), Vec::new());
+        }
+        let kinds = self.named.get_mut(asset).expect("inserted above");
+        if let Some((_, id)) = kinds.iter().find(|(known, _)| *known == kind) {
+            return *id;
+        }
+        let id = id();
+        kinds.push((kind, id));
+        id
+    }
+}
+
+fn occurrence_descriptor(occurrence: &NotifyOccurrence) -> EventDescriptor {
+    match (&occurrence.owner, occurrence.item) {
+        (NotifyOwner::Sequence(s), NotifyItem::Notify(i)) => {
+            animation_notify_descriptor(s, &s.features.notifies[i])
+        }
+        (NotifyOwner::Sequence(s), NotifyItem::State(i)) => {
+            animation_notify_state_descriptor(s, &s.features.notify_states[i])
+        }
+        (NotifyOwner::Montage(m), NotifyItem::Notify(i)) => {
+            montage_notify_descriptor(&m.id, &m.notifies[i])
+        }
+        (NotifyOwner::Montage(m), NotifyItem::State(i)) => {
+            montage_notify_state_descriptor(&m.id, &m.notify_states[i])
         }
     }
 }
 
-impl PendingNotify {
-    /// A state machine event of the component's graph.
-    fn state(event: &StateEvent, graph_id: &str, generation: i64) -> Self {
-        let data = AnimStateEvent {
-            graph_id: graph_id.to_owned(),
-            machine: event.machine.clone(),
-            state: event.state.clone(),
-            from_state: event.from_state.clone(),
-            to_state: event.to_state.clone(),
-            transition: event.transition.clone(),
-            generation,
-        };
-        let descriptor = anim_state_descriptor(graph_id, event.kind);
-        let authored = DynEvent::new(
-            descriptor.id,
-            vec![
-                DynValue::U64(0),
-                DynValue::U64(0),
-                DynValue::Str(data.graph_id.clone()),
-                DynValue::Str(data.machine.clone()),
-                DynValue::Str(data.state.clone()),
-                DynValue::Str(data.from_state.clone()),
-                DynValue::Str(data.to_state.clone()),
-                DynValue::Str(data.transition.clone()),
-                DynValue::I64(generation),
-            ],
-        );
-        Self {
-            event: AnimationNotifyEvent::default(),
-            bridge: Bridge::State {
-                kind: event.kind,
-                event: data,
-            },
-            authored,
-            descriptor,
-            target: NotifyTarget::Self_,
-            generic_accepted: false,
-        }
+/// Put `descriptor` on the hub, where a script may look for it, and give its id. One
+/// that conflicts with the session's keeps its id: publishing it is what fails.
+fn register(hub: &EventHub, descriptor: EventDescriptor) -> u64 {
+    let id = descriptor.id;
+    if let Err(error) = hub.register(descriptor, EventCategory::Custom("Animation".into())) {
+        tracing::warn!(%error, "animation notify schema conflicts with the running session");
     }
+    id
 }
 
 fn montage_result_name(result: MontageResult) -> &'static str {
@@ -904,16 +996,16 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
     };
 
     profiling::profile_scope!("Animation::show");
+    let mut own = Vec::new();
+    let mut together = Vec::new();
     for (prepared, stepped) in prepared.iter().zip(stepped) {
-        if let (Some(access), Some(shown)) = (meshes, stepped.shown) {
-            for &mesh in &prepared.driven.set.meshes {
-                match &shown {
-                    Shown::Own(bones, pose) => {
-                        (access.show_pose)(world, mesh, bones.clone(), pose.clone())
-                    }
-                    Shown::Shared(pose) => (access.show_shared)(world, mesh, pose),
-                };
+        let driven = &prepared.driven.set.meshes;
+        match stepped.shown {
+            Some(Shown::Own(bones, pose)) => own.extend(own_poses(driven, bones, pose)),
+            Some(Shown::Shared(pose)) => {
+                together.extend(driven.iter().map(|mesh| (*mesh, pose.clone())));
             }
+            None => {}
         }
         if let (Some(delta), Some(owner)) = (stepped.moved, prepared.owner) {
             apply_root_motion(world, owner, &delta);
@@ -921,6 +1013,8 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
     }
     // The meshes any animator drives: the others hold their own pose.
     if let Some(access) = meshes {
+        (access.show_poses)(world, own);
+        (access.show_shared)(world, &together);
         let driven = prepared.iter().flat_map(|p| &p.driven.set.meshes);
         let all = driven.clone().fold(1u64, |sum, mesh| {
             sum.wrapping_add((mesh.bits() + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -1177,10 +1271,23 @@ pub fn show_pose(world: &mut World, instance: Entity) {
             player.take_shown_pose()
         });
     if let Some((bones, pose)) = shown {
-        for mesh in driven.meshes {
-            (access.show_pose)(world, mesh, bones.clone(), pose.clone());
-        }
+        (access.show_poses)(world, own_poses(&driven.meshes, bones, pose));
     }
+}
+
+/// One pose on each of `meshes`.
+fn own_poses(meshes: &[Entity], bones: Arc<[String]>, pose: Vec<[[f32; 4]; 4]>) -> Vec<OwnPose> {
+    let one = |instance: Entity, pose| OwnPose {
+        instance,
+        bones: bones.clone(),
+        pose,
+    };
+    let Some((last, others)) = meshes.split_last() else {
+        return Vec::new();
+    };
+    let mut shown: Vec<OwnPose> = others.iter().map(|m| one(*m, pose.clone())).collect();
+    shown.push(one(*last, pose));
+    shown
 }
 
 /// Move `owner` by a root-motion delta in its own local frame. Moving is
@@ -1330,6 +1437,8 @@ pub fn flush_animation_notifies(
         .filter(|(_, player)| player.notify_playback.has_pending())
         .map(|(entity, _)| entity)
         .collect();
+    let mut ids = RaisedIds::default();
+    let mut targets = Vec::new();
     for instance in players {
         let Some(link) =
             world.get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
@@ -1338,45 +1447,29 @@ pub fn flush_animation_notifies(
         };
         let owner = link.entity();
         let enabled = link.is_enabled();
-        if !world.is_alive(owner) {
-            world
-                .get_mut::<AnimationComponent>(instance)
-                .unwrap()
-                .notify_playback
-                .pending
-                .clear();
+        let alive = world.is_alive(owner);
+        let mut player = world.get_mut::<AnimationComponent>(instance).unwrap();
+        if !alive {
+            player.notify_playback.pending.clear();
             continue;
         }
         if enabled {
-            world
-                .get_mut::<AnimationComponent>(instance)
-                .unwrap()
-                .reconcile_notify_playback();
+            player.reconcile_notify_playback();
         }
-        let target_names: Vec<_> = world
-            .get::<AnimationComponent>(instance)
-            .unwrap()
-            .notify_playback
-            .pending
-            .iter()
-            .map(|pending| pending.target.clone())
-            .collect();
-        let targets: Vec<_> = target_names
-            .iter()
-            .map(|target| {
-                let target = match target {
-                    NotifyTarget::Self_ => Some(owner),
-                    NotifyTarget::ClassVariable(name) => resolve(owner, name),
-                };
-                target.filter(|&target| world.is_alive(target))
-            })
-            .collect();
+        drop(player);
+        let player = world.get::<AnimationComponent>(instance).unwrap();
+        targets.clear();
+        targets.extend(player.notify_playback.pending.iter().map(|pending| {
+            let target = match pending.target() {
+                NotifyTarget::Self_ => Some(owner),
+                NotifyTarget::ClassVariable(name) => resolve(owner, name),
+            };
+            target.filter(|&target| world.is_alive(target))
+        }));
         let context = pulsar_world_registry::ComponentContext::for_instance(instance, owner, hub);
         let mut player = world.get_mut::<AnimationComponent>(instance).unwrap();
-        if let Err(error) = player.register_pending_events(hub) {
-            tracing::warn!(%error, "animation notify schema conflicts with the running session");
-        }
-        if let Err(error) = player.publish_directed_notifies(&context.events, hub, owner, &targets)
+        if let Err(error) =
+            player.publish_directed_notifies(&context.events, hub, &mut ids, owner, &targets)
         {
             tracing::warn!(%error, "could not queue animation notify; retaining it");
         }
@@ -1527,12 +1620,13 @@ impl NotifyPlayback {
         graph_id: &str,
     ) -> Result<(), String> {
         let generation = self.generation;
-        self.pending.extend(
-            report
-                .state_events
-                .iter()
-                .map(|e| PendingNotify::state(e, graph_id, generation)),
-        );
+        self.pending.extend(report.state_events.iter().map(|event| {
+            let raised = Raised::State {
+                event: event.clone(),
+                graph_id: graph_id.to_owned(),
+            };
+            PendingNotify::new(raised, generation)
+        }));
         let mut occurrences = Vec::new();
         let result = self.tracker.observe_report(report, &mut occurrences);
         self.push_lifecycle(
@@ -1541,8 +1635,8 @@ impl NotifyPlayback {
         );
         self.pending.extend(
             occurrences
-                .iter()
-                .map(|o| PendingNotify::from_occurrence(o, generation)),
+                .into_iter()
+                .map(|played| PendingNotify::new(Raised::Played(played), generation)),
         );
         self.push_lifecycle(
             montage_events.iter().filter(|e| !is_early(&e.kind)),
@@ -1569,14 +1663,18 @@ impl NotifyPlayback {
                 MontageEventKind::BlendingOut => "blending_out",
                 MontageEventKind::Ended(_) => "ended",
             };
+            let raised = |kind| Raised::Montage {
+                event: event.clone(),
+                kind,
+            };
             self.pending
-                .push_back(PendingNotify::lifecycle(event, kind, generation));
+                .push_back(PendingNotify::new(raised(kind), generation));
             if matches!(
                 event.kind,
                 MontageEventKind::Ended(MontageResult::Interrupted { .. })
             ) {
                 self.pending
-                    .push_back(PendingNotify::lifecycle(event, "interrupted", generation));
+                    .push_back(PendingNotify::new(raised("interrupted"), generation));
             }
         }
     }
@@ -1589,8 +1687,8 @@ impl NotifyPlayback {
         let generation = self.generation;
         self.pending.extend(
             occurrences
-                .iter()
-                .map(|o| PendingNotify::from_occurrence(o, generation)),
+                .into_iter()
+                .map(|played| PendingNotify::new(Raised::Played(played), generation)),
         );
     }
 
@@ -1782,28 +1880,14 @@ impl AnimationComponent {
         collected
     }
 
-    /// Register the descriptor of every queued occurrence (graph players, Blend
-    /// Space samples and Montages, not just the single-sequence player).
-    fn register_pending_events(&mut self, hub: &EventHub) -> Result<(), String> {
-        let mut seen: Vec<u64> = Vec::new();
-        for pending in &self.notify_playback.pending {
-            if seen.contains(&pending.descriptor.id) {
-                continue;
-            }
-            seen.push(pending.descriptor.id);
-            hub.register(
-                pending.descriptor.clone(),
-                EventCategory::Custom("Animation".into()),
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-
+    /// Tell whoever listens what was raised: on the component's own events, and on the
+    /// asset's event for its target. An occurrence nobody hears is dropped here, before
+    /// anything is made of it.
     fn publish_directed_notifies(
         &mut self,
         events: &pulsar_world_registry::ComponentEventWriter<'_>,
         hub: &EventHub,
+        ids: &mut RaisedIds,
         owner: Entity,
         targets: &[Option<Entity>],
     ) -> Result<(), String> {
@@ -1813,40 +1897,19 @@ impl AnimationComponent {
             };
             // the generic bridge keeps its established owner/component compatibility.
             if !pending.generic_accepted {
-                match &pending.bridge {
-                    Bridge::Notify => events.animation_notify(pending.event.clone())?,
-                    Bridge::State { kind, event } => {
-                        let event = event.clone();
-                        match kind {
-                            StateEventKind::Entered => events.anim_state_entered(event)?,
-                            StateEventKind::Exited => events.anim_state_exited(event)?,
-                            StateEventKind::TransitionStarted => {
-                                events.anim_transition_started(event)?
-                            }
-                            StateEventKind::TransitionCompleted => {
-                                events.anim_transition_completed(event)?
-                            }
-                        }
-                    }
-                    Bridge::Montage { kind, event } => {
-                        let event = event.clone();
-                        match *kind {
-                            "started" => events.montage_started(event)?,
-                            "blended_in" => events.montage_blended_in(event)?,
-                            "section_changed" => events.montage_section_changed(event)?,
-                            "blending_out" => events.montage_blending_out(event)?,
-                            "ended" => events.montage_ended(event)?,
-                            _ => events.montage_interrupted(event)?,
-                        }
-                    }
+                if events.hears(pending.generic_name()) {
+                    pending.publish_generic(events)?;
                 }
                 pending.generic_accepted = true;
             }
+            // Known to the hub even unheard: a script may look for it later.
+            let id = ids.of(&pending.raised, hub);
             if let Some(target) = target {
-                pending.authored.fields[0] = DynValue::U64(target.bits());
-                pending.authored.fields[1] = DynValue::U64(owner.bits());
-                hub.publish_dyn(entity_channel(target.bits()), pending.authored.clone())
-                    .map_err(|e| e.to_string())?;
+                let channel = entity_channel(target.bits());
+                if hub.hears(id, channel) {
+                    hub.publish_dyn(channel, pending.authored(id, *target, owner))
+                        .map_err(|e| e.to_string())?;
+                }
             }
             self.notify_playback.pending.pop_front();
         }
@@ -1971,6 +2034,14 @@ mod tests {
         (got, subscription)
     }
 
+    /// What a listener would be told of a pending notify.
+    fn raised(pending: &PendingNotify) -> AnimationNotifyEvent {
+        match &pending.raised {
+            Raised::Played(played) => notify_event(played, pending.generation),
+            other => panic!("not a notify: {other:?}"),
+        }
+    }
+
     fn step(
         p: &mut AnimationComponent,
         context: &mut ComponentContext,
@@ -1979,9 +2050,9 @@ mod tests {
         owner: Entity,
     ) {
         p.animation_phase_step(dt);
-        p.register_pending_events(hub).unwrap();
         let targets = vec![Some(owner); p.notify_playback.pending.len()];
-        let _ = p.publish_directed_notifies(&context.events, hub, owner, &targets);
+        let mut ids = RaisedIds::default();
+        let _ = p.publish_directed_notifies(&context.events, hub, &mut ids, owner, &targets);
     }
 
     /// One engine frame's animation and component phases.
@@ -2211,7 +2282,7 @@ mod tests {
             .notify_playback
             .pending
             .iter()
-            .map(|e| e.event.notify_id.as_str())
+            .map(|e| raised(e).notify_id)
             .collect();
         assert_eq!(ids, ["a", "b", "end"]);
     }
@@ -2273,9 +2344,12 @@ mod tests {
         p.reconcile_notify_playback();
         p.advance(0.25);
         assert_eq!(p.notify_playback.pending.len(), 2);
-        assert_eq!(p.notify_playback.pending[0].event.cycle, 1_099_511_627_776);
         assert_eq!(
-            p.notify_playback.pending[0].event.playback_time,
+            raised(&p.notify_playback.pending[0]).cycle,
+            1_099_511_627_776
+        );
+        assert_eq!(
+            raised(&p.notify_playback.pending[0]).playback_time,
             1_099_511_627_776.5
         );
         assert_eq!(p.elapsed_seconds, 0.5);
@@ -2645,8 +2719,16 @@ mod tests {
         }
         p.advance(0.5);
         let writer = pulsar_world_registry::ComponentEventWriter::new(owner, &hub);
+        let mut ids = RaisedIds::default();
+        // The second is taken for registered, and is not.
+        let Raised::Played(second) = &p.notify_playback.pending[1].raised else {
+            panic!("a notify of the clip");
+        };
+        let key = (second.owner.address(), second.item);
+        ids.played.insert(key, (second.owner.clone(), b.id));
+        let targets = [Some(owner); 2];
         assert!(
-            p.publish_directed_notifies(&writer, &hub, owner, &[Some(owner), Some(owner)])
+            p.publish_directed_notifies(&writer, &hub, &mut ids, owner, &targets)
                 .is_err()
         );
         assert_eq!(p.notify_playback.pending.len(), 1);
@@ -2655,7 +2737,7 @@ mod tests {
         assert_eq!(*delivered.lock().unwrap(), [a.id]);
         assert_eq!(generic.lock().unwrap().len(), 2);
         register_animation_notifies(p.loaded_animation.as_ref().unwrap(), &hub).unwrap();
-        p.publish_directed_notifies(&writer, &hub, owner, &[Some(owner)])
+        p.publish_directed_notifies(&writer, &hub, &mut ids, owner, &targets[..1])
             .unwrap();
         hub.flush(FlushPoint::AfterScripts);
         assert_eq!(*delivered.lock().unwrap(), [a.id, b.id]);

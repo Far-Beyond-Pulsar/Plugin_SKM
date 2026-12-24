@@ -720,7 +720,7 @@ fn machine_asset(
 }
 
 fn trace_has(inst: &AnimInstance, text: &str) -> bool {
-    inst.report.trace.iter().any(|l| l.contains(text))
+    inst.trace().iter().any(|l| l.contains(text))
 }
 
 #[test]
@@ -743,7 +743,7 @@ fn a_transition_blends_over_its_duration_with_the_shaped_curve_and_then_settles(
     let mut inst = f.instance(&asset);
     step(&mut inst, 0.5);
     assert!(near(x1(&inst), 0.0));
-    assert!(trace_has(&inst, "Idle 1.00"), "{:?}", inst.report.trace);
+    assert!(trace_has(&inst, "Idle 1.00"), "{:?}", inst.trace());
     inst.set_bool("go", true).unwrap();
     step(&mut inst, 0.0);
     step(&mut inst, 0.5);
@@ -756,7 +756,7 @@ fn a_transition_blends_over_its_duration_with_the_shaped_curve_and_then_settles(
     assert!(
         !trace_has(&inst, "via"),
         "the blend ended: {:?}",
-        inst.report.trace
+        inst.trace()
     );
     assert!(trace_has(&inst, "Walk 1.00"));
 }
@@ -1012,7 +1012,7 @@ fn state_complete_drives_a_transition_and_nested_machines_run_inside_a_state() {
         "the nested machine's state plays: {}",
         x1(&inst)
     );
-    assert!(trace_has(&inst, "Only 1.00"), "{:?}", inst.report.trace);
+    assert!(trace_has(&inst, "Only 1.00"), "{:?}", inst.trace());
     // the outer rule only sees a primary *player* directly in First's graph; a nested machine
     // has none, so State Complete stays false and First is never left
     step(&mut inst, 5.0);
@@ -1312,9 +1312,9 @@ fn an_ik_rig_node_runs_the_rig_stack_with_goals_from_the_graph() {
         tip(&inst, 2)
     );
     assert!(
-        inst.report.trace.iter().any(|l| l.contains("reach")),
+        inst.trace().iter().any(|l| l.contains("reach")),
         "{:?}",
-        inst.report.trace
+        inst.trace()
     );
     // a missing goal name is a compile error that names the goal
     let bad = f.graph(&[], |b| {
@@ -1672,8 +1672,8 @@ fn sync_group_followers_track_the_leaders_normalised_phase() {
     for _ in 0..5 {
         step(&mut inst, 0.7);
     }
-    let a = inst.report.spans.iter().find(|s| matches!(&s.origin, crate::runtime::graph::SpanOrigin::SequencePlayer { node } if node == "a")).unwrap().to;
-    let b = inst.report.spans.iter().find(|s| matches!(&s.origin, crate::runtime::graph::SpanOrigin::SequencePlayer { node } if node == "b")).unwrap().to;
+    let a = inst.report.spans.iter().find(|s| matches!(&s.origin, crate::runtime::graph::SpanOrigin::SequencePlayer { node } if &**node == "a")).unwrap().to;
+    let b = inst.report.spans.iter().find(|s| matches!(&s.origin, crate::runtime::graph::SpanOrigin::SequencePlayer { node } if &**node == "b")).unwrap().to;
     assert!(
         ((a / 4.0).rem_euclid(1.0) - (b / 2.0).rem_euclid(1.0)).abs() < 1e-4,
         "phases {a}/4 vs {b}/2"

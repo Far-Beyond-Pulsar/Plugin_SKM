@@ -36,6 +36,11 @@ struct ChainPair {
     translation_alpha: f32,
 }
 
+/// How far a baked clip may be from the retargeted pose between its keys: a
+/// millimetre, and a quarter of a degree.
+const BAKED_MOVED: f32 = 0.001;
+const BAKED_TURNED: f32 = 0.004;
+
 #[derive(Clone, Debug)]
 struct RootPlan {
     src: usize,
@@ -380,7 +385,7 @@ impl RetargetPlan {
         (pose(&self.src_pose), pose(&self.tgt_pose))
     }
 
-    /// `clip` as a new sequence of the target, one key per frame. Events and
+    /// `clip` as a new sequence of the target, as it is at each frame. Events and
     /// curves come along; a bone that never moves keeps one key or none.
     pub fn bake(&self, clip: &AnimSeqAsset, skeleton: SkeletonId, name: &str) -> AnimSeqAsset {
         let compiled = CompiledClip::compile(clip, &self.source);
@@ -422,10 +427,12 @@ impl RetargetPlan {
                     ..Keyframe::linear(time(frame), to)
                 }
             };
-            out.clip.tracks.push(BoneTrack {
+            let mut track = BoneTrack {
                 bone_id: self.target.ids[i].clone(),
                 keyframes: all.iter().enumerate().map(key).collect(),
-            });
+            };
+            track.simplify(BAKED_MOVED, BAKED_TURNED);
+            out.clip.tracks.push(track);
         }
         out
     }

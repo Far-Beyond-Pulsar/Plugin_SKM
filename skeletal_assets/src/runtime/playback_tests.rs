@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::name::Name;
 use crate::runtime::clip::tests::clip_asset;
 
 fn sequence(
@@ -39,7 +40,7 @@ fn key(scope: u64) -> PlaybackKey {
     PlaybackKey {
         scope,
         origin: SpanOrigin::SequencePlayer {
-            node: "player".into(),
+            node: Name::new("player"),
         },
     }
 }

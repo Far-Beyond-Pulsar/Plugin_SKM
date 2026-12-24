@@ -13,7 +13,7 @@ use skeletal_assets::anim_graph::builder::GraphBuilder;
 use skeletal_assets::anim_graph::catalogue::ParamType;
 use skeletal_assets::anim_graph::{AnimationGraphAsset, GraphParameter, Motion};
 use skeletal_assets::animation::{AnimationClip, BoneTrack, Keyframe};
-use skeletal_assets::assets::AnimSeqAsset;
+use skeletal_assets::assets::{AnimSeqAsset, SkeletonAsset};
 use skeletal_assets::ids::SkeletonId;
 use skeletal_assets::math::{Transform as AssetTransform, Vec3 as AssetVec3};
 use skeletal_assets::pose_db::{
@@ -333,4 +333,118 @@ fn two_hundred_characters_search_ten_minutes_of_motion() {
         frames[frames.len() * 99 / 100],
         frames[frames.len() - 1]
     );
+}
+
+/// The recorded example clips and the graph that searches them.
+fn recorded() -> (Rig, Arc<CompiledGraph>) {
+    macro_rules! example {
+        ($path:literal) => {
+            include_str!(concat!("../../examples_assets/examples/", $path))
+        };
+    }
+    let mut rig = rig();
+    let skeleton = SkeletonAsset::parse(example!("skeleton/humanoid.skeleton")).unwrap();
+    let id = skeleton.id.as_str().to_string();
+    rig.runtime = Arc::new(RuntimeSkeleton::new(&id, &skeleton.skeleton()).unwrap());
+    rig.skeleton = Arc::new(skeleton);
+    rig.source.skeletons.insert(id, rig.skeleton.clone());
+    for clip in [
+        example!("animations/humanoid_recorded_stand.animseq"),
+        example!("animations/humanoid_recorded_walk.animseq"),
+        example!("animations/humanoid_recorded_sidestep.animseq"),
+        example!("animations/humanoid_recorded_backwards.animseq"),
+        example!("animations/humanoid_recorded_changes.animseq"),
+        example!("animations/humanoid_recorded_walk_fast.animseq"),
+        example!("animations/humanoid_recorded_run.animseq"),
+        example!("animations/humanoid_recorded_changes_fast.animseq"),
+        example!("animations/humanoid_recorded_stops.animseq"),
+    ] {
+        let clip = AnimSeqAsset::parse(clip).unwrap();
+        let id = clip.id.as_str().to_string();
+        rig.source.sequences.insert(id, Arc::new(clip));
+    }
+    let db = PoseDbAsset::parse(example!("pose_search/humanoid_recorded.posedb")).unwrap();
+    let id = db.id.as_str().to_string();
+    rig.source.pose_dbs.insert(id, Arc::new(db));
+    let graph = example!("animation_graphs/humanoid_motion_matching.animgraph");
+    let graph = AnimationGraphAsset::parse(graph).unwrap();
+    let out = compile_graph(&graph, &rig.source);
+    let graph = out.graph;
+    (rig, graph.unwrap_or_else(|| panic!("{:#?}", out.diagnostics)))
+}
+
+#[test]
+fn a_recorded_person_walks_turns_and_stops_as_the_character_does() {
+    let (rig, graph) = recorded();
+    let bone = |name: &str| {
+        let bones = &rig.skeleton.bones;
+        bones.iter().position(|bone| bone.id == name).unwrap()
+    };
+    let feet = [bone("toe_l"), bone("toe_r")];
+    let mut world = World::new();
+    let mover = object(&mut world, DVec3::ZERO, 0.0);
+    let mesh = object(&mut world, DVec3::ZERO, 180.0);
+    world.insert(mesh, Parent(mover));
+    let instance =
+        pulsar_world_registry::attach_value(&mut world, mesh, component(&rig, &graph)).unwrap();
+
+    // Ahead, a wide corner to the left, ahead again and a stop.
+    let way = |s: f64| {
+        const TURN: f64 = 1.5;
+        let round = (s - 6.0).clamp(0.0, TURN * std::f64::consts::FRAC_PI_2) / TURN;
+        let after = (s - 6.0 - TURN * std::f64::consts::FRAC_PI_2).max(0.0);
+        let at = DVec3::new(
+            -TURN * (1.0 - round.cos()) - after,
+            0.0,
+            -s.min(6.0) - TURN * round.sin(),
+        );
+        (at, round.to_degrees() as f32)
+    };
+    const SPEED: f64 = 1.3;
+    const LENGTH: f64 = 13.0;
+    let mut gone = 0.0f64;
+    let mut speed = 0.0f64;
+    // Metres a planted foot slid for each second it was down, by part of the way.
+    let mut before: [Option<Vector>; 2] = [None; 2];
+    let (mut slid, mut down) = (0.0f32, 0.0f32);
+    let mut farthest = 0.0f32;
+    for _ in 0..(14.0 / TICK) as usize {
+        let braking = (2.0 * 2.0 * (LENGTH - gone)).max(0.0).sqrt();
+        speed = (speed + 2.0 * f64::from(TICK)).min(SPEED).min(braking);
+        gone = (gone + speed * f64::from(TICK)).min(LENGTH);
+        let (at, yaw) = way(gone);
+        let mut transform = world.get_mut::<Transform>(mover).unwrap();
+        transform.get_mut().position = at.to_array();
+        transform.get_mut().rotation = [0.0, yaw, 0.0];
+        drop(transform);
+        if let Some(mut course) = world.get_mut::<Course>(mover) {
+            let ahead = (1..=8).map(|n| way((gone + 0.4 * f64::from(n)).min(LENGTH)).0);
+            course.say(ahead, SPEED as f32, 2.0, None);
+        }
+        run_animation_phase(&mut world, TICK);
+        let place = pulsar_scene_model::hierarchy_transform::world_matrix_of(&world, mesh);
+        let place = place.unwrap().as_mat4();
+        let player = world.get::<AnimationComponent>(instance).unwrap();
+        let pose = player.animated_pose();
+        let bones = |bone: usize| place * glam::Mat4::from_cols_array_2d(&pose[bone]);
+        let pelvis = bones(bone("pelvis")).w_axis.truncate();
+        farthest = farthest.max((pelvis - at.as_vec3()).with_y(0.0).length());
+        for (foot, before) in feet.iter().zip(&mut before) {
+            let now = bones(*foot).w_axis.truncate();
+            if let Some(before) = before.replace(now)
+                && now.y < 0.025
+                && before.y < 0.025
+            {
+                slid += (now - before).with_y(0.0).length();
+                down += TICK;
+            }
+        }
+    }
+    let sliding = slid / down;
+    println!("a planted foot slides {sliding:.3} m/s, the body strays {farthest:.3} m");
+    assert!(down > 8.0, "its feet were down for {down} s");
+    assert!(sliding < 0.45, "a planted foot slides {sliding} m/s");
+    assert!(farthest < 0.35, "the body strays {farthest} m");
+    let (clip, _) = chosen(&world, instance).unwrap();
+    println!("it ends in clip {clip}");
 }

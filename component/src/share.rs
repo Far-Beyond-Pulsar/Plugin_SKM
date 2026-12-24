@@ -42,7 +42,7 @@ const ALWAYS_OWN: f32 = 0.25;
 const STEP: f32 = 1.0 / 30.0;
 const TINY_STEP: f32 = 1.0 / 15.0;
 const TINY: f32 = 0.02;
-/// Animation phases a pose nobody shows is kept for, and the poses kept
+/// Animation phases a pose is kept for once nobody shows it, and the poses kept
 /// before that is cut to [`KEPT_WHEN_MANY`].
 const KEPT: u64 = 600;
 const MANY: usize = 4096;
@@ -57,6 +57,8 @@ pub(super) struct Share {
     pub(super) step: Option<f32>,
     /// The pose it shows with others.
     pub(super) shown: Option<Arc<SharedPose>>,
+    /// What `shown` was found by.
+    key: u64,
     /// The pose its meshes were last told to show.
     told: u64,
 }
@@ -94,7 +96,9 @@ impl SharedPoses {
         } else {
             KEPT
         };
-        poses.retain(|_, kept| *kept.used.get_mut() + keep >= phase);
+        poses.retain(|_, kept| {
+            Arc::strong_count(&kept.pose) > 1 || *kept.used.get_mut() + keep >= phase
+        });
     }
 
     fn get(&self, key: u64) -> Option<Arc<SharedPose>> {
@@ -174,7 +178,13 @@ impl AnimationComponent {
         let Some(step) = self.anim.share.step else {
             return;
         };
-        let found = self.shared_key(step).and_then(|key| {
+        let key = self.shared_key(step);
+        if self.anim.share.shown.is_some() && key == Some(self.anim.share.key) {
+            // Most phases: a pose stands for longer than one of them.
+            return;
+        }
+        let found = key.and_then(|key| {
+            self.anim.share.key = key;
             poses.get(key).or_else(|| {
                 let (made_of, pose) = self.make_shared()?;
                 Some(poses.keep(key, pose, made_of))
