@@ -9,6 +9,11 @@
 //! crowd costs the poses its animations pass through, not its heads, and the
 //! meshes skin each of them once.
 //!
+//! One pose stands for a stretch of a clip, so where frames are shorter than
+//! that its clocks move once a pose, by the whole stretch, each character in
+//! its turn: what they raise comes at most that late. One that plays a Montage
+//! or that its animation moves keeps every phase.
+//!
 //! Who shares: characters under [`SHARES_UNDER`] of the view's height, and
 //! above it the smallest of those past [`OWN`]. Never one that physics holds
 //! bones of, and one nothing draws (a server, a tool) has nothing to share.
@@ -61,6 +66,11 @@ pub(super) struct Share {
     key: u64,
     /// The pose its meshes were last told to show.
     told: u64,
+    /// Seconds its clocks have not been moved by yet, and until they are.
+    waited: f32,
+    due: f32,
+    /// Its clocks may wait for its next pose.
+    waits: bool,
 }
 
 /// The poses a world's characters share.
@@ -153,9 +163,30 @@ impl AnimationComponent {
         if let Some(instance) = self.anim.instance.as_mut() {
             instance.set_poses(step.is_none() || moves);
         }
+        self.anim.share.waits = step.is_some() && !moves && !self.montage_playing();
         if step.is_none() {
             self.leave_shared();
         }
+    }
+
+    /// The seconds to move its clocks by, `seconds` after the last phase.
+    /// `None`: not in this one, the pose it shows stands for longer.
+    pub(crate) fn clocks_due(&mut self, seconds: f32) -> Option<f32> {
+        let share = &mut self.anim.share;
+        share.waited += seconds;
+        share.due -= seconds * self.playback_rate.abs();
+        let waits = share.waits && share.shown.is_some();
+        let Some(step) = share.step.filter(|_| waits) else {
+            // Those that begin together take turns from the first pose on.
+            let step = share.step.unwrap_or(STEP);
+            share.due = (self.anim.turn as f32 * 0.618_034).fract() * step;
+            return Some(std::mem::take(&mut share.waited));
+        };
+        if share.due > seconds * 0.5 {
+            return None;
+        }
+        share.due = step;
+        Some(std::mem::take(&mut share.waited))
     }
 
     fn montage_playing(&self) -> bool {

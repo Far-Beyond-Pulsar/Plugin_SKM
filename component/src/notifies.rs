@@ -934,8 +934,8 @@ struct DrivenBefore(std::sync::atomic::AtomicU64);
 /// the frame apply next frame.
 ///
 /// Characters too small to tell apart show one pose together (`share.rs`).
-/// Everything that is read or stepped runs on every core; what the players
-/// show and move is applied after, in their order.
+/// Everything runs on every core but the few things that change what the world
+/// holds, and several animators on one object, which move it in their order.
 pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
     profiling::profile_scope!("Animation::phase");
     let meshes = helio_component::skinning::skinned_mesh_access();
@@ -1114,13 +1114,15 @@ impl AnimationComponent {
         let mut moved = None;
         if prepared.live {
             self.plan_share(prepared.span, threshold);
-            if let Some(stand) = prepared.stand {
-                self.follow_motion(stand, seconds);
+            if let Some(seconds) = self.clocks_due(seconds) {
+                if let Some(stand) = prepared.stand {
+                    self.follow_motion(stand, seconds);
+                }
+                // a failed suffix is retried in the next AfterScripts publication phase.
+                self.animation_phase_step(seconds);
+                self.find_shared(shared);
+                moved = self.take_root_motion();
             }
-            // a failed suffix is retried in the next AfterScripts publication phase.
-            self.animation_phase_step(seconds);
-            self.find_shared(shared);
-            moved = self.take_root_motion();
         }
         let own = self.take_shown_pose();
         let shown = own
