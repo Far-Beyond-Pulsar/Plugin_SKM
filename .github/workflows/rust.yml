@@ -26,9 +26,23 @@ jobs:
     # This crate is a member of the Pulsar-Native workspace (its dependencies
     # are `workspace = true`), so it builds inside a Pulsar-Native checkout,
     # at the path Pulsar-Native vendors it under.
+    # A change that spans repositories uses one branch name in each: build
+    # against Pulsar-Native's branch of the same name when it has one, so its
+    # pins match; otherwise against its main.
+    - name: Pick the Pulsar-Native branch
+      id: pulsar
+      env:
+        BRANCH: ${{ github.head_ref || github.ref_name }}
+      run: |
+        if git ls-remote --exit-code --heads https://github.com/Far-Beyond-Pulsar/Pulsar-Native "refs/heads/$BRANCH" > /dev/null; then
+          echo "ref=$BRANCH" >> "$GITHUB_OUTPUT"
+        else
+          echo "ref=main" >> "$GITHUB_OUTPUT"
+        fi
     - uses: actions/checkout@v4
       with:
         repository: Far-Beyond-Pulsar/Pulsar-Native
+        ref: ${{ steps.pulsar.outputs.ref }}
         submodules: recursive
         path: pulsar
     - uses: actions/checkout@v4

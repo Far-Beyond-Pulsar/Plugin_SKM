@@ -131,7 +131,8 @@
   "parameters": [
     {
       "default": 0.0,
-      "description": "Ground speed in cm/s, set by the character component each frame. 0 to 600.",
+      "description": "Ground speed in cm/s, 0 to 600. It follows how fast the character moves until a script sets it.",
+      "follows": "speed",
       "id": "param-speed",
       "name": "Speed",
       "type": "float"
