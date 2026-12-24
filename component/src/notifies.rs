@@ -995,6 +995,7 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
             .collect()
     };
 
+    move_owners(world, &prepared, &stepped);
     profiling::profile_scope!("Animation::show");
     let mut own = Vec::new();
     let mut together = Vec::new();
@@ -1006,9 +1007,6 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
                 together.extend(driven.iter().map(|mesh| (*mesh, pose.clone())));
             }
             None => {}
-        }
-        if let (Some(delta), Some(owner)) = (stepped.moved, prepared.owner) {
-            apply_root_motion(world, owner, &delta);
         }
     }
     // The meshes any animator drives: the others hold their own pose.
@@ -1024,6 +1022,24 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
             (access.set_animated)(world, &driven.copied().collect());
         }
     }
+}
+
+/// Move the objects of the animators whose motion moves them.
+fn move_owners(world: &World, prepared: &[Prepared], stepped: &[Stepped]) {
+    profiling::profile_scope!("Animation::move");
+    let moves = |(prepared, stepped): (&Prepared, &Stepped)| {
+        if let (Some(delta), Some(owner)) = (&stepped.moved, prepared.owner) {
+            apply_root_motion(world, owner, delta);
+        }
+    };
+    let alone = |prepared: &Prepared| !prepared.driven.set.together;
+    (prepared.par_iter().zip(stepped))
+        .filter(|(prepared, _)| alone(prepared))
+        .for_each(moves);
+    // Several on one object move it one after the other, in their order.
+    (prepared.iter().zip(stepped))
+        .filter(|(prepared, _)| !alone(prepared))
+        .for_each(moves);
 }
 
 /// Read what animator `instance` drives, its last answer being `known`.
@@ -1167,6 +1183,8 @@ struct DrivenMeshes {
     leader: Option<Entity>,
     /// Every mesh that shows the animator's pose (the leader included).
     meshes: Vec<Entity>,
+    /// Its object has other animators too.
+    together: bool,
 }
 
 /// Which of an owner's skinned meshes (by ordinal, `None` for one with no
@@ -1222,6 +1240,7 @@ fn driven_meshes(
             Some(mesh) => DrivenMeshes {
                 leader: Some(mesh),
                 meshes: vec![mesh],
+                together: false,
             },
             None => DrivenMeshes::default(),
         };
@@ -1251,6 +1270,7 @@ fn driven_meshes(
     DrivenMeshes {
         leader: leader.map(|i| entities[i]),
         meshes: driven.into_iter().map(|i| entities[i]).collect(),
+        together: animators.len() > 1,
     }
 }
 
@@ -1294,21 +1314,20 @@ fn own_poses(meshes: &[Entity], bones: Arc<[String]>, pose: Vec<[[f32; 4]; 4]>) 
 /// subject to the same gates as script moves (`Static` objects stay put); a
 /// refused move drops the delta.
 fn apply_root_motion(
-    world: &mut World,
+    world: &World,
     owner: Entity,
     delta: &skeletal_assets::runtime::pose::RootMotion,
 ) {
-    use pulsar_world_registry::pulsar_scene_model::components::Transform;
+    use pulsar_world_registry::pulsar_scene_model::components::{Transform, TransformValue};
     if let Err(reason) =
         pulsar_world_registry::pulsar_scene_model::motion::ensure_can_move(world, owner)
     {
         tracing::debug!(%reason, "root motion not applied");
         return;
     }
-    let Some(mut transform) = world.get_mut::<Transform>(owner) else {
+    let Ok(current) = world.shared_view().read::<Transform>(owner) else {
         return;
     };
-    let current = transform.load();
     let (position, rotation) = skeletal_assets::runtime::rootmotion::advance_transform(
         current.position,
         current.rotation,
@@ -1316,9 +1335,12 @@ fn apply_root_motion(
         delta,
     );
     if position != current.position || rotation != current.rotation {
-        let value = transform.get_mut();
-        value.position = position;
-        value.rotation = rotation;
+        let moved = |value: &mut TransformValue| {
+            value.position = position;
+            value.rotation = rotation;
+        };
+        // It was there a moment ago, and nothing removes it meanwhile.
+        let _ = world.shared_view().update::<Transform>(owner, moved);
     }
 }
 
