@@ -28,6 +28,7 @@ use super::name::Name;
 use super::pose::RuntimeSkeleton;
 use super::posesearch::{MirrorTable, PoseIndex, SearchClip};
 use super::retarget::RetargetPlan;
+use super::rootmotion::RootMotionMode;
 use super::trajectory::Track;
 
 /// A typed value on a data wire.
@@ -521,8 +522,8 @@ pub struct Env<'a> {
     pub next_uid: &'a mut u64,
     /// When set, no playback spans are recorded (scrubbing never raises events).
     pub quiet: bool,
-    /// `NoRootMotionExtraction`: the root bone's motion stays in the pose.
-    pub root_motion_in_pose: bool,
+    /// What becomes of the root bone's motion.
+    pub root_motion: RootMotionMode,
     /// See `AnimInstance::set_search_turn`.
     pub search_turn: u32,
     /// See `AnimInstance::track`.

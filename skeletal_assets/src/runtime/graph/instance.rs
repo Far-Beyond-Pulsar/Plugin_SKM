@@ -28,7 +28,8 @@ use super::super::ik::{solve_fabrik, solve_two_bone, Effector, FabrikParams, Joi
 use super::super::pose::{
     apply_additive, blend_weighted, make_additive, BoneTransform, Pose, RootMotion, RuntimeSkeleton,
 };
-use super::super::posesearch::{DesiredTrajectory, FrameFeatures};
+use super::super::posesearch::{DesiredTrajectory, FrameFeatures, SearchClip};
+use super::super::rootmotion::RootMotionMode;
 use super::machine::{Live, MachineState};
 use super::*;
 
@@ -230,6 +231,8 @@ pub struct SearchState {
     pub fade_elapsed: f32,
     pub fade_duration: f32,
     pub since_search: f32,
+    /// How fast the recording plays: the character's steps keep to the ground.
+    pub rate: f32,
     /// It has only searched once, at once.
     pub began: bool,
     pub last_pose: Option<Arc<Pose>>,
@@ -391,7 +394,14 @@ impl GraphInstance {
         }
     }
 
-    fn in_bool(&mut self, prog: &Program, env: &mut Env, n: usize, k: usize, default: bool) -> bool {
+    fn in_bool(
+        &mut self,
+        prog: &Program,
+        env: &mut Env,
+        n: usize,
+        k: usize,
+        default: bool,
+    ) -> bool {
         match self.link(n, k) {
             Some(u) => self.value(prog, env, u).as_bool(),
             None => default,
@@ -465,9 +475,7 @@ impl GraphInstance {
                         st.position,
                         cfg.looping,
                         w,
-                        SpanOrigin::SequencePlayer {
-                            node: node.id,
-                        },
+                        SpanOrigin::SequencePlayer { node: node.id },
                     );
                 }
             }
@@ -758,7 +766,7 @@ impl GraphInstance {
                         problems: &mut *env.problems,
                         next_uid: &mut *env.next_uid,
                         quiet: env.quiet,
-                        root_motion_in_pose: env.root_motion_in_pose,
+                        root_motion: env.root_motion,
                         search_turn: env.search_turn,
                         track: env.track,
                     };
@@ -775,7 +783,15 @@ impl GraphInstance {
         }
     }
 
-    fn update_search(&mut self, prog: &Program, env: &mut Env, n: usize, node: &CNode, cfg: &SearchCfg, w: f32) {
+    fn update_search(
+        &mut self,
+        prog: &Program,
+        env: &mut Env,
+        n: usize,
+        node: &CNode,
+        cfg: &SearchCfg,
+        w: f32,
+    ) {
         let dt = env.dt;
         let speed = cfg.speed;
         // trajectory inputs: fallback(0), speed(1), direction(2)
@@ -823,10 +839,10 @@ impl GraphInstance {
             let (pose, prev) = match stale {
                 Some(at) => {
                     let before = Cursor {
-                        time: (at.time - dt.max(1e-3)).max(0.0),
+                        time: (at.time - dt.max(1e-3) * st.rate).max(0.0),
                         ..at
                     };
-                    let sample = |c| cursor_pose(db, &skeleton, c, env.root_motion_in_pose);
+                    let sample = |c| cursor_pose(db, &skeleton, c, !env.root_motion.extracts());
                     (Arc::new(sample(at)), Some(Arc::new(sample(before))))
                 }
                 None => (
@@ -866,17 +882,15 @@ impl GraphInstance {
                 cfg.continuing_bias,
                 &db.asset.search,
             );
-            if cfg.debug || true {
-                let keep = db.asset.search.query_history.max(1) as usize;
-                st.history.push_back(SearchRecord {
-                    node: node.id,
-                    result: result.clone(),
-                    used_fallback: result.is_none(),
-                });
-                while st.history.len() > keep {
-                    st.history.pop_front();
-                }
+            let keep = db.asset.search.query_history.max(1) as usize;
+            while st.history.len() >= keep {
+                st.history.pop_front();
             }
+            st.history.push_back(SearchRecord {
+                node: node.id,
+                result: result.clone(),
+                used_fallback: result.is_none(),
+            });
             if cfg.debug {
                 env.searches.push(SearchRecord {
                     node: node.id,
@@ -906,12 +920,19 @@ impl GraphInstance {
                 }
                 None => st.used_fallback = true,
             }
+            // A clip that moves the character is in step as it is.
+            let led = env.root_motion == RootMotionMode::RootMotionFromEverything;
+            st.rate = st.current.filter(|_| !led).map_or(1.0, |at| {
+                let speed = if asked { speed_in } else { env.track.speed() };
+                rate_in_step(&skeleton, &db.clips[at.clip as usize], at.time, speed)
+            });
         }
         // advance the playing cursor(s)
         if !st.used_fallback {
+            let rate = st.rate;
             let step = |c: &mut Cursor| {
                 let clip = &db.clips[c.clip as usize];
-                c.time += dt;
+                c.time += dt * rate;
                 if clip.looping && clip.clip.duration > 0.0 {
                     c.time %= clip.clip.duration;
                 } else {
@@ -945,9 +966,7 @@ impl GraphInstance {
                     to,
                     clip.looping,
                     w,
-                    SpanOrigin::PoseSearch {
-                        node: node.id,
-                    },
+                    SpanOrigin::PoseSearch { node: node.id },
                 );
                 if let Some(span) = env.spans.last_mut().filter(|_| !env.quiet) {
                     span.mirrored = c.mirrored;
@@ -1004,9 +1023,7 @@ impl GraphInstance {
                                 st.position,
                                 cfg.looping,
                                 st.weight,
-                                SpanOrigin::SequencePlayer {
-                                    node: node.id,
-                                },
+                                SpanOrigin::SequencePlayer { node: node.id },
                             );
                         }
                     }
@@ -1133,7 +1150,7 @@ impl GraphInstance {
                     st.prev,
                     st.position,
                     cfg.looping,
-                    env.root_motion_in_pose,
+                    !env.root_motion.extracts(),
                 )
             }
             NodeKind::BlendSpacePlayer(cfg) => {
@@ -1141,7 +1158,7 @@ impl GraphInstance {
                     return skel.bind_pose();
                 };
                 let sp = &cfg.space;
-                let in_pose = env.root_motion_in_pose;
+                let in_pose = !env.root_motion.extracts();
                 let poses: Vec<(Pose, f32)> = st
                     .weights
                     .iter()
@@ -1433,7 +1450,7 @@ impl GraphInstance {
                             problems: &mut *env.problems,
                             next_uid: &mut *env.next_uid,
                             quiet: env.quiet,
-                            root_motion_in_pose: env.root_motion_in_pose,
+                            root_motion: env.root_motion,
                             search_turn: env.search_turn,
                             track: env.track,
                         };
@@ -1458,7 +1475,14 @@ impl GraphInstance {
         }
     }
 
-    fn compute_search(&mut self, prog: &Program, env: &mut Env, n: usize, node: &CNode, cfg: &SearchCfg) -> Pose {
+    fn compute_search(
+        &mut self,
+        prog: &Program,
+        env: &mut Env,
+        n: usize,
+        node: &CNode,
+        cfg: &SearchCfg,
+    ) -> Pose {
         let skel = node.skeleton.clone();
         let (used_fallback, current, previous, fade) = match &self.states[n] {
             NodeState::Search(s) => (
@@ -1475,7 +1499,7 @@ impl GraphInstance {
         };
         let pose = match (&cfg.db, current) {
             (Some(db), Some(cur)) if !used_fallback => {
-                let in_pose = env.root_motion_in_pose;
+                let in_pose = !env.root_motion.extracts();
                 let sample = |c: Cursor| cursor_pose(db, &skel, c, in_pose);
                 let now = sample(cur);
                 let mut out = match previous {
@@ -1624,7 +1648,10 @@ impl GraphInstance {
                 Pass::Update => self.held[n].clone().unwrap_or(Value::Float(0.0)),
             },
             NodeKind::FloatOp { op, a, b } => {
-                let (x, y) = (self.in_f32(prog, env, n, 0, *a), self.in_f32(prog, env, n, 1, *b));
+                let (x, y) = (
+                    self.in_f32(prog, env, n, 0, *a),
+                    self.in_f32(prog, env, n, 1, *b),
+                );
                 Value::Float(match op {
                     FloatOp::Add => x + y,
                     FloatOp::Sub => x - y,
@@ -1653,7 +1680,10 @@ impl GraphInstance {
             }
             NodeKind::IntToFloat => Value::Float(self.in_i32(prog, env, n, 0, 0) as f32),
             NodeKind::Compare { op, b, tolerance } => {
-                let (x, y) = (self.in_f32(prog, env, n, 0, 0.0), self.in_f32(prog, env, n, 1, *b));
+                let (x, y) = (
+                    self.in_f32(prog, env, n, 0, 0.0),
+                    self.in_f32(prog, env, n, 1, *b),
+                );
                 Value::Bool(match op {
                     CompareOp::Gt => x > y,
                     CompareOp::Ge => x >= y,
@@ -1878,6 +1908,35 @@ fn span_push(
 }
 
 /// The pose of a pose search's database at `c`.
+/// How fast a recording plays from `time` on for a character that goes at
+/// `speed`: nobody recorded walks at exactly that, and the feet would slide by
+/// the difference.
+pub(super) fn rate_in_step(
+    skel: &RuntimeSkeleton,
+    clip: &SearchClip,
+    time: f32,
+    speed: f32,
+) -> f32 {
+    /// Half of what is looked at, about a step, seconds.
+    const AROUND: f64 = 0.25;
+    /// Slower than this nobody walks, m/s.
+    const WALKS: f32 = 0.3;
+    const SLOWEST: f32 = 0.75;
+    const FASTEST: f32 = 1.3;
+    let (from, to) = (f64::from(time) - AROUND, f64::from(time) + AROUND);
+    let (from, to) = if clip.looping {
+        (from, to)
+    } else {
+        (from.max(0.0), to.min(f64::from(clip.clip.duration)))
+    };
+    let motion = clip.clip.trajectory_between(skel, from, to, clip.looping);
+    let recorded = motion.translation.with_y(0.0).length() / (to - from).max(1e-3) as f32;
+    if speed < WALKS || recorded < WALKS {
+        return 1.0;
+    }
+    (speed / recorded).clamp(SLOWEST, FASTEST)
+}
+
 fn cursor_pose(db: &CompiledPoseDb, skel: &RuntimeSkeleton, c: Cursor, in_pose: bool) -> Pose {
     let clip = &db.clips[c.clip as usize].clip;
     let mut pose = clip.sample(skel, c.time);

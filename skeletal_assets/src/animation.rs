@@ -132,7 +132,10 @@ impl BoneTrack {
                     sample_pair(a, b, (key.time - a.time) / span, span),
                 );
                 let far = |a: Vec3, b: Vec3| {
-                    let (a, b) = (glam::Vec3::from(a.to_array()), glam::Vec3::from(b.to_array()));
+                    let (a, b) = (
+                        glam::Vec3::from(a.to_array()),
+                        glam::Vec3::from(b.to_array()),
+                    );
                     a.distance(b)
                 };
                 far(at.translation, line.translation) <= moved
@@ -162,7 +165,10 @@ impl BoneTrack {
             kept.push(good);
         }
         if !self.keyframes.is_empty() {
-            self.keyframes = kept.iter().map(|&key| self.keyframes[key].clone()).collect();
+            self.keyframes = kept
+                .iter()
+                .map(|&key| self.keyframes[key].clone())
+                .collect();
         }
     }
 

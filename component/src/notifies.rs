@@ -1814,7 +1814,7 @@ impl AnimationComponent {
         let Some(instance) = self.anim.instance.as_mut() else {
             return Ok(());
         };
-        instance.set_root_motion_extraction(policy.mode.extracts());
+        instance.set_root_motion_mode(policy.mode);
         instance.set_search_turn(self.anim.turn);
         instance.advance(scaled, TimeStep::Variable, UpdateMode::Play);
         let position = instance.single_sequence_position();

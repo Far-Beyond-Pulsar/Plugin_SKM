@@ -20,6 +20,7 @@ use crate::runtime::graph::{CompiledGraph, Value};
 use crate::runtime::memory::MemorySource;
 use crate::runtime::pose::tests::chain_skeleton;
 use crate::runtime::pose::RuntimeSkeleton;
+use crate::runtime::rootmotion::RootMotionMode;
 
 pub(crate) struct Fixture {
     pub src: MemorySource,
@@ -2482,7 +2483,7 @@ fn no_root_motion_extraction_leaves_the_travel_in_the_pose() {
     assert!(near(extracting.report.root_motion.translation.z, 2.0));
     assert!(extracting.pose().bones[0].translation.z.abs() < 1e-3);
     let mut in_pose = f.instance(&asset);
-    in_pose.set_root_motion_extraction(false);
+    in_pose.set_root_motion_mode(RootMotionMode::NoRootMotionExtraction);
     step(&mut in_pose, 0.5);
     assert!(
         in_pose.report.root_motion.is_identity(),
@@ -2493,6 +2494,36 @@ fn no_root_motion_extraction_leaves_the_travel_in_the_pose() {
         "the root bone carries the travel itself: {}",
         in_pose.pose().bones[0].translation.z
     );
+}
+
+#[test]
+fn a_recording_plays_as_fast_as_its_character_walks_within_limits() {
+    let skeleton = RuntimeSkeleton::new("walker", &chain_skeleton(2)).unwrap();
+    // Two metres a second, four seconds long.
+    let walk = translate_track("b0", [0.0; 3], [0.0, 0.0, 8.0], 4.0);
+    let asset = clip_asset("walk", 4.0, vec![walk]);
+    let clip = |looping| crate::runtime::posesearch::SearchClip {
+        source_id: "walk".into(),
+        clip: Arc::new(crate::runtime::clip::CompiledClip::compile(
+            &asset, &skeleton,
+        )),
+        mirrored: false,
+        looping,
+        exclusions: Vec::new(),
+        cost_bias: 0.0,
+    };
+    let rate = |looping, time, speed| {
+        super::instance::rate_in_step(&skeleton, &clip(looping), time, speed)
+    };
+    for time in [0.0, 2.0, 4.0] {
+        for looping in [false, true] {
+            assert!(near(rate(looping, time, 2.2), 1.1), "at {time}, {looping}");
+        }
+    }
+    // A clip that is far from it is not made to fit, and nobody walks on the spot.
+    assert_eq!(rate(false, 2.0, 9.0), 1.3);
+    assert_eq!(rate(false, 2.0, 0.5), 0.75);
+    assert_eq!(rate(false, 2.0, 0.1), 1.0);
 }
 
 // ---- named skeleton masks ----------------------------------------------------------------

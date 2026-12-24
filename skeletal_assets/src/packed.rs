@@ -62,7 +62,9 @@ fn once<T: PartialEq>(mut all: Vec<T>) -> Vec<T> {
 fn pack(keys: &[Keyframe]) -> String {
     let places = keys.iter().map(|key| key.transform.translation.to_array());
     let scales = keys.iter().map(|key| key.transform.scale.to_array());
-    let ways = keys.iter().map(|key| f32::from(way(key).unwrap_or_default()));
+    let ways = keys
+        .iter()
+        .map(|key| f32::from(way(key).unwrap_or_default()));
     let places = once(places.collect());
     let scales = once(scales.collect());
     let ways = once(ways.collect());
@@ -86,7 +88,10 @@ fn unpack(text: &str) -> Option<Vec<Keyframe>> {
     let numbers: Vec<f32> = chunks.iter().map(|it| f32::from_le_bytes(*it)).collect();
     let (counts, rest) = numbers.split_first_chunk::<3>()?;
     let [places, scales, ways] = counts.map(|count| count as usize);
-    let besides = places.checked_add(scales)?.checked_mul(3)?.checked_add(ways)?;
+    let besides = places
+        .checked_add(scales)?
+        .checked_mul(3)?
+        .checked_add(ways)?;
     let keyed = rest.len().checked_sub(besides)?;
     let count = keyed / 5;
     let fits = |many: usize| many == 1 || many == count;

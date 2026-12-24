@@ -252,7 +252,8 @@ impl CompiledBlendSpace {
     fn solve_2d(&self, x: f32, y: f32) -> SampleWeights {
         let ya = self.y_axis.as_ref().expect("2D space");
         let p = [norm(x, &self.x_axis), norm(y, ya)];
-        let pts: SmallVec<[[f32; 2]; 16]> = self.samples.iter().map(|s| self.normalised(s)).collect();
+        let pts: SmallVec<[[f32; 2]; 16]> =
+            self.samples.iter().map(|s| self.normalised(s)).collect();
         let mut best: Option<(f32, SampleWeights)> = None;
         for tri in &self.triangles {
             let [a, b, c] = *tri;

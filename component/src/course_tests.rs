@@ -370,7 +370,10 @@ fn recorded() -> (Rig, Arc<CompiledGraph>) {
     let graph = AnimationGraphAsset::parse(graph).unwrap();
     let out = compile_graph(&graph, &rig.source);
     let graph = out.graph;
-    (rig, graph.unwrap_or_else(|| panic!("{:#?}", out.diagnostics)))
+    (
+        rig,
+        graph.unwrap_or_else(|| panic!("{:#?}", out.diagnostics)),
+    )
 }
 
 #[test]
@@ -445,6 +448,4 @@ fn a_recorded_person_walks_turns_and_stops_as_the_character_does() {
     assert!(down > 8.0, "its feet were down for {down} s");
     assert!(sliding < 0.45, "a planted foot slides {sliding} m/s");
     assert!(farthest < 0.35, "the body strays {farthest} m");
-    let (clip, _) = chosen(&world, instance).unwrap();
-    println!("it ends in clip {clip}");
 }

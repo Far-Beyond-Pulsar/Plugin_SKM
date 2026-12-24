@@ -21,9 +21,10 @@ use super::graph::{
     CNode, CompiledGraph, Env, NodeKind, ParamDef, ParamError, ParamValues, PlaybackSpan, Program,
     SearchRecord, SeqCfg, StateEvent, Value,
 };
-use super::name::Name;
 use super::montage::{CompiledMontage, MontageEvent, MontageHandle, MontageSet, PlayRefused};
+use super::name::Name;
 use super::pose::{Curves, Pose, RootMotion, RuntimeSkeleton};
+use super::rootmotion::RootMotionMode;
 use super::trajectory::{Pace, Stand, Track};
 
 /// How a call to [`AnimInstance::advance`] treats time.
@@ -99,8 +100,7 @@ pub struct AnimInstance {
     pose: Arc<Pose>,
     previous: Arc<Pose>,
     accumulator: f32,
-    /// `false` keeps the root bone's motion in the pose (`NoRootMotionExtraction`).
-    extract_root_motion: bool,
+    root_motion_mode: RootMotionMode,
     search_turn: u32,
     /// [`Self::advance`] samples the pose. Without, only clocks move.
     poses: bool,
@@ -168,7 +168,7 @@ impl AnimInstance {
             pose: bind.clone(),
             previous: bind,
             accumulator: 0.0,
-            extract_root_motion: true,
+            root_motion_mode: RootMotionMode::default(),
             search_turn: 0,
             poses: true,
             behind: false,
@@ -376,14 +376,10 @@ impl AnimInstance {
         self.montages.play(montage, rate, section)
     }
 
-    /// Whether root bone motion is extracted from clips (the default). When `false`
-    /// (`NoRootMotionExtraction`) it stays in the pose and the report carries none.
-    pub fn set_root_motion_extraction(&mut self, extract: bool) {
-        self.extract_root_motion = extract;
-    }
-
-    pub fn root_motion_extraction(&self) -> bool {
-        self.extract_root_motion
+    /// What becomes of the root bone's motion. With `NoRootMotionExtraction` it
+    /// stays in the pose and the report carries none.
+    pub fn set_root_motion_mode(&mut self, mode: RootMotionMode) {
+        self.root_motion_mode = mode;
     }
 
     // ---- time ---------------------------------------------------------------------
@@ -432,7 +428,7 @@ impl AnimInstance {
 
     fn update_once(&mut self, dt: f32, mode: UpdateMode) {
         let quiet = mode == UpdateMode::Scrub;
-        self.montages.root_motion_in_pose = !self.extract_root_motion;
+        self.montages.root_motion_in_pose = !self.root_motion_mode.extracts();
         self.montages.update(dt);
         if !quiet {
             self.report
@@ -483,7 +479,7 @@ impl AnimInstance {
                 problems: &mut report.problems,
                 next_uid: &mut self.next_uid,
                 quiet,
-                root_motion_in_pose: !self.extract_root_motion,
+                root_motion: self.root_motion_mode,
                 search_turn: self.search_turn,
                 track: &self.track,
             };

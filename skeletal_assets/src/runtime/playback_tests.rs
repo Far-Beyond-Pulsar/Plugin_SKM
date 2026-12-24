@@ -1,6 +1,6 @@
 use super::*;
-use crate::runtime::name::Name;
 use crate::runtime::clip::tests::clip_asset;
+use crate::runtime::name::Name;
 
 fn sequence(
     duration: f32,

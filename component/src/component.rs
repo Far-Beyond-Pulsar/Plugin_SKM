@@ -677,7 +677,7 @@ impl AnimationComponent {
                 AnimInstance::new(skeleton.clone())
             }
         };
-        instance.set_root_motion_extraction(RootMotionMode::from(self.root_motion_mode).extracts());
+        instance.set_root_motion_mode(self.root_motion_mode.into());
         match chosen {
             Some(graph) => {
                 if let Err(error) = instance.set_graph(graph) {
@@ -1257,14 +1257,13 @@ pub fn reload_animation_dependencies(world: &mut World, changed: &Path) -> usize
             let project = project.get_or_insert_with(ProjectAnimSource::open);
             recompile_graph_file(source, project.as_ref()?)
         });
-        loaded.clone().is_some_and(|loaded| player.run_graph(loaded))
+        loaded
+            .clone()
+            .is_some_and(|loaded| player.run_graph(loaded))
     })
 }
 
-fn recompile_graph_file(
-    source: &str,
-    project: &ProjectAnimSource,
-) -> Option<LoadedAnimationGraph> {
+fn recompile_graph_file(source: &str, project: &ProjectAnimSource) -> Option<LoadedAnimationGraph> {
     compile_graph_file(source, project)
         .inspect_err(|error| {
             tracing::warn!(%error, "could not recompile the animation graph after an asset changed");
