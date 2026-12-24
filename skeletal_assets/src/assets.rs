@@ -33,7 +33,8 @@ pub const FORMAT_VERSION: u32 = 1;
 /// version 2 protects sequence features; version 3 adds notify targets and fields.
 /// Version 5 protects per-channel interpolation, tangents and quaternion values
 /// from older readers which would otherwise silently play these as linear keys.
-pub const ANIMSEQ_FORMAT_VERSION: u32 = 5;
+/// Version 6 has the keys of a recording as one string ([`crate::packed`]).
+pub const ANIMSEQ_FORMAT_VERSION: u32 = 6;
 
 fn current_version() -> u32 {
     FORMAT_VERSION
@@ -172,6 +173,11 @@ impl Serialize for AnimSeqAsset {
             .any(crate::animation::Keyframe::has_interpolation_data)
         {
             version.max(5)
+        } else {
+            version
+        };
+        let version = if self.clip.tracks.iter().any(crate::packed::is_packed) {
+            version.max(6)
         } else {
             version
         };

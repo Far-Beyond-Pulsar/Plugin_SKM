@@ -22,13 +22,14 @@ use glam::{EulerRot, Quat, Vec3};
 use crate::anim_graph::catalogue::GraphKind;
 use crate::montage::BlendCurve;
 
-use super::super::blendspace::SampleWeight;
+use super::super::blendspace::SampleWeights;
 use super::super::clip::wrap_position;
 use super::super::ik::{solve_fabrik, solve_two_bone, Effector, FabrikParams, JointLimits};
 use super::super::pose::{
     apply_additive, blend_weighted, make_additive, BoneTransform, Pose, RootMotion, RuntimeSkeleton,
 };
-use super::super::posesearch::{DesiredTrajectory, FrameFeatures};
+use super::super::posesearch::{DesiredTrajectory, FrameFeatures, SearchClip};
+use super::super::rootmotion::RootMotionMode;
 use super::machine::{Live, MachineState};
 use super::*;
 
@@ -43,7 +44,7 @@ enum Pass {
 #[derive(Clone, Debug)]
 pub struct SyncMember {
     pub key: (u64, usize),
-    pub group: String,
+    pub group: Name,
     pub role: SyncRole,
     pub weight: f32,
     /// Seconds of one cycle at the member's own rate.
@@ -83,22 +84,18 @@ impl SyncRegistry {
     /// Choose each group's leader and its new phase after `dt` seconds.
     /// Leader: highest weight among explicit leaders, else among auto members,
     /// else among whatever is left; ties go to the lower key.
-    pub fn resolve(&self, dt: f32) -> HashMap<String, GroupPhase> {
-        let mut out = HashMap::new();
-        let mut groups: Vec<&str> = self.members.iter().map(|m| m.group.as_str()).collect();
-        groups.sort_unstable();
-        groups.dedup();
-        for g in groups {
-            let members: Vec<&SyncMember> = self
-                .members
-                .iter()
-                .filter(|m| m.group == g && m.weight > 0.0)
-                .collect();
+    pub fn resolve(&self, dt: f32) -> GroupPhases {
+        let mut out = GroupPhases::default();
+        for (n, first) in self.members.iter().enumerate() {
+            let same = |m: &&SyncMember| m.group == first.group;
+            if self.members[..n].iter().any(|m| same(&m)) {
+                continue;
+            }
             let pick = |role: SyncRole| -> Option<&SyncMember> {
-                members
+                self.members[n..]
                     .iter()
-                    .copied()
-                    .filter(|m| m.role == role)
+                    .filter(same)
+                    .filter(|m| m.weight > 0.0 && m.role == role)
                     .max_by(|a, b| a.weight.total_cmp(&b.weight).then(b.key.cmp(&a.key)))
             };
             let Some(leader) = pick(SyncRole::Leader)
@@ -115,16 +112,25 @@ impl SyncRegistry {
                 pos = pos.clamp(0.0, dur);
                 pos / dur
             };
-            out.insert(
-                g.to_string(),
-                GroupPhase {
-                    leader: leader.key,
-                    phase,
-                    leader_position: pos,
-                },
-            );
+            let phase = GroupPhase {
+                leader: leader.key,
+                phase,
+                leader_position: pos,
+            };
+            out.0.push((leader.group, phase));
         }
         out
+    }
+}
+
+/// Where each sync group goes in one update.
+#[derive(Debug, Default)]
+pub struct GroupPhases(Vec<(Name, GroupPhase)>);
+
+impl GroupPhases {
+    fn of(&self, group: Name) -> Option<&GroupPhase> {
+        let mut all = self.0.iter();
+        all.find_map(|(name, phase)| (*name == group).then_some(phase))
     }
 }
 
@@ -153,7 +159,7 @@ pub struct SpaceState {
     pub phase: f64,
     pub prev_phase: f64,
     pub length: f32,
-    pub weights: Vec<SampleWeight>,
+    pub weights: SampleWeights,
     pub synced: bool,
     pub weight: f32,
 }
@@ -225,6 +231,8 @@ pub struct SearchState {
     pub fade_elapsed: f32,
     pub fade_duration: f32,
     pub since_search: f32,
+    /// How fast the recording plays: the character's steps keep to the ground.
+    pub rate: f32,
     /// It has only searched once, at once.
     pub began: bool,
     pub last_pose: Option<Arc<Pose>>,
@@ -369,40 +377,46 @@ impl GraphInstance {
     pub fn update(&mut self, env: &mut Env, w: f32) {
         self.tick += 1;
         self.pass = Pass::Update;
-        let t = self.program.terminal;
-        self.update_node(env, t, w);
-    }
-
-    fn update_input(&mut self, env: &mut Env, n: usize, k: usize, w: f32) {
-        if let Some(u) = self.link(n, k) {
-            self.update_node(env, u, w);
-        }
-    }
-
-    fn in_f32(&mut self, env: &mut Env, n: usize, k: usize, default: f32) -> f32 {
-        match self.link(n, k) {
-            Some(u) => self.value(env, u).as_f32(),
-            None => default,
-        }
-    }
-
-    fn in_bool(&mut self, env: &mut Env, n: usize, k: usize, default: bool) -> bool {
-        match self.link(n, k) {
-            Some(u) => self.value(env, u).as_bool(),
-            None => default,
-        }
-    }
-
-    fn in_i32(&mut self, env: &mut Env, n: usize, k: usize, default: i32) -> i32 {
-        match self.link(n, k) {
-            Some(u) => self.value(env, u).as_i32(),
-            None => default,
-        }
-    }
-
-    fn update_node(&mut self, env: &mut Env, n: usize, w: f32) {
         let program = self.program.clone();
-        let node = &program.nodes[n];
+        self.update_node(&program, env, program.terminal, w);
+    }
+
+    fn update_input(&mut self, prog: &Program, env: &mut Env, n: usize, k: usize, w: f32) {
+        if let Some(u) = self.link(n, k) {
+            self.update_node(prog, env, u, w);
+        }
+    }
+
+    fn in_f32(&mut self, prog: &Program, env: &mut Env, n: usize, k: usize, default: f32) -> f32 {
+        match self.link(n, k) {
+            Some(u) => self.value(prog, env, u).as_f32(),
+            None => default,
+        }
+    }
+
+    fn in_bool(
+        &mut self,
+        prog: &Program,
+        env: &mut Env,
+        n: usize,
+        k: usize,
+        default: bool,
+    ) -> bool {
+        match self.link(n, k) {
+            Some(u) => self.value(prog, env, u).as_bool(),
+            None => default,
+        }
+    }
+
+    fn in_i32(&mut self, prog: &Program, env: &mut Env, n: usize, k: usize, default: i32) -> i32 {
+        match self.link(n, k) {
+            Some(u) => self.value(prog, env, u).as_i32(),
+            None => default,
+        }
+    }
+
+    fn update_node(&mut self, prog: &Program, env: &mut Env, n: usize, w: f32) {
+        let node = &prog.nodes[n];
         let contributes = w > 1e-6;
         let always = matches!(
             node.kind,
@@ -418,8 +432,8 @@ impl GraphInstance {
         let dt = env.dt;
         match &node.kind {
             NodeKind::SequencePlayer(cfg) => {
-                let rate = self.in_f32(env, n, 0, cfg.rate);
-                let start = self.in_f32(env, n, 1, cfg.start).max(0.0);
+                let rate = self.in_f32(prog, env, n, 0, cfg.rate);
+                let start = self.in_f32(prog, env, n, 1, cfg.start).max(0.0);
                 let tick = self.tick;
                 let uid = self.uid;
                 let NodeState::Seq(st) = &mut self.states[n] else {
@@ -439,7 +453,7 @@ impl GraphInstance {
                     st.synced = true;
                     env.sync.register(SyncMember {
                         key: (uid, n),
-                        group: sync.group.clone(),
+                        group: sync.group,
                         role: sync.role,
                         weight: w,
                         duration: dur / rate.max(1e-6),
@@ -461,15 +475,13 @@ impl GraphInstance {
                         st.position,
                         cfg.looping,
                         w,
-                        SpanOrigin::SequencePlayer {
-                            node: node.id.clone(),
-                        },
+                        SpanOrigin::SequencePlayer { node: node.id },
                     );
                 }
             }
             NodeKind::BlendSpacePlayer(cfg) => {
-                let x_in = self.in_f32(env, n, 0, cfg.x);
-                let y_in = self.in_f32(env, n, 1, cfg.y);
+                let x_in = self.in_f32(prog, env, n, 0, cfg.x);
+                let y_in = self.in_f32(prog, env, n, 1, cfg.y);
                 let tick = self.tick;
                 let uid = self.uid;
                 let NodeState::Space(st) = &mut self.states[n] else {
@@ -511,12 +523,11 @@ impl GraphInstance {
                     crate::blend_space::SyncMode::Markers => sp.samples[i].sync_group.is_some(),
                 };
                 // the cycle length of the synced samples: weighted, or the leader's
-                let synced: Vec<&SampleWeight> =
-                    st.weights.iter().filter(|s| phase_sync(s.sample)).collect();
+                let synced = || st.weights.iter().filter(|s| phase_sync(s.sample));
+                let any_synced = synced().next().is_some();
                 let leader = sp
                     .leader
-                    .as_ref()
-                    .and_then(|id| synced.iter().find(|s| &sp.samples[s.sample].id == id));
+                    .and_then(|id| synced().find(|s| sp.samples[s.sample].id == id));
                 let cycle = |i: usize| {
                     (sp.samples[i].clip.duration
                         / (sp.samples[i].rate.abs().max(1e-3) * rate.abs().max(1e-3)))
@@ -524,17 +535,15 @@ impl GraphInstance {
                 };
                 st.length = match leader {
                     Some(l) => cycle(l.sample),
-                    None if !synced.is_empty() => {
-                        let total: f32 = synced.iter().map(|s| s.weight).sum();
-                        synced
-                            .iter()
+                    None if any_synced => {
+                        let total: f32 = synced().map(|s| s.weight).sum();
+                        synced()
                             .map(|s| s.weight / total * cycle(s.sample))
                             .sum::<f32>()
                             .max(1e-6)
                     }
                     None => 1.0,
                 };
-                let any_synced = !synced.is_empty();
                 // free-running samples advance on their own clocks
                 for s in &st.weights {
                     if !phase_sync(s.sample) {
@@ -546,7 +555,7 @@ impl GraphInstance {
                     st.synced = true;
                     env.sync.register(SyncMember {
                         key: (uid, n),
-                        group: sync.group.clone(),
+                        group: sync.group,
                         role: sync.role,
                         weight: w,
                         duration: st.length,
@@ -562,23 +571,17 @@ impl GraphInstance {
                     }
                 }
                 if !st.synced {
-                    let weights = st.weights.clone();
-                    let (clocks, prev_clocks, phase, prev_phase) = (
-                        st.clocks.clone(),
-                        st.prev_clocks.clone(),
-                        st.phase,
-                        st.prev_phase,
-                    );
-                    for s in &weights {
+                    for s in &st.weights {
                         let sample = &sp.samples[s.sample];
                         let (from, to) = if phase_sync(s.sample) {
                             (
-                                (prev_phase + sample.phase_offset as f64)
+                                (st.prev_phase + sample.phase_offset as f64)
                                     * sample.clip.duration as f64,
-                                (phase + sample.phase_offset as f64) * sample.clip.duration as f64,
+                                (st.phase + sample.phase_offset as f64)
+                                    * sample.clip.duration as f64,
                             )
                         } else {
-                            (prev_clocks[s.sample], clocks[s.sample])
+                            (st.prev_clocks[s.sample], st.clocks[s.sample])
                         };
                         record_span(
                             env,
@@ -589,24 +592,24 @@ impl GraphInstance {
                             sample_loops(cfg, sample),
                             w * s.weight,
                             SpanOrigin::BlendSpaceSample {
-                                node: node.id.clone(),
-                                sample: sample.id.clone(),
+                                node: node.id,
+                                sample: sample.id,
                             },
                         );
                     }
                 }
             }
-            NodeKind::PoseSearch(cfg) => self.update_search(env, n, node, cfg, w),
+            NodeKind::PoseSearch(cfg) => self.update_search(prog, env, n, node, cfg, w),
             NodeKind::ReferencePose
             | NodeKind::LayerInput
             | NodeKind::ConstFloat(_)
             | NodeKind::ConstBool(_) => {}
             NodeKind::Blend { alpha, curve } => {
-                let a = self.in_f32(env, n, 2, *alpha).clamp(0.0, 1.0);
+                let a = self.in_f32(prog, env, n, 2, *alpha).clamp(0.0, 1.0);
                 let shaped = curve.evaluate(a);
                 self.states[n] = NodeState::Scalars(vec![shaped]);
-                self.update_input(env, n, 0, w * (1.0 - shaped));
-                self.update_input(env, n, 1, w * shaped);
+                self.update_input(prog, env, n, 0, w * (1.0 - shaped));
+                self.update_input(prog, env, n, 1, w * shaped);
             }
             NodeKind::BlendMulti { count } => {
                 let raw: Vec<f32> = (0..*count)
@@ -620,7 +623,7 @@ impl GraphInstance {
                     .collect();
                 let mut weights = raw;
                 for (i, slot) in weights.iter_mut().enumerate() {
-                    *slot = self.in_f32(env, n, 2 * i + 1, 0.0).max(0.0);
+                    *slot = self.in_f32(prog, env, n, 2 * i + 1, 0.0).max(0.0);
                 }
                 let total: f32 = weights.iter().sum();
                 if total <= 0.0 {
@@ -630,7 +633,7 @@ impl GraphInstance {
                     weights.iter_mut().for_each(|x| *x /= total);
                 }
                 for (i, wi) in weights.clone().into_iter().enumerate() {
-                    self.update_input(env, n, 2 * i, w * wi);
+                    self.update_input(prog, env, n, 2 * i, w * wi);
                 }
                 self.states[n] = NodeState::Scalars(weights);
             }
@@ -639,7 +642,7 @@ impl GraphInstance {
                 blend_time,
                 curve,
             } => {
-                let c = self.in_bool(env, n, 2, *condition);
+                let c = self.in_bool(prog, env, n, 2, *condition);
                 let tick = self.tick;
                 let NodeState::Fade(f) = &mut self.states[n] else {
                     return;
@@ -647,7 +650,7 @@ impl GraphInstance {
                 f.select(if c { 0 } else { 1 }, 2, *blend_time, *curve, dt, tick);
                 let ws = f.weights.clone();
                 for (i, wi) in ws.into_iter().enumerate() {
-                    self.update_input(env, n, i, w * wi);
+                    self.update_input(prog, env, n, i, w * wi);
                 }
             }
             NodeKind::BlendByInt {
@@ -656,7 +659,7 @@ impl GraphInstance {
                 blend_time,
             } => {
                 let s = self
-                    .in_i32(env, n, 0, *selector)
+                    .in_i32(prog, env, n, 0, *selector)
                     .clamp(0, *count as i32 - 1) as usize;
                 let tick = self.tick;
                 let NodeState::Fade(f) = &mut self.states[n] else {
@@ -665,27 +668,27 @@ impl GraphInstance {
                 f.select(s, *count, *blend_time, BlendCurve::EaseInOut, dt, tick);
                 let ws = f.weights.clone();
                 for (i, wi) in ws.into_iter().enumerate() {
-                    self.update_input(env, n, 1 + i, w * wi);
+                    self.update_input(prog, env, n, 1 + i, w * wi);
                 }
             }
             NodeKind::MakeAdditive { .. } => {
-                self.update_input(env, n, 0, w);
-                self.update_input(env, n, 1, w);
+                self.update_input(prog, env, n, 0, w);
+                self.update_input(prog, env, n, 1, w);
             }
             NodeKind::ApplyAdditive { alpha } => {
-                let a = self.in_f32(env, n, 2, *alpha).clamp(0.0, 1.0);
+                let a = self.in_f32(prog, env, n, 2, *alpha).clamp(0.0, 1.0);
                 self.states[n] = NodeState::Scalars(vec![a]);
-                self.update_input(env, n, 0, w);
-                self.update_input(env, n, 1, w * a);
+                self.update_input(prog, env, n, 0, w);
+                self.update_input(prog, env, n, 1, w * a);
             }
             NodeKind::LayeredBlend(cfg) => {
                 let mut ws = Vec::with_capacity(cfg.layers);
                 for l in 0..cfg.layers {
-                    ws.push(self.in_f32(env, n, 2 + 2 * l, 1.0).clamp(0.0, 1.0));
+                    ws.push(self.in_f32(prog, env, n, 2 + 2 * l, 1.0).clamp(0.0, 1.0));
                 }
-                self.update_input(env, n, 0, w);
+                self.update_input(prog, env, n, 0, w);
                 for (l, wl) in ws.clone().into_iter().enumerate() {
-                    self.update_input(env, n, 1 + 2 * l, w * wl);
+                    self.update_input(prog, env, n, 1 + 2 * l, w * wl);
                 }
                 self.states[n] = NodeState::Scalars(ws);
             }
@@ -694,33 +697,33 @@ impl GraphInstance {
                     !cfg.always_update_source && env.montages.covers_slot(&cfg.slot, &cfg.group);
                 self.states[n] = NodeState::Scalars(vec![covered as u8 as f32]);
                 if !covered {
-                    self.update_input(env, n, 0, w);
+                    self.update_input(prog, env, n, 0, w);
                 }
             }
-            NodeKind::SaveCachedPose => self.update_input(env, n, 0, w),
-            NodeKind::UseCachedPose { save } => self.update_node(env, *save, w),
+            NodeKind::SaveCachedPose => self.update_input(prog, env, n, 0, w),
+            NodeKind::UseCachedPose { save } => self.update_node(prog, env, *save, w),
             NodeKind::ModifyCurve { .. } => {
-                self.update_input(env, n, 0, w);
+                self.update_input(prog, env, n, 0, w);
                 // the value is read in the eval pass from the same inputs
             }
             NodeKind::TwoBoneIk(cfg) => {
-                let a = self.in_f32(env, n, 3, cfg.alpha).clamp(0.0, 1.0);
+                let a = self.in_f32(prog, env, n, 3, cfg.alpha).clamp(0.0, 1.0);
                 self.states[n] = NodeState::Scalars(vec![a]);
-                self.update_input(env, n, 0, w);
+                self.update_input(prog, env, n, 0, w);
             }
             NodeKind::Fabrik(cfg) => {
-                let a = self.in_f32(env, n, 2, cfg.alpha).clamp(0.0, 1.0);
+                let a = self.in_f32(prog, env, n, 2, cfg.alpha).clamp(0.0, 1.0);
                 self.states[n] = NodeState::Scalars(vec![a]);
-                self.update_input(env, n, 0, w);
+                self.update_input(prog, env, n, 0, w);
             }
             NodeKind::IkRig(cfg) => {
-                let a = self.in_f32(env, n, 1, cfg.alpha).clamp(0.0, 1.0);
+                let a = self.in_f32(prog, env, n, 1, cfg.alpha).clamp(0.0, 1.0);
                 self.states[n] = NodeState::Scalars(vec![a]);
-                self.update_input(env, n, 0, w);
+                self.update_input(prog, env, n, 0, w);
             }
             NodeKind::Retarget { alpha, .. } => {
                 self.states[n] = NodeState::Scalars(vec![*alpha]);
-                self.update_input(env, n, 0, w);
+                self.update_input(prog, env, n, 0, w);
             }
             NodeKind::StateMachine(machine) => {
                 let mut st = match std::mem::take(&mut self.states[n]) {
@@ -731,7 +734,7 @@ impl GraphInstance {
                 self.states[n] = NodeState::Machine(st);
             }
             NodeKind::Layer { .. } => {
-                self.update_input(env, n, 0, w);
+                self.update_input(prog, env, n, 0, w);
                 let mut inst = match std::mem::take(&mut self.states[n]) {
                     NodeState::Layer(i) => i,
                     _ => return,
@@ -740,7 +743,7 @@ impl GraphInstance {
                 self.states[n] = NodeState::Layer(inst);
             }
             NodeKind::LinkedGraph(cfg) => {
-                self.update_input(env, n, 0, w);
+                self.update_input(prog, env, n, 0, w);
                 let mut st = match std::mem::take(&mut self.states[n]) {
                     NodeState::Linked(l) => l,
                     _ => return,
@@ -760,10 +763,10 @@ impl GraphInstance {
                         spans: &mut *env.spans,
                         searches: &mut *env.searches,
                         state_events: &mut *env.state_events,
-                        trace: &mut *env.trace,
+                        problems: &mut *env.problems,
                         next_uid: &mut *env.next_uid,
                         quiet: env.quiet,
-                        root_motion_in_pose: env.root_motion_in_pose,
+                        root_motion: env.root_motion,
                         search_turn: env.search_turn,
                         track: env.track,
                     };
@@ -773,19 +776,27 @@ impl GraphInstance {
                 self.states[n] = NodeState::Linked(st);
             }
             NodeKind::OutputPose | NodeKind::LayerOutput | NodeKind::StateResult => {
-                self.update_input(env, n, 0, w)
+                self.update_input(prog, env, n, 0, w)
             }
             // pure values are pulled by their consumers
             _ => {}
         }
     }
 
-    fn update_search(&mut self, env: &mut Env, n: usize, node: &CNode, cfg: &SearchCfg, w: f32) {
+    fn update_search(
+        &mut self,
+        prog: &Program,
+        env: &mut Env,
+        n: usize,
+        node: &CNode,
+        cfg: &SearchCfg,
+        w: f32,
+    ) {
         let dt = env.dt;
         let speed = cfg.speed;
         // trajectory inputs: fallback(0), speed(1), direction(2)
-        let speed_in = self.in_f32(env, n, 1, speed).max(0.0);
-        let dir_in = self.link(n, 2).map(|u| self.value(env, u).as_vec3());
+        let speed_in = self.in_f32(prog, env, n, 1, speed).max(0.0);
+        let dir_in = self.link(n, 2).map(|u| self.value(prog, env, u).as_vec3());
         let asked = speed != 0.0 || self.link(n, 1).is_some() || dir_in.is_some();
         let uid = self.uid;
         let tick = self.tick;
@@ -805,7 +816,7 @@ impl GraphInstance {
             st.used_fallback = true;
             st.current = None;
             if fallback_linked {
-                self.update_input(env, n, 0, w);
+                self.update_input(prog, env, n, 0, w);
             }
             return;
         };
@@ -828,10 +839,10 @@ impl GraphInstance {
             let (pose, prev) = match stale {
                 Some(at) => {
                     let before = Cursor {
-                        time: (at.time - dt.max(1e-3)).max(0.0),
+                        time: (at.time - dt.max(1e-3) * st.rate).max(0.0),
                         ..at
                     };
-                    let sample = |c| cursor_pose(db, &skeleton, c, env.root_motion_in_pose);
+                    let sample = |c| cursor_pose(db, &skeleton, c, !env.root_motion.extracts());
                     (Arc::new(sample(at)), Some(Arc::new(sample(before))))
                 }
                 None => (
@@ -871,20 +882,18 @@ impl GraphInstance {
                 cfg.continuing_bias,
                 &db.asset.search,
             );
-            if cfg.debug || true {
-                let keep = db.asset.search.query_history.max(1) as usize;
-                st.history.push_back(SearchRecord {
-                    node: node.id.clone(),
-                    result: result.clone(),
-                    used_fallback: result.is_none(),
-                });
-                while st.history.len() > keep {
-                    st.history.pop_front();
-                }
+            let keep = db.asset.search.query_history.max(1) as usize;
+            while st.history.len() >= keep {
+                st.history.pop_front();
             }
+            st.history.push_back(SearchRecord {
+                node: node.id,
+                result: result.clone(),
+                used_fallback: result.is_none(),
+            });
             if cfg.debug {
                 env.searches.push(SearchRecord {
-                    node: node.id.clone(),
+                    node: node.id,
                     result: result.clone(),
                     used_fallback: result.is_none(),
                 });
@@ -911,12 +920,19 @@ impl GraphInstance {
                 }
                 None => st.used_fallback = true,
             }
+            // A clip that moves the character is in step as it is.
+            let led = env.root_motion == RootMotionMode::RootMotionFromEverything;
+            st.rate = st.current.filter(|_| !led).map_or(1.0, |at| {
+                let speed = if asked { speed_in } else { env.track.speed() };
+                rate_in_step(&skeleton, &db.clips[at.clip as usize], at.time, speed)
+            });
         }
         // advance the playing cursor(s)
         if !st.used_fallback {
+            let rate = st.rate;
             let step = |c: &mut Cursor| {
                 let clip = &db.clips[c.clip as usize];
-                c.time += dt;
+                c.time += dt * rate;
                 if clip.looping && clip.clip.duration > 0.0 {
                     c.time %= clip.clip.duration;
                 } else {
@@ -950,16 +966,14 @@ impl GraphInstance {
                     to,
                     clip.looping,
                     w,
-                    SpanOrigin::PoseSearch {
-                        node: node.id.clone(),
-                    },
+                    SpanOrigin::PoseSearch { node: node.id },
                 );
                 if let Some(span) = env.spans.last_mut().filter(|_| !env.quiet) {
                     span.mirrored = c.mirrored;
                 }
             }
         } else if fallback_linked {
-            self.update_input(env, n, 0, w);
+            self.update_input(prog, env, n, 0, w);
         }
     }
 
@@ -969,18 +983,23 @@ impl GraphInstance {
     /// graphs nested in it.
     pub fn apply_sync(
         &mut self,
-        groups: &HashMap<String, GroupPhase>,
+        groups: &GroupPhases,
         dt: f32,
         env_spans: &mut Vec<PlaybackSpan>,
         quiet: bool,
     ) {
-        let program = self.program.clone();
-        let uid = self.uid;
+        let Self {
+            program,
+            states,
+            uid,
+            ..
+        } = self;
+        let uid = *uid;
         for (n, node) in program.nodes.iter().enumerate() {
-            let state = std::mem::take(&mut self.states[n]);
+            let state = std::mem::take(&mut states[n]);
             let state = match (state, &node.kind) {
                 (NodeState::Seq(mut st), NodeKind::SequencePlayer(cfg)) if st.synced => {
-                    if let Some(group) = cfg.sync.as_ref().and_then(|s| groups.get(&s.group)) {
+                    if let Some(group) = cfg.sync.as_ref().and_then(|s| groups.of(s.group)) {
                         let dur = cfg.clip.duration as f64;
                         let before = st.position;
                         st.prev = before;
@@ -1004,16 +1023,14 @@ impl GraphInstance {
                                 st.position,
                                 cfg.looping,
                                 st.weight,
-                                SpanOrigin::SequencePlayer {
-                                    node: node.id.clone(),
-                                },
+                                SpanOrigin::SequencePlayer { node: node.id },
                             );
                         }
                     }
                     NodeState::Seq(st)
                 }
                 (NodeState::Space(mut st), NodeKind::BlendSpacePlayer(cfg)) if st.synced => {
-                    if let Some(group) = cfg.sync.as_ref().and_then(|s| groups.get(&s.group)) {
+                    if let Some(group) = cfg.sync.as_ref().and_then(|s| groups.of(s.group)) {
                         let before = st.phase;
                         let mut p = if group.leader == (uid, n) {
                             group.leader_position / st.length.max(1e-6) as f64
@@ -1026,7 +1043,7 @@ impl GraphInstance {
                         st.prev_phase = before;
                         st.phase = p;
                         if !quiet {
-                            for s in st.weights.clone() {
+                            for s in &st.weights {
                                 let sample = &cfg.space.samples[s.sample];
                                 if cfg.space.sync_mode == crate::blend_space::SyncMode::None {
                                     continue;
@@ -1041,8 +1058,8 @@ impl GraphInstance {
                                     sample_loops(cfg, sample),
                                     st.weight * s.weight,
                                     SpanOrigin::BlendSpaceSample {
-                                        node: node.id.clone(),
-                                        sample: sample.id.clone(),
+                                        node: node.id,
+                                        sample: sample.id,
                                     },
                                 );
                             }
@@ -1066,7 +1083,7 @@ impl GraphInstance {
                 }
                 (other, _) => other,
             };
-            self.states[n] = state;
+            states[n] = state;
         }
     }
 
@@ -1075,22 +1092,22 @@ impl GraphInstance {
     /// Sample the graph's final pose.
     pub fn evaluate(&mut self, env: &mut Env) -> Arc<Pose> {
         self.pass = Pass::Eval;
-        let t = self.program.terminal;
-        self.pose(env, t)
+        let program = self.program.clone();
+        self.pose(&program, env, program.terminal)
     }
 
     fn reference(&self, n: usize) -> Pose {
         self.program.nodes[n].skeleton.bind_pose()
     }
 
-    fn pose_input(&mut self, env: &mut Env, n: usize, k: usize) -> Arc<Pose> {
+    fn pose_input(&mut self, prog: &Program, env: &mut Env, n: usize, k: usize) -> Arc<Pose> {
         match self.link(n, k) {
-            Some(u) => self.pose(env, u),
+            Some(u) => self.pose(prog, env, u),
             None => Arc::new(self.reference(n)),
         }
     }
 
-    fn pose(&mut self, env: &mut Env, n: usize) -> Arc<Pose> {
+    fn pose(&mut self, prog: &Program, env: &mut Env, n: usize) -> Arc<Pose> {
         if self.pose_stamp[n] == self.tick {
             if let Some(p) = &self.pose_memo[n] {
                 return p.clone();
@@ -1102,11 +1119,11 @@ impl GraphInstance {
             let dt = std::mem::replace(&mut env.dt, 0.0);
             let saved = self.pass;
             self.pass = Pass::Update;
-            self.update_node(env, n, 1.0);
+            self.update_node(prog, env, n, 1.0);
             self.pass = saved;
             env.dt = dt;
         }
-        let out = Arc::new(self.compute_pose(env, n));
+        let out = Arc::new(self.compute_pose(prog, env, n));
         self.pose_stamp[n] = self.tick;
         self.pose_memo[n] = Some(out.clone());
         out
@@ -1119,9 +1136,8 @@ impl GraphInstance {
         }
     }
 
-    fn compute_pose(&mut self, env: &mut Env, n: usize) -> Pose {
-        let program = self.program.clone();
-        let node = &program.nodes[n];
+    fn compute_pose(&mut self, prog: &Program, env: &mut Env, n: usize) -> Pose {
+        let node = &prog.nodes[n];
         let skel = node.skeleton.clone();
         match &node.kind {
             NodeKind::SequencePlayer(cfg) => {
@@ -1134,7 +1150,7 @@ impl GraphInstance {
                     st.prev,
                     st.position,
                     cfg.looping,
-                    env.root_motion_in_pose,
+                    !env.root_motion.extracts(),
                 )
             }
             NodeKind::BlendSpacePlayer(cfg) => {
@@ -1142,7 +1158,7 @@ impl GraphInstance {
                     return skel.bind_pose();
                 };
                 let sp = &cfg.space;
-                let in_pose = env.root_motion_in_pose;
+                let in_pose = !env.root_motion.extracts();
                 let poses: Vec<(Pose, f32)> = st
                     .weights
                     .iter()
@@ -1181,25 +1197,25 @@ impl GraphInstance {
                 let refs: Vec<(&Pose, f32)> = poses.iter().map(|(p, w)| (p, *w)).collect();
                 blend_weighted(&refs).unwrap_or_else(|| skel.bind_pose())
             }
-            NodeKind::PoseSearch(cfg) => self.compute_search(env, n, node, cfg),
+            NodeKind::PoseSearch(cfg) => self.compute_search(prog, env, n, node, cfg),
             NodeKind::ReferencePose => skel.bind_pose(),
             NodeKind::Blend { .. } => {
                 let alpha = self.scalars(n).first().copied().unwrap_or(0.0);
                 if alpha <= 1e-6 {
-                    return (*self.pose_input(env, n, 0)).clone();
+                    return (*self.pose_input(prog, env, n, 0)).clone();
                 }
                 if alpha >= 1.0 - 1e-6 {
-                    return (*self.pose_input(env, n, 1)).clone();
+                    return (*self.pose_input(prog, env, n, 1)).clone();
                 }
-                let a = self.pose_input(env, n, 0);
-                let b = self.pose_input(env, n, 1);
+                let a = self.pose_input(prog, env, n, 0);
+                let b = self.pose_input(prog, env, n, 1);
                 a.blend(&b, alpha)
             }
             NodeKind::BlendMulti { count } => {
                 let ws = self.scalars(n).to_vec();
                 let poses: Vec<(Arc<Pose>, f32)> = (0..*count)
                     .filter(|&i| ws.get(i).copied().unwrap_or(0.0) > 0.0)
-                    .map(|i| (self.pose_input(env, n, 2 * i), ws[i]))
+                    .map(|i| (self.pose_input(prog, env, n, 2 * i), ws[i]))
                     .collect();
                 let refs: Vec<(&Pose, f32)> = poses.iter().map(|(p, w)| (&**p, *w)).collect();
                 blend_weighted(&refs).unwrap_or_else(|| skel.bind_pose())
@@ -1218,28 +1234,28 @@ impl GraphInstance {
                     .iter()
                     .enumerate()
                     .filter(|(_, w)| **w > 1e-6)
-                    .map(|(i, w)| (self.pose_input(env, n, base + i), *w))
+                    .map(|(i, w)| (self.pose_input(prog, env, n, base + i), *w))
                     .collect();
                 let refs: Vec<(&Pose, f32)> = poses.iter().map(|(p, w)| (&**p, *w)).collect();
                 blend_weighted(&refs).unwrap_or_else(|| skel.bind_pose())
             }
             NodeKind::MakeAdditive { mesh_space } => {
-                let source = self.pose_input(env, n, 0);
-                let reference = self.pose_input(env, n, 1);
+                let source = self.pose_input(prog, env, n, 0);
+                let reference = self.pose_input(prog, env, n, 1);
                 make_additive(&skel, &source, &reference, *mesh_space)
             }
             NodeKind::ApplyAdditive { .. } => {
                 let alpha = self.scalars(n).first().copied().unwrap_or(1.0);
-                let base = self.pose_input(env, n, 0);
+                let base = self.pose_input(prog, env, n, 0);
                 if alpha <= 1e-6 {
                     return (*base).clone();
                 }
-                let additive = self.pose_input(env, n, 1);
+                let additive = self.pose_input(prog, env, n, 1);
                 apply_additive(&skel, &base, &additive, alpha)
             }
             NodeKind::LayeredBlend(cfg) => {
                 let ws = self.scalars(n).to_vec();
-                let mut acc = (*self.pose_input(env, n, 0)).clone();
+                let mut acc = (*self.pose_input(prog, env, n, 0)).clone();
                 let base_rm = acc.root_motion;
                 let base_curves = acc.curves.clone();
                 for l in 0..cfg.layers {
@@ -1247,7 +1263,7 @@ impl GraphInstance {
                     if wl <= 1e-6 {
                         continue;
                     }
-                    let layer = self.pose_input(env, n, 1 + 2 * l);
+                    let layer = self.pose_input(prog, env, n, 1 + 2 * l);
                     blend_layer(
                         &skel,
                         &mut acc,
@@ -1286,16 +1302,16 @@ impl GraphInstance {
                 let base = if covered {
                     skel.bind_pose()
                 } else {
-                    (*self.pose_input(env, n, 0)).clone()
+                    (*self.pose_input(prog, env, n, 0)).clone()
                 };
                 env.montages
                     .apply_to_slot(&skel, &cfg.slot, &cfg.group, base)
             }
-            NodeKind::SaveCachedPose => (*self.pose_input(env, n, 0)).clone(),
-            NodeKind::UseCachedPose { save } => (*self.pose(env, *save)).clone(),
+            NodeKind::SaveCachedPose => (*self.pose_input(prog, env, n, 0)).clone(),
+            NodeKind::UseCachedPose { save } => (*self.pose(prog, env, *save)).clone(),
             NodeKind::ModifyCurve { curve, value, mode } => {
-                let mut p = (*self.pose_input(env, n, 0)).clone();
-                let v = self.in_f32(env, n, 1, *value);
+                let mut p = (*self.pose_input(prog, env, n, 0)).clone();
+                let v = self.in_f32(prog, env, n, 1, *value);
                 let e = p.curves.entry(curve.clone()).or_insert(0.0);
                 *e = match mode {
                     CurveEditMode::Set => v,
@@ -1305,11 +1321,11 @@ impl GraphInstance {
                 p
             }
             NodeKind::TwoBoneIk(cfg) => {
-                let mut p = (*self.pose_input(env, n, 0)).clone();
+                let mut p = (*self.pose_input(prog, env, n, 0)).clone();
                 let alpha = self.scalars(n).first().copied().unwrap_or(1.0);
                 let Some(mut eff) = self
                     .link(n, 1)
-                    .and_then(|u| self.value(env, u).as_effector())
+                    .and_then(|u| self.value(prog, env, u).as_effector())
                 else {
                     return p;
                 };
@@ -1323,7 +1339,7 @@ impl GraphInstance {
                         rotation: r,
                     };
                 }
-                let pole = self.link(n, 2).map(|u| self.value(env, u).as_vec3());
+                let pole = self.link(n, 2).map(|u| self.value(prog, env, u).as_vec3());
                 let mut params = cfg.params;
                 params.alpha = alpha;
                 solve_two_bone(
@@ -1338,11 +1354,11 @@ impl GraphInstance {
                 p
             }
             NodeKind::Fabrik(cfg) => {
-                let mut p = (*self.pose_input(env, n, 0)).clone();
+                let mut p = (*self.pose_input(prog, env, n, 0)).clone();
                 let alpha = self.scalars(n).first().copied().unwrap_or(1.0);
                 let Some(eff) = self
                     .link(n, 1)
-                    .and_then(|u| self.value(env, u).as_effector())
+                    .and_then(|u| self.value(prog, env, u).as_effector())
                 else {
                     return p;
                 };
@@ -1364,18 +1380,18 @@ impl GraphInstance {
                 p
             }
             NodeKind::IkRig(cfg) => {
-                let mut p = (*self.pose_input(env, n, 0)).clone();
+                let mut p = (*self.pose_input(prog, env, n, 0)).clone();
                 let alpha = self.scalars(n).first().copied().unwrap_or(1.0);
                 let mut goals: Vec<Option<Effector>> = vec![None; cfg.rig.goals.len()];
                 for &(goal, input) in &cfg.goal_inputs {
                     goals[goal] = self
                         .link(n, input)
-                        .and_then(|u| self.value(env, u).as_effector());
+                        .and_then(|u| self.value(prog, env, u).as_effector());
                 }
                 let outcomes = cfg.rig.execute(&skel, &mut p.bones, &goals, alpha);
-                if env.trace.len() < 256 {
+                if env.problems.len() < 256 {
                     for o in outcomes {
-                        env.trace
+                        env.problems
                             .push(format!("{}: {} {}", node.id, o.solver, o.detail));
                     }
                 }
@@ -1383,7 +1399,7 @@ impl GraphInstance {
             }
             NodeKind::Retarget { plan, .. } => {
                 let alpha = self.scalars(n).first().copied().unwrap_or(1.0);
-                let src = self.pose_input(env, n, 0);
+                let src = self.pose_input(prog, env, n, 0);
                 let out = plan.retarget(&src);
                 if alpha >= 1.0 - 1e-6 {
                     out
@@ -1403,7 +1419,7 @@ impl GraphInstance {
                 pose
             }
             NodeKind::Layer { .. } => {
-                let input = self.link(n, 0).map(|u| self.pose(env, u));
+                let input = self.link(n, 0).map(|u| self.pose(prog, env, u));
                 let mut inst = match std::mem::take(&mut self.states[n]) {
                     NodeState::Layer(i) => i,
                     _ => return skel.bind_pose(),
@@ -1414,7 +1430,7 @@ impl GraphInstance {
                 (*out).clone()
             }
             NodeKind::LinkedGraph(_) => {
-                let input = self.link(n, 0).map(|u| self.pose(env, u));
+                let input = self.link(n, 0).map(|u| self.pose(prog, env, u));
                 let mut st = match std::mem::take(&mut self.states[n]) {
                     NodeState::Linked(l) => l,
                     _ => return skel.bind_pose(),
@@ -1431,10 +1447,10 @@ impl GraphInstance {
                             spans: &mut *env.spans,
                             searches: &mut *env.searches,
                             state_events: &mut *env.state_events,
-                            trace: &mut *env.trace,
+                            problems: &mut *env.problems,
                             next_uid: &mut *env.next_uid,
                             quiet: env.quiet,
-                            root_motion_in_pose: env.root_motion_in_pose,
+                            root_motion: env.root_motion,
                             search_turn: env.search_turn,
                             track: env.track,
                         };
@@ -1448,7 +1464,7 @@ impl GraphInstance {
                 out
             }
             NodeKind::OutputPose | NodeKind::LayerOutput | NodeKind::StateResult => {
-                (*self.pose_input(env, n, 0)).clone()
+                (*self.pose_input(prog, env, n, 0)).clone()
             }
             NodeKind::LayerInput => match &self.layer_input {
                 Some(p) if p.bones.len() == skel.len() => (**p).clone(),
@@ -1459,7 +1475,14 @@ impl GraphInstance {
         }
     }
 
-    fn compute_search(&mut self, env: &mut Env, n: usize, node: &CNode, cfg: &SearchCfg) -> Pose {
+    fn compute_search(
+        &mut self,
+        prog: &Program,
+        env: &mut Env,
+        n: usize,
+        node: &CNode,
+        cfg: &SearchCfg,
+    ) -> Pose {
         let skel = node.skeleton.clone();
         let (used_fallback, current, previous, fade) = match &self.states[n] {
             NodeState::Search(s) => (
@@ -1476,7 +1499,7 @@ impl GraphInstance {
         };
         let pose = match (&cfg.db, current) {
             (Some(db), Some(cur)) if !used_fallback => {
-                let in_pose = env.root_motion_in_pose;
+                let in_pose = !env.root_motion.extracts();
                 let sample = |c: Cursor| cursor_pose(db, &skel, c, in_pose);
                 let now = sample(cur);
                 let mut out = match previous {
@@ -1516,7 +1539,7 @@ impl GraphInstance {
                 }
                 out
             }
-            _ => (*self.pose_input(env, n, 0)).clone(),
+            _ => (*self.pose_input(prog, env, n, 0)).clone(),
         };
         let arc = Arc::new(pose.clone());
         if let NodeState::Search(s) = &mut self.states[n] {
@@ -1529,7 +1552,7 @@ impl GraphInstance {
 
     // ---- values -------------------------------------------------------------------
 
-    fn value(&mut self, env: &mut Env, n: usize) -> Value {
+    fn value(&mut self, prog: &Program, env: &mut Env, n: usize) -> Value {
         match self.pass {
             Pass::Update if self.vu_stamp[n] == self.tick => {
                 if let Some(v) = &self.vu_memo[n] {
@@ -1543,7 +1566,7 @@ impl GraphInstance {
             }
             _ => {}
         }
-        let v = self.compute_value(env, n);
+        let v = self.compute_value(prog, env, n);
         match self.pass {
             Pass::Update => {
                 self.vu_stamp[n] = self.tick;
@@ -1557,9 +1580,8 @@ impl GraphInstance {
         v
     }
 
-    fn compute_value(&mut self, env: &mut Env, n: usize) -> Value {
-        let program = self.program.clone();
-        let node = &program.nodes[n];
+    fn compute_value(&mut self, prog: &Program, env: &mut Env, n: usize) -> Value {
+        let node = &prog.nodes[n];
         match &node.kind {
             NodeKind::GetParameter { index } => env
                 .params
@@ -1571,17 +1593,17 @@ impl GraphInstance {
             NodeKind::ConstBool(v) => Value::Bool(*v),
             NodeKind::ConstVector(v) => Value::Vector(*v),
             NodeKind::MakeVector { x, y, z } => Value::Vector(Vec3::new(
-                self.in_f32(env, n, 0, *x),
-                self.in_f32(env, n, 1, *y),
-                self.in_f32(env, n, 2, *z),
+                self.in_f32(prog, env, n, 0, *x),
+                self.in_f32(prog, env, n, 1, *y),
+                self.in_f32(prog, env, n, 2, *z),
             )),
             NodeKind::MakeTransform { location, rotation } => {
                 let l = match self.link(n, 0) {
-                    Some(u) => self.value(env, u).as_vec3(),
+                    Some(u) => self.value(prog, env, u).as_vec3(),
                     None => *location,
                 };
                 let r = match self.link(n, 1) {
-                    Some(u) => self.value(env, u).as_vec3(),
+                    Some(u) => self.value(prog, env, u).as_vec3(),
                     None => *rotation,
                 };
                 Value::Transform(eff_from_euler(l, r))
@@ -1606,7 +1628,7 @@ impl GraphInstance {
                 };
                 match self.pass {
                     Pass::Eval => {
-                        let pose = self.pose_input(env, n, 0);
+                        let pose = self.pose_input(prog, env, n, 0);
                         let v = compute(&pose);
                         self.held[n] = Some(v.clone());
                         v
@@ -1618,7 +1640,7 @@ impl GraphInstance {
             }
             NodeKind::GetCurve { curve } => match self.pass {
                 Pass::Eval => {
-                    let pose = self.pose_input(env, n, 0);
+                    let pose = self.pose_input(prog, env, n, 0);
                     let v = Value::Float(pose.curves.get(curve).copied().unwrap_or(0.0));
                     self.held[n] = Some(v.clone());
                     v
@@ -1626,7 +1648,10 @@ impl GraphInstance {
                 Pass::Update => self.held[n].clone().unwrap_or(Value::Float(0.0)),
             },
             NodeKind::FloatOp { op, a, b } => {
-                let (x, y) = (self.in_f32(env, n, 0, *a), self.in_f32(env, n, 1, *b));
+                let (x, y) = (
+                    self.in_f32(prog, env, n, 0, *a),
+                    self.in_f32(prog, env, n, 1, *b),
+                );
                 Value::Float(match op {
                     FloatOp::Add => x + y,
                     FloatOp::Sub => x - y,
@@ -1651,11 +1676,14 @@ impl GraphInstance {
                 })
             }
             NodeKind::Clamp { min, max } => {
-                Value::Float(self.in_f32(env, n, 0, 0.0).clamp(*min, min.max(*max)))
+                Value::Float(self.in_f32(prog, env, n, 0, 0.0).clamp(*min, min.max(*max)))
             }
-            NodeKind::IntToFloat => Value::Float(self.in_i32(env, n, 0, 0) as f32),
+            NodeKind::IntToFloat => Value::Float(self.in_i32(prog, env, n, 0, 0) as f32),
             NodeKind::Compare { op, b, tolerance } => {
-                let (x, y) = (self.in_f32(env, n, 0, 0.0), self.in_f32(env, n, 1, *b));
+                let (x, y) = (
+                    self.in_f32(prog, env, n, 0, 0.0),
+                    self.in_f32(prog, env, n, 1, *b),
+                );
                 Value::Bool(match op {
                     CompareOp::Gt => x > y,
                     CompareOp::Ge => x >= y,
@@ -1667,23 +1695,23 @@ impl GraphInstance {
             }
             NodeKind::And => {
                 let (a, b) = (
-                    self.in_bool(env, n, 0, false),
-                    self.in_bool(env, n, 1, false),
+                    self.in_bool(prog, env, n, 0, false),
+                    self.in_bool(prog, env, n, 1, false),
                 );
                 Value::Bool(a && b)
             }
             NodeKind::Or => {
                 let (a, b) = (
-                    self.in_bool(env, n, 0, false),
-                    self.in_bool(env, n, 1, false),
+                    self.in_bool(prog, env, n, 0, false),
+                    self.in_bool(prog, env, n, 1, false),
                 );
                 Value::Bool(a || b)
             }
-            NodeKind::Not => Value::Bool(!self.in_bool(env, n, 0, false)),
+            NodeKind::Not => Value::Bool(!self.in_bool(prog, env, n, 0, false)),
             NodeKind::StateTime => Value::Float(env.rule.map_or(0.0, |r| r.state_time)),
             NodeKind::TimeRemaining => Value::Float(env.rule.map_or(0.0, |r| r.time_remaining)),
             NodeKind::StateComplete => Value::Bool(env.rule.is_some_and(|r| r.complete)),
-            NodeKind::RuleResult => Value::Bool(self.in_bool(env, n, 0, false)),
+            NodeKind::RuleResult => Value::Bool(self.in_bool(prog, env, n, 0, false)),
             _ => Value::Float(0.0),
         }
     }
@@ -1692,8 +1720,8 @@ impl GraphInstance {
     pub fn rule(&mut self, env: &mut Env) -> bool {
         self.tick += 1;
         self.pass = Pass::Update;
-        let t = self.program.terminal;
-        self.value(env, t).as_bool()
+        let program = self.program.clone();
+        self.value(&program, env, program.terminal).as_bool()
     }
 
     /// `(seconds remaining, complete)` of the primary player.
@@ -1732,9 +1760,9 @@ impl GraphInstance {
     /// with the same id and kind keep their clocks and fades.
     pub fn adopt(&mut self, old: GraphInstance) {
         self.tick = old.tick;
-        let mut old_states: HashMap<String, (NodeState, NodeKind)> = HashMap::new();
+        let mut old_states: HashMap<Name, (NodeState, NodeKind)> = HashMap::new();
         for (node, state) in old.program.nodes.iter().zip(old.states) {
-            old_states.insert(node.id.clone(), (state, node.kind.clone()));
+            old_states.insert(node.id, (state, node.kind.clone()));
         }
         for (node, state) in self.program.nodes.iter().zip(self.states.iter_mut()) {
             let Some((prev, prev_kind)) = old_states.remove(&node.id) else {
@@ -1880,6 +1908,35 @@ fn span_push(
 }
 
 /// The pose of a pose search's database at `c`.
+/// How fast a recording plays from `time` on for a character that goes at
+/// `speed`: nobody recorded walks at exactly that, and the feet would slide by
+/// the difference.
+pub(super) fn rate_in_step(
+    skel: &RuntimeSkeleton,
+    clip: &SearchClip,
+    time: f32,
+    speed: f32,
+) -> f32 {
+    /// Half of what is looked at, about a step, seconds.
+    const AROUND: f64 = 0.25;
+    /// Slower than this nobody walks, m/s.
+    const WALKS: f32 = 0.3;
+    const SLOWEST: f32 = 0.75;
+    const FASTEST: f32 = 1.3;
+    let (from, to) = (f64::from(time) - AROUND, f64::from(time) + AROUND);
+    let (from, to) = if clip.looping {
+        (from, to)
+    } else {
+        (from.max(0.0), to.min(f64::from(clip.clip.duration)))
+    };
+    let motion = clip.clip.trajectory_between(skel, from, to, clip.looping);
+    let recorded = motion.translation.with_y(0.0).length() / (to - from).max(1e-3) as f32;
+    if speed < WALKS || recorded < WALKS {
+        return 1.0;
+    }
+    (speed / recorded).clamp(SLOWEST, FASTEST)
+}
+
 fn cursor_pose(db: &CompiledPoseDb, skel: &RuntimeSkeleton, c: Cursor, in_pose: bool) -> Pose {
     let clip = &db.clips[c.clip as usize].clip;
     let mut pose = clip.sample(skel, c.time);

@@ -9,10 +9,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use smallvec::{smallvec, SmallVec};
+
 use crate::montage::BlendCurve;
 
 use super::super::pose::{blend_weighted, Pose, RuntimeSkeleton};
-use super::instance::{GraphInstance, GroupPhase};
+use super::instance::{GraphInstance, GroupPhases};
 use super::{Env, PlaybackSpan, Program, RuleContext, StateEvent, StateEventKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,7 @@ pub struct TransDef {
 pub struct Machine {
     pub name: String,
     pub states: Vec<StateDef>,
+    /// In the order they are asked: by priority, then id.
     pub transitions: Vec<TransDef>,
     pub default: usize,
 }
@@ -70,6 +73,9 @@ pub struct LiveState {
     pub progress: Option<f32>,
 }
 
+/// The live instances and the weight of each: rarely more than two.
+type Weights = SmallVec<[(usize, f32); 4]>;
+
 #[derive(Debug)]
 struct StateInst {
     state: usize,
@@ -80,7 +86,7 @@ struct StateInst {
 
 #[derive(Debug)]
 struct ActiveBlend {
-    sources: Vec<(usize, f32)>,
+    sources: Weights,
     target: usize,
     elapsed: f32,
     duration: f32,
@@ -99,7 +105,7 @@ pub struct MachineState {
     rules: Vec<Option<GraphInstance>>,
     last_tick: u64,
     started: bool,
-    weights: Vec<(usize, f32)>,
+    weights: Weights,
     /// Name of the transition that fired most recently, for traces and tests.
     pub last_transition: Option<String>,
     start_override: Option<usize>,
@@ -169,12 +175,12 @@ impl MachineState {
     }
 
     /// The weight of every live instance right now.
-    fn current_weights(&self) -> Vec<(usize, f32)> {
+    fn current_weights(&self) -> Weights {
         let Some(current) = self.current else {
-            return Vec::new();
+            return Weights::new();
         };
         let Some(b) = &self.blend else {
-            return vec![(current, 1.0)];
+            return smallvec![(current, 1.0)];
         };
         let p = if b.duration <= 0.0 {
             1.0
@@ -182,7 +188,7 @@ impl MachineState {
             (b.elapsed / b.duration).clamp(0.0, 1.0)
         };
         let s = b.curve.evaluate(p);
-        let mut acc: Vec<(usize, f32)> = Vec::new();
+        let mut acc = Weights::new();
         let mut add = |slot: usize, w: f32| {
             if let Some(e) = acc.iter_mut().find(|(s, _)| *s == slot) {
                 e.1 += w;
@@ -276,41 +282,28 @@ impl MachineState {
         }
         // 2. which transitions may fire
         let live = self.current_weights();
-        let (allowed_from, current_state): (Vec<usize>, usize) = {
-            let cur_slot = self.current.expect("started");
-            let cur_state = self.insts[cur_slot]
-                .as_ref()
-                .map_or(machine.default, |i| i.state);
-            match &self.blend {
-                None => (vec![cur_state], cur_state),
-                Some(b) => {
-                    let mut from = Vec::new();
-                    if matches!(b.interrupt, Interrupt::Source | Interrupt::Both) {
-                        for &(slot, _) in &b.sources {
-                            if let Some(i) = &self.insts[slot] {
-                                from.push(i.state);
-                            }
-                        }
-                    }
-                    if matches!(b.interrupt, Interrupt::Target | Interrupt::Both) {
-                        from.push(b.to_state);
-                    }
-                    (from, cur_state)
-                }
+        let current = self.current.expect("started");
+        let state_of = |slot: usize| self.insts[slot].as_ref().map(|i| i.state);
+        let may_leave = |state: usize| match &self.blend {
+            None => state == state_of(current).unwrap_or(machine.default),
+            Some(b) => {
+                let (source, target) = match b.interrupt {
+                    Interrupt::None => (false, false),
+                    Interrupt::Source => (true, false),
+                    Interrupt::Target => (false, true),
+                    Interrupt::Both => (true, true),
+                };
+                let mut sources = b.sources.iter();
+                (source && sources.any(|&(slot, _)| state_of(slot) == Some(state)))
+                    || (target && b.to_state == state)
             }
         };
-        let _ = current_state;
-        let mut candidates: Vec<usize> = (0..machine.transitions.len())
-            .filter(|&t| allowed_from.contains(&machine.transitions[t].from))
-            .collect();
-        candidates.sort_by(|&a, &b| {
-            let (ta, tb) = (&machine.transitions[a], &machine.transitions[b]);
-            ta.priority.cmp(&tb.priority).then(ta.id.cmp(&tb.id))
-        });
         // 3. first true rule fires
         let mut fire = None;
-        for t in candidates {
-            let def = &machine.transitions[t];
+        for (t, def) in machine.transitions.iter().enumerate() {
+            if !may_leave(def.from) {
+                continue;
+            }
             // the instance of the rule's source state with the most weight
             let slot = live
                 .iter()
@@ -395,7 +388,7 @@ impl MachineState {
         if def.duration <= 0.0 {
             // immediate: everything but the target is dropped
             self.blend = Some(ActiveBlend {
-                sources: Vec::new(),
+                sources: Weights::new(),
                 target,
                 elapsed: 0.0,
                 duration: 0.0,
@@ -441,7 +434,7 @@ impl MachineState {
 
     pub fn apply_sync(
         &mut self,
-        groups: &HashMap<String, GroupPhase>,
+        groups: &GroupPhases,
         dt: f32,
         spans: &mut Vec<PlaybackSpan>,
         quiet: bool,

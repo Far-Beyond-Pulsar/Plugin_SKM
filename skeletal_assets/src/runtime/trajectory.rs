@@ -206,6 +206,11 @@ impl Track {
         moved().map_or(Vec3::ZERO, |moved| (moved / MOMENT).as_vec3())
     }
 
+    /// How fast it goes over the ground, m/s.
+    pub fn speed(&self) -> f32 {
+        self.velocity(0.0).with_y(0.0).length()
+    }
+
     /// The moments at `offsets` seconds from now, those before now negative.
     /// `None` before anything is known of the character.
     pub fn moments(&self, offsets: &[f32]) -> Option<Vec<Moment>> {
@@ -341,6 +346,7 @@ mod tests {
             near(moment.velocity, Vec3::Z * 2.0, 0.02);
             near(moment.facing, Vec3::Z, 0.01);
         }
+        assert!((track.speed() - 2.0).abs() < 0.02);
         assert!(Track::default().moments(&[0.5]).is_none());
     }
 

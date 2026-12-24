@@ -35,7 +35,7 @@ pub struct KeyframeTangent {
 }
 
 impl KeyframeTangent {
-    fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.translation == [0.0; 3] && self.rotation == [0.0; 4] && self.scale == [0.0; 3]
     }
 }
@@ -111,13 +111,67 @@ impl Keyframe {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Written by [`crate::packed`].
+#[derive(Clone, Debug)]
 pub struct BoneTrack {
     pub bone_id: String,
     pub keyframes: Vec<Keyframe>,
 }
 
 impl BoneTrack {
+    /// Drop the keys that a straight line between the ones around them comes
+    /// within `moved` (distance and scale) and `turned` (radians) of.
+    pub fn simplify(&mut self, moved: f32, turned: f32) {
+        let keys = &self.keyframes;
+        let fits = |from: usize, to: usize| {
+            let (a, b) = (&keys[from], &keys[to]);
+            let span = b.time - a.time;
+            keys[from + 1..to].iter().all(|key| {
+                let (at, line) = (
+                    key.sampled_transform(),
+                    sample_pair(a, b, (key.time - a.time) / span, span),
+                );
+                let far = |a: Vec3, b: Vec3| {
+                    let (a, b) = (
+                        glam::Vec3::from(a.to_array()),
+                        glam::Vec3::from(b.to_array()),
+                    );
+                    a.distance(b)
+                };
+                far(at.translation, line.translation) <= moved
+                    && far(at.scale, line.scale) <= moved
+                    && quaternion_from_euler(at.rotation)
+                        .angle_between(quaternion_from_euler(line.rotation))
+                        <= turned
+            })
+        };
+        let mut kept = vec![0];
+        while let Some(&from) = kept.last().filter(|&&from| from + 1 < keys.len()) {
+            // Doubling, then halving: a long hold is not looked at key by key.
+            let (mut good, mut reach) = (from + 1, 2);
+            while from + reach < keys.len() && fits(from, from + reach) {
+                good = from + reach;
+                reach *= 2;
+            }
+            let mut bad = (from + reach).min(keys.len());
+            while bad - good > 1 {
+                let middle = usize::midpoint(good, bad);
+                if fits(from, middle) {
+                    good = middle;
+                } else {
+                    bad = middle;
+                }
+            }
+            kept.push(good);
+        }
+        if !self.keyframes.is_empty() {
+            self.keyframes = kept
+                .iter()
+                .map(|&key| self.keyframes[key].clone())
+                .collect();
+        }
+    }
+
     /// Insert a pose key without changing the curve on either side. Cubic
     /// segments are split using their raw values and time derivatives.
     pub fn insert_keyframe(&mut self, time: f32, fallback: Transform) -> usize {

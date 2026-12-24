@@ -485,7 +485,7 @@ impl<'a> Cx<'a> {
             let Some(k) = kind_lowered else {
                 // the failure is already a diagnostic; keep a placeholder so indices stay aligned
                 cnodes.push(CNode {
-                    id: n.id.clone(),
+                    id: Name::new(&n.id),
                     kind: NodeKind::RuleResult,
                     inputs: inputs[i].clone(),
                     skeleton: node_skel,
@@ -493,7 +493,7 @@ impl<'a> Cx<'a> {
                 continue;
             };
             cnodes.push(CNode {
-                id: n.id.clone(),
+                id: Name::new(&n.id),
                 kind: k,
                 inputs: inputs[i].clone(),
                 skeleton: node_skel,
@@ -702,7 +702,7 @@ impl<'a> Cx<'a> {
         };
         let sync = || {
             s("sync_group").map(|g| SyncCfg {
-                group: g.to_string(),
+                group: Name::new(g),
                 role: match s("sync_role") {
                     Some("leader") => SyncRole::Leader,
                     Some("follower") => SyncRole::Follower,
@@ -1297,6 +1297,7 @@ impl<'a> Cx<'a> {
                     .unwrap_or(false),
             });
         }
+        transitions.sort_by(|a: &TransDef, b| a.priority.cmp(&b.priority).then(a.id.cmp(&b.id)));
         Some(Machine {
             name: sub.name.clone(),
             states,

@@ -22,7 +22,9 @@ use super::graph::{
     SearchRecord, SeqCfg, StateEvent, Value,
 };
 use super::montage::{CompiledMontage, MontageEvent, MontageHandle, MontageSet, PlayRefused};
+use super::name::Name;
 use super::pose::{Curves, Pose, RootMotion, RuntimeSkeleton};
+use super::rootmotion::RootMotionMode;
 use super::trajectory::{Pace, Stand, Track};
 
 /// How a call to [`AnimInstance::advance`] treats time.
@@ -69,8 +71,9 @@ pub struct UpdateReport {
     pub searches: Vec<SearchRecord>,
     /// State machine events in the order they happened (empty when scrubbing).
     pub state_events: Vec<StateEvent>,
-    /// State machine and IK debug lines of the latest update.
-    pub trace: Vec<String>,
+    /// What went wrong in the latest update: an IK chain that cannot reach its
+    /// target, a pose that was not finite.
+    pub problems: Vec<String>,
     /// Accumulated root motion of the advance, in the actor's space.
     pub root_motion: RootMotion,
     /// The part of `root_motion` that came from Montages in `Montage` mode.
@@ -97,8 +100,7 @@ pub struct AnimInstance {
     pose: Arc<Pose>,
     previous: Arc<Pose>,
     accumulator: f32,
-    /// `false` keeps the root bone's motion in the pose (`NoRootMotionExtraction`).
-    extract_root_motion: bool,
+    root_motion_mode: RootMotionMode,
     search_turn: u32,
     /// [`Self::advance`] samples the pose. Without, only clocks move.
     poses: bool,
@@ -107,6 +109,36 @@ pub struct AnimInstance {
     /// Where the character has been and is taken, for its Pose Searches.
     pub track: Track,
     pub report: UpdateReport,
+}
+
+impl UpdateReport {
+    /// Empty, with the room it had.
+    fn clear(&mut self) {
+        let Self {
+            spans,
+            montage_events,
+            montage_timelines,
+            finished_montages,
+            searches,
+            state_events,
+            problems,
+            root_motion: _,
+            montage_root_motion: _,
+            advanced: _,
+            substeps: _,
+        } = std::mem::take(self);
+        fn emptied<T>(mut list: Vec<T>) -> Vec<T> {
+            list.clear();
+            list
+        }
+        self.spans = emptied(spans);
+        self.montage_events = emptied(montage_events);
+        self.montage_timelines = emptied(montage_timelines);
+        self.finished_montages = emptied(finished_montages);
+        self.searches = emptied(searches);
+        self.state_events = emptied(state_events);
+        self.problems = emptied(problems);
+    }
 }
 
 impl std::fmt::Debug for AnimInstance {
@@ -136,7 +168,7 @@ impl AnimInstance {
             pose: bind.clone(),
             previous: bind,
             accumulator: 0.0,
-            extract_root_motion: true,
+            root_motion_mode: RootMotionMode::default(),
             search_turn: 0,
             poses: true,
             behind: false,
@@ -249,6 +281,16 @@ impl AnimInstance {
         out
     }
 
+    /// What its state machines are doing and what went wrong in the latest
+    /// update, a line each.
+    pub fn trace(&self) -> Vec<String> {
+        let mut lines = self.report.problems.clone();
+        if let Some(root) = &self.root {
+            root.machine_trace(&mut lines);
+        }
+        lines
+    }
+
     pub fn parameters(&self) -> impl Iterator<Item = (&str, ParamType, &Value)> {
         self.param_defs
             .iter()
@@ -334,14 +376,10 @@ impl AnimInstance {
         self.montages.play(montage, rate, section)
     }
 
-    /// Whether root bone motion is extracted from clips (the default). When `false`
-    /// (`NoRootMotionExtraction`) it stays in the pose and the report carries none.
-    pub fn set_root_motion_extraction(&mut self, extract: bool) {
-        self.extract_root_motion = extract;
-    }
-
-    pub fn root_motion_extraction(&self) -> bool {
-        self.extract_root_motion
+    /// What becomes of the root bone's motion. With `NoRootMotionExtraction` it
+    /// stays in the pose and the report carries none.
+    pub fn set_root_motion_mode(&mut self, mode: RootMotionMode) {
+        self.root_motion_mode = mode;
     }
 
     // ---- time ---------------------------------------------------------------------
@@ -350,59 +388,38 @@ impl AnimInstance {
     /// rate scaling: a paused component passes 0). Returns the new pose.
     pub fn advance(&mut self, dt: f32, step: TimeStep, mode: UpdateMode) -> Arc<Pose> {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        self.report = UpdateReport::default();
-        let mut deltas: Vec<f32> = Vec::new();
-        match step {
-            TimeStep::Variable => deltas.push(dt),
+        self.report.clear();
+        let (dt, updates) = match step {
+            TimeStep::Variable => (dt, 1),
             TimeStep::Fixed { step, max_substeps } => {
                 let step = step.max(1e-4);
+                let mut whole = 0;
                 self.accumulator += dt;
-                while self.accumulator + 1e-5 >= step && (deltas.len() as u32) < max_substeps.max(1)
-                {
+                while self.accumulator + 1e-5 >= step && whole < max_substeps.max(1) {
                     self.accumulator = (self.accumulator - step).max(0.0);
-                    deltas.push(step);
+                    whole += 1;
                 }
                 if self.accumulator >= step {
                     // spiral guard: drop what could not be simulated this call
                     self.accumulator %= step;
                 }
-                if deltas.is_empty() {
-                    // no whole step yet: keep the pose, report nothing
-                    return self.pose.clone();
-                }
+                (step, whole)
             }
-        }
+        };
         let mut root_motion = RootMotion::IDENTITY;
         let mut montage_root_motion = RootMotion::IDENTITY;
         let mut advanced = 0.0;
-        let mut spans = Vec::new();
-        let mut timelines = Vec::new();
-        let mut montage_events = Vec::new();
-        let mut finished = Vec::new();
-        let mut state_events = Vec::new();
-        let mut searches = Vec::new();
-        for d in deltas {
+        // one advance can run several updates (fixed stepping): the report keeps them
+        // all, in order. None, before a whole step has gone by, keeps the pose
+        for _ in 0..updates {
             self.report.substeps += 1;
-            advanced += d;
-            self.update_once(d, mode);
+            advanced += dt;
+            self.update_once(dt, mode);
             if self.poses {
                 root_motion = root_motion.then(&self.pose.root_motion);
                 montage_root_motion = montage_root_motion.then(&self.pose.montage_root_motion);
             }
-            // one advance can run several updates (fixed stepping): keep them all, in order
-            spans.append(&mut self.report.spans);
-            timelines.append(&mut self.report.montage_timelines);
-            montage_events.append(&mut self.report.montage_events);
-            finished.append(&mut self.report.finished_montages);
-            searches.append(&mut self.report.searches);
-            state_events.append(&mut self.report.state_events);
         }
-        self.report.spans = spans;
-        self.report.montage_timelines = timelines;
-        self.report.montage_events = montage_events;
-        self.report.finished_montages = finished;
-        self.report.searches = searches;
-        self.report.state_events = state_events;
         self.report.advanced = advanced;
         self.report.root_motion = root_motion;
         self.report.montage_root_motion = montage_root_motion;
@@ -411,7 +428,7 @@ impl AnimInstance {
 
     fn update_once(&mut self, dt: f32, mode: UpdateMode) {
         let quiet = mode == UpdateMode::Scrub;
-        self.montages.root_motion_in_pose = !self.extract_root_motion;
+        self.montages.root_motion_in_pose = !self.root_motion_mode.extracts();
         self.montages.update(dt);
         if !quiet {
             self.report
@@ -447,23 +464,22 @@ impl AnimInstance {
         let mut pose = None;
         if let (Some(root), Some(_graph)) = (self.root.as_mut(), self.graph.as_ref()) {
             self.sync.clear();
-            let mut spans = Vec::new();
-            let mut searches = Vec::new();
-            let mut trace = Vec::new();
-            let mut state_events = Vec::new();
+            let report = &mut self.report;
+            report.problems.clear();
+            let before = (report.searches.len(), report.state_events.len());
             let mut env = Env {
                 dt,
                 params: &self.params,
                 montages: &self.montages,
                 sync: &mut self.sync,
                 rule: None,
-                spans: &mut spans,
-                searches: &mut searches,
-                state_events: &mut state_events,
-                trace: &mut trace,
+                spans: &mut report.spans,
+                searches: &mut report.searches,
+                state_events: &mut report.state_events,
+                problems: &mut report.problems,
                 next_uid: &mut self.next_uid,
                 quiet,
-                root_motion_in_pose: !self.extract_root_motion,
+                root_motion: self.root_motion_mode,
                 search_turn: self.search_turn,
                 track: &self.track,
             };
@@ -471,31 +487,26 @@ impl AnimInstance {
                 root.update(&mut env, 1.0);
                 if !env.sync.is_empty() {
                     let groups = env.sync.resolve(dt);
-                    let mut tmp = Vec::new();
-                    root.apply_sync(&groups, dt, &mut tmp, quiet);
-                    env.spans.extend(tmp);
+                    root.apply_sync(&groups, dt, env.spans, quiet);
                 }
             }
             if evaluate {
                 pose = Some(root.evaluate(&mut env));
             }
-            root.machine_trace(env.trace);
-            if !quiet {
-                self.report.spans.extend(spans);
-                self.report.searches.extend(searches);
-                self.report.state_events.extend(state_events);
+            if quiet {
+                report.searches.truncate(before.0);
+                report.state_events.truncate(before.1);
             }
-            self.report.trace = trace;
         }
         if !evaluate {
             return;
         }
         // a pose with a non-finite bone (a degenerate clip or solver input) never
-        // reaches the palette: the previous pose is kept and the problem is traced
+        // reaches the palette: the previous pose is kept and the problem is reported
         let new = match pose {
             Some(p) if !p.is_finite() => {
                 self.report
-                    .trace
+                    .problems
                     .push("non-finite pose rejected; holding the previous pose".into());
                 self.pose.clone()
             }
@@ -743,7 +754,7 @@ pub fn single_sequence_graph(
 ) -> Arc<CompiledGraph> {
     let nodes = vec![
         CNode {
-            id: "player".into(),
+            id: Name::new("player"),
             kind: NodeKind::SequencePlayer(SeqCfg {
                 clip: clip.clone(),
                 rate: if reverse { -1.0 } else { 1.0 },
@@ -755,7 +766,7 @@ pub fn single_sequence_graph(
             skeleton: skeleton.clone(),
         },
         CNode {
-            id: "output".into(),
+            id: Name::new("output"),
             kind: NodeKind::OutputPose,
             inputs: vec![Some(0)],
             skeleton: skeleton.clone(),

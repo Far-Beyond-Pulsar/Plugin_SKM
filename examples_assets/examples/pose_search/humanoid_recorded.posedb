@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "id": "5ce1e7a9-0000-4000-8000-000000000002",
+  "name": "Humanoid Recorded DB",
+  "skeleton": "5ce1e7a0-0000-4000-8000-000000000001",
+  "sources": [
+    {
+      "id": "src-stand",
+      "type": "sequence",
+      "sequence": "5ce1e7a2-0000-4000-8000-000000000101",
+      "enabled": true,
+      "mirrored": false,
+      "looping": true,
+      "cost_bias": 0.0
+    },
+    {
+      "id": "src-walk",
+      "type": "sequence",
+      "sequence": "5ce1e7a2-0000-4000-8000-000000000102",
+      "enabled": true,
+      "mirrored": true,
+      "looping": false,
+      "cost_bias": 0.0
+    },
+    {
+      "id": "src-sidestep",
+      "type": "sequence",
+      "sequence": "5ce1e7a2-0000-4000-8000-000000000103",
+      "enabled": true,
+      "mirrored": true,
+      "looping": false,
+      "cost_bias": 0.0
+    },
+    {
+      "id": "src-backwards",
+      "type": "sequence",
+      "sequence": "5ce1e7a2-0000-4000-8000-000000000104",
+      "enabled": true,
+      "mirrored": true,
+      "looping": false,
+      "cost_bias": 0.0
+    },
+    {
+      "id": "src-changes",
+      "type": "sequence",
+      "sequence": "5ce1e7a2-0000-4000-8000-000000000105",
+      "enabled": true,
+      "mirrored": true,
+      "looping": false,
+      "cost_bias": 0.0
+    },
+    {
+      "id": "src-walk-fast",
+      "type": "sequence",
+      "sequence": "5ce1e7a2-0000-4000-8000-000000000106",
+      "enabled": true,
+      "mirrored": true,
+      "looping": false,
+      "cost_bias": 0.0
+    },
+    {
+      "id": "src-run",
+      "type": "sequence",
+      "sequence": "5ce1e7a2-0000-4000-8000-000000000107",
+      "enabled": true,
+      "mirrored": true,
+      "looping": false,
+      "cost_bias": 0.0
+    },
+    {
+      "id": "src-changes-fast",
+      "type": "sequence",
+      "sequence": "5ce1e7a2-0000-4000-8000-000000000108",
+      "enabled": true,
+      "mirrored": true,
+      "looping": false,
+      "cost_bias": 0.0
+    },
+    {
+      "id": "src-stops",
+      "type": "sequence",
+      "sequence": "5ce1e7a2-0000-4000-8000-000000000109",
+      "enabled": true,
+      "mirrored": true,
+      "looping": false,
+      "cost_bias": 0.0
+    }
+  ],
+  "channels": [
+    {
+      "id": "ch-foot-l",
+      "name": "FootLPosition",
+      "weight": 1.0,
+      "normalization": "standardize",
+      "type": "bone_position",
+      "bone": "foot_l"
+    },
+    {
+      "id": "ch-foot-r",
+      "name": "FootRPosition",
+      "weight": 1.0,
+      "normalization": "standardize",
+      "type": "bone_position",
+      "bone": "foot_r"
+    },
+    {
+      "id": "ch-foot-l-vel",
+      "name": "FootLVelocity",
+      "weight": 0.6,
+      "normalization": "standardize",
+      "type": "bone_velocity",
+      "bone": "foot_l"
+    },
+    {
+      "id": "ch-foot-r-vel",
+      "name": "FootRVelocity",
+      "weight": 0.6,
+      "normalization": "standardize",
+      "type": "bone_velocity",
+      "bone": "foot_r"
+    },
+    {
+      "id": "ch-pelvis-vel",
+      "name": "PelvisVelocity",
+      "weight": 1.5,
+      "normalization": "standardize",
+      "type": "bone_velocity",
+      "bone": "pelvis"
+    },
+    {
+      "id": "ch-traj",
+      "name": "Trajectory",
+      "weight": 2.0,
+      "normalization": "standardize",
+      "type": "trajectory",
+      "offsets": [
+        -0.3,
+        0.3,
+        0.6,
+        0.9
+      ],
+      "position": true,
+      "facing": true,
+      "velocity": true
+    }
+  ],
+  "sampling": {
+    "interval": 0.033333335,
+    "end_margin": 0.4
+  },
+  "search": {
+    "candidate_count": 2,
+    "continuing_pose_bias": 0.1,
+    "blend_time": 0.2,
+    "query_history": 64
+  },
+  "description": "Motion matching over recorded motion: a person who stands, walks, runs, steps aside, turns and stops (nine clips of 100STYLE, two and a half minutes, each also mirrored). It matches on where both feet are and how fast they move, on the pelvis, and on the character's way 0.3 s back and up to 0.9 s ahead."
+}
