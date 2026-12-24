@@ -93,6 +93,9 @@ impl RootMotionPolicy {
     /// What to apply to the owner for one advance's extraction.
     pub fn delta(&self, everything: &RootMotion, montages: &RootMotion) -> RootMotion {
         let selected = self.mode.select(everything, montages);
+        if selected == RootMotion::IDENTITY {
+            return RootMotion::IDENTITY;
+        }
         let t = selected.translation;
         let translation = Vec3::new(
             if self.translation[0] { t.x } else { 0.0 },

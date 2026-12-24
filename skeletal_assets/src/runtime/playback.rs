@@ -80,6 +80,14 @@ impl NotifyOwner {
         }
     }
 
+    /// Where the asset is, which is its own while the owner is held.
+    pub fn address(&self) -> usize {
+        match self {
+            Self::Sequence(s) => Arc::as_ptr(s) as usize,
+            Self::Montage(m) => Arc::as_ptr(m) as usize,
+        }
+    }
+
     /// The very same loaded asset.
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
@@ -183,7 +191,7 @@ impl EndReason {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NotifyItem {
     Notify(usize),
     State(usize),
@@ -292,7 +300,8 @@ struct CachedIndex {
 pub struct NotifyTracker {
     next_instance: u64,
     playbacks: BTreeMap<PlaybackKey, Playback>,
-    indexes: HashMap<(&'static str, String), CachedIndex>,
+    /// By [`NotifyOwner::address`].
+    indexes: HashMap<usize, CachedIndex>,
 }
 
 impl std::fmt::Debug for NotifyTracker {
@@ -468,26 +477,28 @@ impl NotifyTracker {
     }
 
     fn index_for<'a>(
-        indexes: &'a mut HashMap<(&'static str, String), CachedIndex>,
+        indexes: &'a mut HashMap<usize, CachedIndex>,
         owner: &NotifyOwner,
     ) -> Result<&'a NotifyIndex, String> {
-        let id = (owner.kind(), owner.id());
-        let stale = indexes.get(&id).is_none_or(|c| !c.owner.same(owner));
-        if stale {
+        let address = owner.address();
+        if !indexes.contains_key(&address) {
             let duration = owner.length();
             for state in owner.states() {
                 state.validate(duration)?;
             }
             let index = NotifyIndex::new(owner.notifies(), duration)?;
+            // the asset it replaces, if this one was loaded again
+            let id = (owner.kind(), owner.id());
+            indexes.retain(|_, c| (c.owner.kind(), c.owner.id()) != id);
             indexes.insert(
-                id.clone(),
+                address,
                 CachedIndex {
                     owner: owner.clone(),
                     index,
                 },
             );
         }
-        Ok(&indexes[&id].index)
+        Ok(&indexes[&address].index)
     }
 
     #[allow(clippy::too_many_arguments)]

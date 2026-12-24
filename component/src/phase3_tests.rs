@@ -1084,7 +1084,7 @@ fn a_changed_asset_recompiles_only_the_graphs_that_depend_on_it() {
     let mut world = World::new();
     let (oa, ob) = (world.spawn(), world.spawn());
     let mut a = component(&rig, &graph);
-    a.graph_dependency_paths = vec![animation_source_for_file(Path::new("walk.animseq"))];
+    a.graph_dependency_paths = [animation_source_for_file(Path::new("walk.animseq"))].into();
     let b = component(&rig, &graph);
     let a = pulsar_world_registry::attach_value(&mut world, oa, a).unwrap();
     let b = pulsar_world_registry::attach_value(&mut world, ob, b).unwrap();
@@ -1629,7 +1629,7 @@ fn editing_a_sequence_on_disk_recompiles_the_running_graph_in_place() {
     let owner = world.spawn();
     let mut c = component(&rig, &graph);
     c.graph_source_path = Some(source);
-    c.graph_dependency_paths = dependencies;
+    c.graph_dependency_paths = dependencies.into();
     let instance = pulsar_world_registry::attach_value(&mut world, owner, c).unwrap();
     let (sink, _subs) = listen(&hub, instance, owner, &[]);
     let mut state = ComponentRuntimeState::default();

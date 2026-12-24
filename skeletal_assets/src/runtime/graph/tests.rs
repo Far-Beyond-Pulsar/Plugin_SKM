@@ -20,6 +20,7 @@ use crate::runtime::graph::{CompiledGraph, Value};
 use crate::runtime::memory::MemorySource;
 use crate::runtime::pose::tests::chain_skeleton;
 use crate::runtime::pose::RuntimeSkeleton;
+use crate::runtime::rootmotion::RootMotionMode;
 
 pub(crate) struct Fixture {
     pub src: MemorySource,
@@ -720,7 +721,7 @@ fn machine_asset(
 }
 
 fn trace_has(inst: &AnimInstance, text: &str) -> bool {
-    inst.report.trace.iter().any(|l| l.contains(text))
+    inst.trace().iter().any(|l| l.contains(text))
 }
 
 #[test]
@@ -743,7 +744,7 @@ fn a_transition_blends_over_its_duration_with_the_shaped_curve_and_then_settles(
     let mut inst = f.instance(&asset);
     step(&mut inst, 0.5);
     assert!(near(x1(&inst), 0.0));
-    assert!(trace_has(&inst, "Idle 1.00"), "{:?}", inst.report.trace);
+    assert!(trace_has(&inst, "Idle 1.00"), "{:?}", inst.trace());
     inst.set_bool("go", true).unwrap();
     step(&mut inst, 0.0);
     step(&mut inst, 0.5);
@@ -756,7 +757,7 @@ fn a_transition_blends_over_its_duration_with_the_shaped_curve_and_then_settles(
     assert!(
         !trace_has(&inst, "via"),
         "the blend ended: {:?}",
-        inst.report.trace
+        inst.trace()
     );
     assert!(trace_has(&inst, "Walk 1.00"));
 }
@@ -1012,7 +1013,7 @@ fn state_complete_drives_a_transition_and_nested_machines_run_inside_a_state() {
         "the nested machine's state plays: {}",
         x1(&inst)
     );
-    assert!(trace_has(&inst, "Only 1.00"), "{:?}", inst.report.trace);
+    assert!(trace_has(&inst, "Only 1.00"), "{:?}", inst.trace());
     // the outer rule only sees a primary *player* directly in First's graph; a nested machine
     // has none, so State Complete stays false and First is never left
     step(&mut inst, 5.0);
@@ -1312,9 +1313,9 @@ fn an_ik_rig_node_runs_the_rig_stack_with_goals_from_the_graph() {
         tip(&inst, 2)
     );
     assert!(
-        inst.report.trace.iter().any(|l| l.contains("reach")),
+        inst.trace().iter().any(|l| l.contains("reach")),
         "{:?}",
-        inst.report.trace
+        inst.trace()
     );
     // a missing goal name is a compile error that names the goal
     let bad = f.graph(&[], |b| {
@@ -1672,8 +1673,8 @@ fn sync_group_followers_track_the_leaders_normalised_phase() {
     for _ in 0..5 {
         step(&mut inst, 0.7);
     }
-    let a = inst.report.spans.iter().find(|s| matches!(&s.origin, crate::runtime::graph::SpanOrigin::SequencePlayer { node } if node == "a")).unwrap().to;
-    let b = inst.report.spans.iter().find(|s| matches!(&s.origin, crate::runtime::graph::SpanOrigin::SequencePlayer { node } if node == "b")).unwrap().to;
+    let a = inst.report.spans.iter().find(|s| matches!(&s.origin, crate::runtime::graph::SpanOrigin::SequencePlayer { node } if &**node == "a")).unwrap().to;
+    let b = inst.report.spans.iter().find(|s| matches!(&s.origin, crate::runtime::graph::SpanOrigin::SequencePlayer { node } if &**node == "b")).unwrap().to;
     assert!(
         ((a / 4.0).rem_euclid(1.0) - (b / 2.0).rem_euclid(1.0)).abs() < 1e-4,
         "phases {a}/4 vs {b}/2"
@@ -2482,7 +2483,7 @@ fn no_root_motion_extraction_leaves_the_travel_in_the_pose() {
     assert!(near(extracting.report.root_motion.translation.z, 2.0));
     assert!(extracting.pose().bones[0].translation.z.abs() < 1e-3);
     let mut in_pose = f.instance(&asset);
-    in_pose.set_root_motion_extraction(false);
+    in_pose.set_root_motion_mode(RootMotionMode::NoRootMotionExtraction);
     step(&mut in_pose, 0.5);
     assert!(
         in_pose.report.root_motion.is_identity(),
@@ -2493,6 +2494,36 @@ fn no_root_motion_extraction_leaves_the_travel_in_the_pose() {
         "the root bone carries the travel itself: {}",
         in_pose.pose().bones[0].translation.z
     );
+}
+
+#[test]
+fn a_recording_plays_as_fast_as_its_character_walks_within_limits() {
+    let skeleton = RuntimeSkeleton::new("walker", &chain_skeleton(2)).unwrap();
+    // Two metres a second, four seconds long.
+    let walk = translate_track("b0", [0.0; 3], [0.0, 0.0, 8.0], 4.0);
+    let asset = clip_asset("walk", 4.0, vec![walk]);
+    let clip = |looping| crate::runtime::posesearch::SearchClip {
+        source_id: "walk".into(),
+        clip: Arc::new(crate::runtime::clip::CompiledClip::compile(
+            &asset, &skeleton,
+        )),
+        mirrored: false,
+        looping,
+        exclusions: Vec::new(),
+        cost_bias: 0.0,
+    };
+    let rate = |looping, time, speed| {
+        super::instance::rate_in_step(&skeleton, &clip(looping), time, speed)
+    };
+    for time in [0.0, 2.0, 4.0] {
+        for looping in [false, true] {
+            assert!(near(rate(looping, time, 2.2), 1.1), "at {time}, {looping}");
+        }
+    }
+    // A clip that is far from it is not made to fit, and nobody walks on the spot.
+    assert_eq!(rate(false, 2.0, 9.0), 1.3);
+    assert_eq!(rate(false, 2.0, 0.5), 0.75);
+    assert_eq!(rate(false, 2.0, 0.1), 1.0);
 }
 
 // ---- named skeleton masks ----------------------------------------------------------------

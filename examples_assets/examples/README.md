@@ -25,17 +25,38 @@ it is a note the engine ignores and the editors keep when they save. The
 | `animations/` | `humanoid_jump.animseq` | Animation Sequence | a one-shot with notifies, a notify state (begin, tick, end) and a float curve |
 | `animations/` | `humanoid_wave.animseq` | Animation Sequence | only the right arm keyed, an overlay |
 | `animations/` | `humanoid_slash.animseq` | Animation Sequence | an upper-body attack |
+| `animations/` | `humanoid_recorded_*.animseq` | Animation Sequence | nine cuts of a recorded person who stands, walks, runs, steps aside, turns and stops, for motion matching |
 | `blend_spaces/` | `humanoid_locomotion.blendspace` | Blend Space | 1D by speed, phase sync |
 | `blend_spaces/` | `humanoid_strafe.blendspace` | Blend Space | 2D by direction (wrapping) and speed |
 | `montages/` | `sword_slash.montage` | Animation Montage | a masked upper-body slot track, sections that chain, blend in and out, notifies |
 | `montages/` | `wave_twice.montage` | Animation Montage | an inline mask, a trimmed clip looped twice, overlap interruption |
 | `animation_graphs/` | `humanoid_locomotion.animgraph` | Animation Graph | a state machine (Idle, Locomotion, Jump) with transition rules driven by parameters, then a slot for montages; its `Speed` follows how fast the character moves |
 | `animation_graphs/` | `humanoid_upper_body_layer.animgraph` | Animation Graph | a layered blend per bone through a skeleton mask |
+| `animation_graphs/` | `humanoid_motion_matching.animgraph` | Animation Graph | motion matching: one Pose Search node over the recorded clips, which follows the character without any parameter |
 | `ik_rigs/` | `humanoid.ikrig` | IK Rig | chains, goals, two-bone and FABRIK solvers, joint limits |
 | `ik_rigs/` | `stylized.ikrig` | IK Rig | the same chain names on a different skeleton |
 | `retargeting/` | `humanoid_to_stylized.animretarget` | Retarget Profile | bone-to-bone mappings between the two skeletons (a profile maps by bone or by rig chain, not both) |
 | `retargeting/` | `humanoid_to_stylized.ikretarget` | IK Retargeter | per-chain FK and IK settings between the two rigs |
 | `pose_search/` | `humanoid_locomotion.posedb` | Pose Search Database | motion matching channels over the clips |
+| `pose_search/` | `humanoid_recorded.posedb` | Pose Search Database | the recorded clips and their mirror images, matched by the feet, the pelvis and the way ahead |
+
+## Recorded motion
+
+The `humanoid_recorded_*` clips are cuts of the
+[100STYLE dataset](https://doi.org/10.5281/zenodo.8127870) by Ian Mason,
+Sebastian Starke and Taku Komura ("Real-Time Style Modelling of Human
+Locomotion via Feature-Wise Transformations and Local Motion Phases", 2022),
+used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). They
+were cut, put on the example skeleton and rid of the keys nobody sees. A game
+that ships them must name the authors too.
+
+To use motion of your own, record it in the motion capture editor (**Make an
+animation** in its inspector) or import its `.bvh`, `.fbx` or `.glb` (each take
+becomes a skeleton and a sequence), bring it to your character's skeleton with
+a retarget profile (its **Create** button writes a sequence), and list the sequences in a
+copy of `humanoid_recorded.posedb`. Five to ten minutes of one person who
+walks, runs, starts, stops and turns every way is enough for a character to
+move well.
 
 ## Notes on the formats
 

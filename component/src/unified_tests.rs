@@ -381,7 +381,7 @@ fn the_whole_character_flow_runs_over_one_project_on_disk() {
         c.root_motion_mode = RootMotionModeSetting::RootMotionFromEverything;
         c.root_motion_authority = net;
         c.graph_source_path = Some(animation_source_for_file(&disk.graph_path));
-        c.graph_dependency_paths = dependencies.clone();
+        c.graph_dependency_paths = dependencies.clone().into();
         c
     };
     let a = pulsar_world_registry::attach_value(
