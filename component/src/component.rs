@@ -87,6 +87,8 @@ pub struct LoadedAnimationGraph {
     /// Assets the graph names that the file index did not know when it
     /// compiled.
     pub unresolved: Vec<(&'static str, String)>,
+    /// Canonical paths of the assets it is made of.
+    pub dependency_paths: Arc<[String]>,
 }
 
 /// Which loaded assets the current animation instance was built from.
@@ -334,7 +336,7 @@ pub struct AnimationComponent {
     /// Canonical paths of the assets the running graph depends on, so an edit to
     /// one of them recompiles the graph.
     #[serde(skip)]
-    graph_dependency_paths: Vec<String>,
+    graph_dependency_paths: Arc<[String]>,
     #[serde(skip)]
     graph_source_path: Option<String>,
     /// The graph's [`LoadedAnimationGraph::unresolved`]: once one is indexed,
@@ -675,7 +677,7 @@ impl AnimationComponent {
                 AnimInstance::new(skeleton.clone())
             }
         };
-        instance.set_root_motion_extraction(RootMotionMode::from(self.root_motion_mode).extracts());
+        instance.set_root_motion_mode(self.root_motion_mode.into());
         match chosen {
             Some(graph) => {
                 if let Err(error) = instance.set_graph(graph) {
@@ -1083,14 +1085,6 @@ impl AnimationComponent {
         std::mem::take(&mut self.anim.montage_events)
     }
 
-    /// State machine and IK debug lines of the latest animation update.
-    pub fn animation_trace(&self) -> &[String] {
-        self.anim
-            .instance
-            .as_ref()
-            .map_or(&[], |i| i.report.trace.as_slice())
-    }
-
     /// Root motion produced by the latest animation update, in the owner's space.
     /// The engine applies the part the component's root motion mode selects to the
     /// owner's transform in the animation phase (see `root_motion_policy`).
@@ -1207,7 +1201,11 @@ fn compile_graph_file(
     let asset = skeletal_assets::anim_graph::AnimationGraphAsset::parse(&text)
         .map_err(|e| format!("could not decode animation graph '{source}': {e}"))?;
     let out = compile_graph(&asset, project);
+    let graph = out.graph.as_deref();
     Ok(LoadedAnimationGraph {
+        dependency_paths: graph
+            .map(|graph| dependency_paths_in(project.root(), graph).into())
+            .unwrap_or_default(),
         graph: out.graph,
         diagnostics: out.diagnostics,
         unresolved: project.unresolved(),
@@ -1221,13 +1219,6 @@ fn load_animation_graph(source: &str) -> Result<AssetPayload, String> {
 }
 
 /// Canonical source paths of the assets a compiled graph depends on.
-fn dependency_paths(graph: &CompiledGraph) -> Vec<String> {
-    let Some(root) = engine_state::get_project_path().map(PathBuf::from) else {
-        return Vec::new();
-    };
-    dependency_paths_in(&root, graph)
-}
-
 fn dependency_paths_in(root: &Path, graph: &CompiledGraph) -> Vec<String> {
     let Some(index) = engine_fs::open_project_file_index(root).ok().flatten() else {
         return Vec::new();
@@ -1252,8 +1243,32 @@ fn dependency_paths_in(root: &Path, graph: &CompiledGraph) -> Vec<String> {
 /// started with). Returns how many components recompiled. The graph file itself
 /// and sequences held directly by a component reload through SceneDB
 /// (`World::asset_source_changed`).
+///
+/// Each graph compiles once, however many animators run it, and they go on
+/// sharing it.
 pub fn reload_animation_dependencies(world: &mut World, changed: &Path) -> usize {
-    reload_dependants(world, changed, AnimationComponent::recompile_graph)
+    let mut project = None;
+    let mut compiled = HashMap::new();
+    reload_dependants(world, changed, |player| {
+        let Some(source) = player.graph_source_path.clone() else {
+            return false;
+        };
+        let loaded = compiled.entry(source).or_insert_with_key(|source| {
+            let project = project.get_or_insert_with(ProjectAnimSource::open);
+            recompile_graph_file(source, project.as_ref()?)
+        });
+        loaded
+            .clone()
+            .is_some_and(|loaded| player.run_graph(loaded))
+    })
+}
+
+fn recompile_graph_file(source: &str, project: &ProjectAnimSource) -> Option<LoadedAnimationGraph> {
+    compile_graph_file(source, project)
+        .inspect_err(|error| {
+            tracing::warn!(%error, "could not recompile the animation graph after an asset changed");
+        })
+        .ok()
 }
 
 /// Whether `path` is a file animation graphs, Montages or poses are built from.
@@ -1308,44 +1323,30 @@ fn path_for_ref_opt<K: AssetKind>(reference: Option<&AssetRef<K>>) -> Option<Str
 }
 
 impl AnimationComponent {
-    /// Recompile the running graph from its file and swap it in place. False when
-    /// there is no graph file to read or it does not compile (the running graph
-    /// then stays as it was, and the diagnostics say why).
-    pub(crate) fn recompile_graph(&mut self) -> bool {
-        match ProjectAnimSource::open() {
-            Some(project) => self.recompile_graph_in(&project),
-            None => false,
-        }
+    /// Compile its graph's file in `project` and run that.
+    #[cfg(test)]
+    pub(crate) fn recompile_graph_in(&mut self, project: &ProjectAnimSource) -> bool {
+        let source = self.graph_source_path.clone();
+        source
+            .and_then(|source| recompile_graph_file(&source, project))
+            .is_some_and(|loaded| self.run_graph(loaded))
     }
 
-    /// [`Self::recompile_graph`] against a given project.
-    pub(crate) fn recompile_graph_in(&mut self, project: &ProjectAnimSource) -> bool {
-        let Some(source) = self.graph_source_path.clone() else {
-            return false;
-        };
-        match compile_graph_file(&source, project) {
-            Ok(loaded) => {
-                let compiled = loaded.graph.is_some();
-                self.graph_diagnostics = loaded.diagnostics;
-                self.graph_unresolved = loaded.unresolved;
-                if compiled {
-                    self.graph_dependency_paths = loaded
-                        .graph
-                        .as_deref()
-                        .map(|g| dependency_paths_in(project.root(), g))
-                        .unwrap_or_default();
-                    self.loaded_graph = loaded.graph;
-                    // swaps the graph into the running instance and ends notify states as `reload`
-                    self.refresh_pose();
-                }
-                self.refresh_diagnostics();
-                compiled
-            }
-            Err(error) => {
-                tracing::warn!(%error, "could not recompile the animation graph after an asset changed");
-                false
-            }
+    /// Swap a newly compiled graph in place of the running one. False when it
+    /// did not compile: the running graph then stays as it was, and the
+    /// diagnostics say why.
+    pub(crate) fn run_graph(&mut self, loaded: LoadedAnimationGraph) -> bool {
+        let compiled = loaded.graph.is_some();
+        self.graph_diagnostics = loaded.diagnostics;
+        self.graph_unresolved = loaded.unresolved;
+        if compiled {
+            self.graph_dependency_paths = loaded.dependency_paths;
+            self.loaded_graph = loaded.graph;
+            // swaps the graph into the running instance and ends notify states as `reload`
+            self.refresh_pose();
         }
+        self.refresh_diagnostics();
+        compiled
     }
 
     /// Resolve an animation asset the way Blueprint nodes name it: a stable
@@ -1715,17 +1716,13 @@ fn bind_animation_graph(component: &mut AnimationComponent, view: &AssetView) {
             component.loaded_graph = loaded.graph.clone();
             component.graph_diagnostics = loaded.diagnostics.clone();
             component.graph_unresolved = loaded.unresolved.clone();
-            component.graph_dependency_paths = loaded
-                .graph
-                .as_deref()
-                .map(dependency_paths)
-                .unwrap_or_default();
+            component.graph_dependency_paths = loaded.dependency_paths.clone();
             component.graph_source_path = path_for_ref_opt(component.animation_graph.as_ref());
         }
         None => {
             component.loaded_graph = None;
             component.graph_diagnostics.clear();
-            component.graph_dependency_paths.clear();
+            component.graph_dependency_paths = Arc::default();
             component.graph_unresolved.clear();
         }
     }

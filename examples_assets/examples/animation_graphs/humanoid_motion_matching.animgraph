@@ -1,0 +1,180 @@
+{
+  "description": "Motion matching: one Pose Search node picks, ten times a second, the moment of the recorded clips that goes on from this pose to where the character goes. It asks for no parameters: it follows the character. Then a Slot where montages play on the upper body.",
+  "id": "5ce1e7a5-0000-4000-8000-000000000003",
+  "main": {
+    "comments": [],
+    "connections": [
+      {
+        "connection_type": "Data",
+        "id": "search.pose->slot.source",
+        "source_node": "search",
+        "source_pin": "pose",
+        "target_node": "slot",
+        "target_pin": "source"
+      },
+      {
+        "connection_type": "Data",
+        "id": "slot.pose->output.pose",
+        "source_node": "slot",
+        "source_pin": "pose",
+        "target_node": "output",
+        "target_pin": "pose"
+      }
+    ],
+    "custom_event_defs": {},
+    "metadata": {
+      "created_at": "2026-01-01T00:00:00+00:00",
+      "description": "A pose search over recorded motion.",
+      "modified_at": "2026-01-01T00:00:00+00:00",
+      "name": "AnimGraph",
+      "version": "1.0.0"
+    },
+    "nodes": {
+      "output": {
+        "id": "output",
+        "inputs": [
+          {
+            "connected_to": [],
+            "data_type": {
+              "Data": {
+                "base_type": "anim::Pose",
+                "is_wildcard": false,
+                "wrappers": []
+              }
+            },
+            "id": "pose",
+            "name": "pose",
+            "pin_type": "Input"
+          }
+        ],
+        "node_type": "anim.output_pose",
+        "outputs": [],
+        "position": {
+          "x": 520.0,
+          "y": 0.0
+        },
+        "properties": {}
+      },
+      "search": {
+        "id": "search",
+        "inputs": [
+          {
+            "connected_to": [],
+            "data_type": {
+              "Data": {
+                "base_type": "anim::Pose",
+                "is_wildcard": false,
+                "wrappers": []
+              }
+            },
+            "id": "fallback",
+            "name": "fallback",
+            "pin_type": "Input"
+          },
+          {
+            "connected_to": [],
+            "data_type": {
+              "Data": {
+                "base_type": "f32",
+                "is_wildcard": false,
+                "wrappers": []
+              }
+            },
+            "id": "trajectory_speed",
+            "name": "trajectory_speed",
+            "pin_type": "Input"
+          },
+          {
+            "connected_to": [],
+            "data_type": {
+              "Data": {
+                "base_type": "Vec3",
+                "is_wildcard": false,
+                "wrappers": []
+              }
+            },
+            "id": "trajectory_direction",
+            "name": "trajectory_direction",
+            "pin_type": "Input"
+          }
+        ],
+        "node_type": "anim.pose_search",
+        "outputs": [
+          {
+            "connected_to": [],
+            "data_type": {
+              "Data": {
+                "base_type": "anim::Pose",
+                "is_wildcard": false,
+                "wrappers": []
+              }
+            },
+            "id": "pose",
+            "name": "pose",
+            "pin_type": "Output"
+          }
+        ],
+        "position": {
+          "x": 0.0,
+          "y": 0.0
+        },
+        "properties": {
+          "database": "5ce1e7a9-0000-4000-8000-000000000002",
+          "search_interval": 0.1,
+          "blend_time": 0.2,
+          "continuing_bias": 0.1,
+          "query_debug": false,
+          "trajectory_speed": 0.0
+        }
+      },
+      "slot": {
+        "id": "slot",
+        "inputs": [
+          {
+            "connected_to": [],
+            "data_type": {
+              "Data": {
+                "base_type": "anim::Pose",
+                "is_wildcard": false,
+                "wrappers": []
+              }
+            },
+            "id": "source",
+            "name": "source",
+            "pin_type": "Input"
+          }
+        ],
+        "node_type": "anim.slot",
+        "outputs": [
+          {
+            "connected_to": [],
+            "data_type": {
+              "Data": {
+                "base_type": "anim::Pose",
+                "is_wildcard": false,
+                "wrappers": []
+              }
+            },
+            "id": "pose",
+            "name": "pose",
+            "pin_type": "Output"
+          }
+        ],
+        "position": {
+          "x": 260.0,
+          "y": 0.0
+        },
+        "properties": {
+          "always_update_source": false,
+          "group": "DefaultGroup",
+          "slot": "UpperBody"
+        }
+      }
+    }
+  },
+  "name": "Humanoid Motion Matching",
+  "parameters": [],
+  "skeleton": "5ce1e7a0-0000-4000-8000-000000000001",
+  "subgraphs": [],
+  "version": 2
+}

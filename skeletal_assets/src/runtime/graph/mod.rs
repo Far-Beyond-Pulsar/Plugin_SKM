@@ -24,9 +24,11 @@ use super::clip::CompiledClip;
 use super::ik::{Effector, TwoBoneParams};
 use super::ikrig::CompiledIkRig;
 use super::montage::MontageSet;
+use super::name::Name;
 use super::pose::RuntimeSkeleton;
 use super::posesearch::{MirrorTable, PoseIndex, SearchClip};
 use super::retarget::RetargetPlan;
+use super::rootmotion::RootMotionMode;
 use super::trajectory::Track;
 
 /// A typed value on a data wire.
@@ -128,7 +130,7 @@ pub enum SyncRole {
 
 #[derive(Clone, Debug)]
 pub struct SyncCfg {
-    pub group: String,
+    pub group: Name,
     pub role: SyncRole,
 }
 
@@ -367,7 +369,7 @@ pub enum NodeKind {
 #[derive(Clone, Debug)]
 pub struct CNode {
     /// The Graphy node id, for traces and diagnostics.
-    pub id: String,
+    pub id: Name,
     pub kind: NodeKind,
     /// Source node of each input pin, in the catalogue's pin order for the
     /// node's properties. `None` for an unconnected optional input.
@@ -438,16 +440,16 @@ pub struct PlaybackSpan {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SpanOrigin {
-    SequencePlayer { node: String },
-    BlendSpaceSample { node: String, sample: String },
-    PoseSearch { node: String },
+    SequencePlayer { node: Name },
+    BlendSpaceSample { node: Name, sample: Name },
+    PoseSearch { node: Name },
     Montage { montage: String, segment: String },
 }
 
 /// Cost breakdown of one Pose Search query, kept for the debugger.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchRecord {
-    pub node: String,
+    pub node: Name,
     pub result: Option<super::posesearch::SearchResult>,
     pub used_fallback: bool,
 }
@@ -515,13 +517,13 @@ pub struct Env<'a> {
     pub searches: &'a mut Vec<SearchRecord>,
     /// State machine events of this update (empty when `quiet`).
     pub state_events: &'a mut Vec<StateEvent>,
-    pub trace: &'a mut Vec<String>,
+    pub problems: &'a mut Vec<String>,
     /// Next instance id for nested instances created during the update.
     pub next_uid: &'a mut u64,
     /// When set, no playback spans are recorded (scrubbing never raises events).
     pub quiet: bool,
-    /// `NoRootMotionExtraction`: the root bone's motion stays in the pose.
-    pub root_motion_in_pose: bool,
+    /// What becomes of the root bone's motion.
+    pub root_motion: RootMotionMode,
     /// See `AnimInstance::set_search_turn`.
     pub search_turn: u32,
     /// See `AnimInstance::track`.

@@ -13,6 +13,7 @@ pub mod ik;
 pub mod ikrig;
 pub mod memory;
 pub mod montage;
+pub mod name;
 pub mod playback;
 pub mod pose;
 mod pose_tree;
