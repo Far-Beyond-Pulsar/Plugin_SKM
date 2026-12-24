@@ -185,6 +185,39 @@ fn one_that_comes_closer_is_where_it_would_have_been() {
 }
 
 #[test]
+fn far_ones_move_their_clocks_once_a_pose_in_turn() {
+    let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
+    let project = open_project_of(BONES);
+    let (game, animators) = crowd(&project, 300);
+    game.with(|w| {
+        let clock = |w: &World, a: &Entity| {
+            let report = &animator(w, *a).animation().unwrap().report;
+            (report.spans[0].to, report.advanced)
+        };
+        let clocks = |w: &World| -> Vec<_> { animators.iter().map(|a| clock(w, a)).collect() };
+        drawn_as(w, 0.01);
+        for _ in 0..12 {
+            run_animation_phase(w, 1.0 / 60.0);
+        }
+        // Under a fiftieth of the view a pose stands for four of these phases.
+        for _ in 0..12 {
+            let before = clocks(w);
+            run_animation_phase(w, 1.0 / 60.0);
+            let after = clocks(w);
+            let moved = before.iter().zip(&after).filter(|(a, b)| a.0 != b.0);
+            let moved = moved.count();
+            assert!((30..=150).contains(&moved), "{moved} moved in one phase");
+            assert!(after.iter().all(|a| (a.1 - 4.0 / 60.0).abs() < 1e-4));
+        }
+        // A frame longer than that moves them all.
+        let before = clocks(w);
+        run_animation_phase(w, 0.1);
+        let after = clocks(w);
+        assert!(before.iter().zip(&after).all(|(a, b)| a.0 != b.0));
+    });
+}
+
+#[test]
 #[ignore = "a measurement"]
 fn the_cost_of_a_crowd() {
     let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
