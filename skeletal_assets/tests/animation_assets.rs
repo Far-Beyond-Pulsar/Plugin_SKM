@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use skeletal_assets::anim_graph::catalogue::{GraphKind, ParamType};
 use skeletal_assets::anim_graph::{
     data_connection, instantiate_node, validate, AnimSubGraph, AnimationGraphAsset, GraphParameter,
+    Motion,
 };
 use skeletal_assets::assets::{AnimSeqAsset, SkeletonAsset};
 use skeletal_assets::blend_space::{BlendAxis, BlendSample, BlendSpaceAsset, SyncMode};
@@ -916,6 +917,29 @@ fn graph_parameters_cached_poses_and_skeleton_requirements_are_checked() {
         ..GraphParameter::new("Speed", ParamType::Float)
     }];
     assert!(g.validate_structure().is_err());
+}
+
+#[test]
+fn only_a_number_follows_how_the_character_moves() {
+    let of = |ty| {
+        let mut g = locomotion_graph();
+        g.parameters.push(GraphParameter {
+            follows: Some(Motion::Direction),
+            ..GraphParameter::new("Way", ty)
+        });
+        g
+    };
+    let g = of(ParamType::Float);
+    assert!(validate::validate(&g).is_empty());
+    let text = g.to_text().unwrap();
+    assert!(text.contains(r#""follows": "direction""#), "{text}");
+    let read = AnimationGraphAsset::parse(&text).unwrap();
+    assert_eq!(read.parameters, g.parameters);
+    let codes: Vec<_> = validate::validate(&of(ParamType::Bool))
+        .iter()
+        .map(|d| d.code)
+        .collect();
+    assert_eq!(codes, ["graph.parameter_follows"]);
 }
 
 #[test]

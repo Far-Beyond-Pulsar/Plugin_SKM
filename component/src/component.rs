@@ -30,9 +30,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use engine_class_derive::{
-    engine_class, register_component_runtime, register_scene_props_applier, world_component,
-};
+use engine_class_derive::{engine_class, register_scene_props_applier, world_component};
 use pulsar_reflection::{
     AnimationGraphAssetKind, AnimationMontageAssetKind, AnimationSequenceAssetKind, AssetKind,
     AssetRef, Reflectable, ScenePropsProjector, SkeletonAssetKind,
@@ -55,6 +53,10 @@ use std::collections::HashMap;
 
 use crate::anim_source::ProjectAnimSource;
 
+#[path = "share.rs"]
+mod share;
+pub(crate) use share::SharedPoses;
+
 #[path = "notifies.rs"]
 mod notifies;
 pub use notifies::{
@@ -64,7 +66,8 @@ pub use notifies::{
     animation_notify_state_descriptor, animation_source_for_file,
     component_animation_notify_events, flush_animation_notifies, montage_lifecycle_descriptor,
     montage_notify_descriptor, montage_notify_state_descriptor, project_animation_notify_events,
-    register_animation_notifies, register_montage_events, run_animation_phase, show_pose,
+    register_animation_notifies, register_montage_events, register_notify_events,
+    run_animation_phase, show_pose,
 };
 
 /// The animator's class name: its records, events and script references.
@@ -120,6 +123,10 @@ pub(crate) struct AnimRuntime {
     /// The compiled clip of the internal single-sequence player, kept across a
     /// direction change so its notify playbacks keep their asset.
     single_clip: Option<(usize, Arc<CompiledClip>)>,
+    /// The meshes it drove in the last phase.
+    pub(crate) driven: Option<Arc<notifies::Driven>>,
+    /// How it shows one pose with others.
+    share: share::Share,
 }
 
 impl Clone for AnimRuntime {
@@ -340,6 +347,8 @@ pub struct AnimationComponent {
     /// Evaluated parent-composed transforms in skeleton-local space, ordered
     /// exactly like `loaded_skeleton.bones`. These are pre-inverse-bind and
     /// intended for runtime consumers such as articulated physics bodies.
+    /// Its own pose, which stays behind while it shows one with others:
+    /// [`Self::animated_pose`] is the one shown.
     #[serde(skip)]
     pub bone_world_pose: Vec<[[f32; 4]; 4]>,
     /// The pose shown on the mesh: the animation's, with the bones physics
@@ -436,13 +445,14 @@ impl AnimationComponent {
         if self.shown_meshes != meshes {
             self.shown_meshes = meshes.to_vec();
             self.shown_generation = self.pose_generation.wrapping_sub(1);
+            self.tell_again();
         }
     }
 
     /// The drawn pose to show on the mesh, once per change: `None` when the
-    /// mesh shows the latest one already.
+    /// mesh shows the latest one already, or one shared with others.
     pub fn take_shown_pose(&mut self) -> Option<(Arc<[String]>, Vec<[[f32; 4]; 4]>)> {
-        if self.shown_generation == self.pose_generation {
+        if self.shares_pose() || self.shown_generation == self.pose_generation {
             return None;
         }
         self.shown_generation = self.pose_generation;
@@ -482,6 +492,23 @@ impl AnimationComponent {
             return;
         }
         self.advance(delta_seconds);
+    }
+
+    /// Whether its graph has parameters that follow how its character moves.
+    pub(crate) fn follows_motion(&self) -> bool {
+        let instance = self.anim.instance.as_ref();
+        instance.is_some_and(|instance| instance.follows_motion())
+    }
+
+    /// Its character stands here, `seconds` after it was last said.
+    pub(crate) fn follow_motion(
+        &mut self,
+        stand: skeletal_assets::runtime::trajectory::Stand,
+        seconds: f32,
+    ) {
+        if let Some(instance) = self.anim.instance.as_mut() {
+            instance.follow_motion(stand, seconds);
+        }
     }
 
     /// The track its pose searches follow, when it takes part in this animation
@@ -567,7 +594,6 @@ impl AnimationComponent {
     /// whether a new playback started (the assets changed): unaccepted notify
     /// events of the old playback are discarded then.
     pub(crate) fn ensure_runtime(&mut self) -> bool {
-        profiling::profile_scope!("Animation::ensure_runtime");
         let key = RuntimeKey {
             skeleton: ptr_of(&self.loaded_skeleton),
             graph: ptr_of(&self.loaded_graph),
@@ -578,6 +604,7 @@ impl AnimationComponent {
         if self.anim.key == Some(key) && self.anim.instance.is_some() {
             return false;
         }
+        profiling::profile_scope!("Animation::ensure_runtime");
         let previous = self.anim.key;
         // the runtime skeleton: the mesh's, or an empty one so an animation can
         // still run its clock (and notifies) before a mesh has loaded
@@ -684,17 +711,27 @@ impl AnimationComponent {
             self.clear_pose();
             return;
         }
-        let (Some(instance), Some(runtime)) = (&self.anim.instance, &self.anim.skeleton) else {
+        let held = self.physics_pose.is_some() || !self.physics_bone_overrides.is_empty();
+        if self.anim.share.step.is_some() && !held {
+            // It shows a pose with others ([`Self::find_shared`]).
+            return;
+        }
+        let Some(instance) = self.anim.instance.as_mut() else {
             return;
         };
-        let pose = instance.pose().clone();
+        let pose = instance.catch_up().clone();
+        self.anim.share.shown = None;
+        let Some(runtime) = &self.anim.skeleton else {
+            return;
+        };
         if pose.bones.len() != runtime.len() {
             self.clear_pose();
             return;
         }
-        if self.bone_ids.len() != runtime.len() || !self.bone_ids.iter().eq(runtime.ids.iter()) {
-            self.bone_ids = runtime.ids.iter().cloned().collect();
-        }
+        self.name_bones();
+        let Some(runtime) = &self.anim.skeleton else {
+            return;
+        };
         let mesh_space = runtime.to_mesh_space(&pose.bones);
         // what physics reads is the animation's own pose; bones physics owns replace
         // theirs only in what is drawn
@@ -722,6 +759,15 @@ impl AnimationComponent {
             _ => drawn,
         };
         self.set_drawn_pose(drawn.iter().map(|m| m.to_cols_array_2d()).collect());
+    }
+
+    /// Bring [`Self::bone_ids`] in line with the skeleton it plays on.
+    fn name_bones(&mut self) {
+        if let Some(runtime) = &self.anim.skeleton
+            && !self.bone_ids.iter().eq(runtime.ids.iter())
+        {
+            self.bone_ids = runtime.ids.iter().cloned().collect();
+        }
     }
 
     /// Recompute [`Self::diagnostics`] from the resolved links.
@@ -1730,23 +1776,6 @@ fn animation_property_written(component: &mut AnimationComponent, property: Opti
     component.refresh_diagnostics();
 }
 
-#[register_component_runtime]
-impl AnimationComponent {
-    fn begin_play(&mut self, _context: &mut pulsar_world_registry::ComponentContext) {
-        // playback itself begins in the animation phase, which has already run this frame
-        self.reconcile_notify_playback();
-    }
-
-    /// Lifecycle only: the animation advances in the engine's animation phase
-    /// ([`run_animation_phase`]), before physics, not here.
-    fn tick(&mut self, context: &mut pulsar_world_registry::ComponentContext, _delta_seconds: f32) {
-        self.reconcile_notify_playback();
-        if let Err(error) = self.register_notify_events(context.events.hub()) {
-            tracing::warn!(%error, "could not register animation notifies");
-        }
-    }
-}
-
 /// A mesh-space matrix between `animated` and `owned`: translation and scale lerp, rotation slerp.
 fn blend_mesh_space(animated: &glam::Mat4, owned: &glam::Mat4, weight: f32) -> glam::Mat4 {
     if weight >= 1.0 - 1e-6 {
@@ -1854,6 +1883,7 @@ mod animation_runtime_tests {
     fn frame(world: &mut World, hub: &EventHub, dt: f32, state: &mut ComponentRuntimeState) {
         run_animation_phase(world, dt);
         pulsar_world_registry::tick_live_components(world, hub, dt, 1, state);
+        register_notify_events(world, hub);
         flush_animation_notifies(world, hub, |_, _| None);
         hub.flush(FlushPoint::AfterScripts);
     }

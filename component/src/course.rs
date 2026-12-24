@@ -48,7 +48,8 @@ pub(crate) fn follow(world: &mut World, seconds: f32) {
     }
 }
 
-fn stand(world: &World, object: Entity) -> Option<Stand> {
+/// Where the object that shows a character is.
+pub(crate) fn stand(world: &World, object: Entity) -> Option<Stand> {
     let (_, rotation, at) = world_matrix_of(world, object)?.to_scale_rotation_translation();
     Some(Stand { at, rotation })
 }

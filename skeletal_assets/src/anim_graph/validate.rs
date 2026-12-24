@@ -88,6 +88,18 @@ pub fn validate(asset: &AnimationGraphAsset) -> Vec<Diagnostic> {
                 .at(&parameter.id),
             );
         }
+        if parameter.follows.is_some() && parameter.ty != ParamType::Float {
+            out.push(
+                Diagnostic::error(
+                    "graph.parameter_follows",
+                    format!(
+                        "Parameter `{}` follows how the character moves, which only a number can",
+                        parameter.name
+                    ),
+                )
+                .at(&parameter.id),
+            );
+        }
     }
 
     for (sub, kind, graph) in asset.graphs() {

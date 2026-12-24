@@ -229,6 +229,8 @@ pub struct SearchState {
     pub began: bool,
     pub last_pose: Option<Arc<Pose>>,
     pub prev_pose: Option<Arc<Pose>>,
+    /// The tick `last_pose` was sampled in.
+    pub posed: u64,
     pub used_fallback: bool,
     pub history: VecDeque<SearchRecord>,
     pub last_tick: u64,
@@ -820,12 +822,25 @@ impl GraphInstance {
         if due {
             st.since_search = 0.0;
             st.began = st.current.is_none();
-            let pose = st
-                .last_pose
-                .clone()
-                .map(|p| (*p).clone())
-                .unwrap_or_else(|| skeleton.bind_pose());
-            let prev = st.prev_pose.clone();
+            // One that shows a pose someone else made did not sample its own:
+            // it looks from where its clip is.
+            let stale = st.current.filter(|_| st.posed + 1 != tick);
+            let (pose, prev) = match stale {
+                Some(at) => {
+                    let before = Cursor {
+                        time: (at.time - dt.max(1e-3)).max(0.0),
+                        ..at
+                    };
+                    let sample = |c| cursor_pose(db, &skeleton, c, env.root_motion_in_pose);
+                    (Arc::new(sample(at)), Some(Arc::new(sample(before))))
+                }
+                None => (
+                    st.last_pose
+                        .clone()
+                        .unwrap_or_else(|| Arc::new(skeleton.bind_pose())),
+                    st.prev_pose.clone(),
+                ),
+            };
             let duration = st
                 .current
                 .map_or(0.0, |c| db.clips[c.clip as usize].clip.duration);
@@ -939,6 +954,9 @@ impl GraphInstance {
                         node: node.id.clone(),
                     },
                 );
+                if let Some(span) = env.spans.last_mut().filter(|_| !env.quiet) {
+                    span.mirrored = c.mirrored;
+                }
             }
         } else if fallback_linked {
             self.update_input(env, n, 0, w);
@@ -1459,19 +1477,7 @@ impl GraphInstance {
         let pose = match (&cfg.db, current) {
             (Some(db), Some(cur)) if !used_fallback => {
                 let in_pose = env.root_motion_in_pose;
-                let sample = |c: Cursor| -> Pose {
-                    let clip = &db.clips[c.clip as usize].clip;
-                    let mut p = clip.sample(&skel, c.time);
-                    if clip.root_motion.enabled && !in_pose {
-                        clip.remove_root_motion(&skel, &mut p.bones, c.time);
-                    }
-                    if c.mirrored {
-                        if let Some(m) = &db.mirror {
-                            p = m.mirror(&skel, &p);
-                        }
-                    }
-                    p
-                };
+                let sample = |c: Cursor| cursor_pose(db, &skel, c, in_pose);
                 let now = sample(cur);
                 let mut out = match previous {
                     Some(prev) => sample(prev).blend(&now, BlendCurve::EaseInOut.evaluate(fade)),
@@ -1516,6 +1522,7 @@ impl GraphInstance {
         if let NodeState::Search(s) = &mut self.states[n] {
             s.prev_pose = s.last_pose.take();
             s.last_pose = Some(arc);
+            s.posed = self.tick;
         }
         pose
     }
@@ -1867,8 +1874,22 @@ fn span_push(
         looping,
         weight,
         origin,
+        mirrored: false,
         seam: None,
     });
+}
+
+/// The pose of a pose search's database at `c`.
+fn cursor_pose(db: &CompiledPoseDb, skel: &RuntimeSkeleton, c: Cursor, in_pose: bool) -> Pose {
+    let clip = &db.clips[c.clip as usize].clip;
+    let mut pose = clip.sample(skel, c.time);
+    if clip.root_motion.enabled && !in_pose {
+        clip.remove_root_motion(skel, &mut pose.bones, c.time);
+    }
+    match &db.mirror {
+        Some(mirror) if c.mirrored => mirror.mirror(skel, &pose),
+        _ => pose,
+    }
 }
 
 /// A clip sampled at an unbounded position, with its root motion for the move

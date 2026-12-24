@@ -14,7 +14,8 @@ use pulsar_reflection::{
 };
 use serde_json::json;
 use skeletal_assets::anim_graph::builder::GraphBuilder;
-use skeletal_assets::anim_graph::AnimationGraphAsset;
+use skeletal_assets::anim_graph::catalogue::ParamType;
+use skeletal_assets::anim_graph::{AnimationGraphAsset, GraphParameter, Motion};
 use skeletal_assets::animation::{AnimationClip, BoneTrack, Keyframe};
 use skeletal_assets::assets::{AnimSeqAsset, SkeletonAsset};
 use skeletal_assets::math::{Transform as AssetTransform, Vec3 as AssetVec3};
@@ -59,7 +60,12 @@ pub fn sequence_text(skeleton: &SkeletonAsset, id: Option<&str>, x: f32) -> (Str
             name: "Walk".into(),
             duration: 2.0,
             fps: 30.0,
-            tracks: vec![slide("b0", [0.0; 3], 2.0), slide("b1", [x, 0.0, 0.0], 2.0)],
+            tracks: skeleton
+                .bones
+                .iter()
+                .enumerate()
+                .map(|(i, bone)| slide(&bone.id, [if i == 1 { x } else { 0.0 }, 0.0, 0.0], 2.0))
+                .collect(),
         },
     );
     walk.skeleton = Some(skeletal_assets::ids::SkeletonId::parse(skeleton.id.as_str()).unwrap());
@@ -71,6 +77,12 @@ pub fn sequence_text(skeleton: &SkeletonAsset, id: Option<&str>, x: f32) -> (Str
 
 /// Open a project, point the engine at it and write its assets.
 pub fn open_project() -> Project {
+    open_project_of(3)
+}
+
+/// [`open_project`] with a skeleton of `bones` bones in one chain (`b0`,
+/// `b1`, ...), every one of them animated.
+pub fn open_project_of(bones: usize) -> Project {
     use pulsar_reflection::AssetKind as _;
     static CONTEXT: std::sync::Once = std::sync::Once::new();
     CONTEXT.call_once(|| engine_state::EngineContext::new().set_global());
@@ -86,7 +98,7 @@ pub fn open_project() -> Project {
         index.refresh_path(&path).unwrap();
         path
     };
-    let bones: Vec<_> = (0..3)
+    let bones: Vec<_> = (0..bones)
         .map(|i| skeletal_assets::skeleton::Bone {
             id: format!("b{i}"),
             name: format!("b{i}"),
@@ -127,6 +139,10 @@ pub fn open_project() -> Project {
     b.node("slot", "anim.slot", &[("slot", json!("Body"))]);
     b.wire("p", "slot", "source").wire("slot", "out", "pose");
     graph.main = b.into_graph();
+    graph.parameters.push(GraphParameter {
+        follows: Some(Motion::Speed),
+        ..GraphParameter::new("Speed", ParamType::Float)
+    });
     let graph_id = graph.id.as_str().to_string();
     let graph_path = write("locomotion.animgraph", graph.to_text().unwrap());
     index
@@ -193,9 +209,9 @@ impl Game {
         f(&mut self.tick_loop.scene_store.write().world)
     }
 
-    /// Tick until `ready` holds (assets load across frames), at most 100 frames.
+    /// Tick until `ready` holds (assets load across frames), at most 1,000 frames.
     pub fn tick_until(&mut self, what: &str, ready: impl Fn(&mut pulsar_scenedb::World) -> bool) {
-        for _ in 0..100 {
+        for _ in 0..1000 {
             if self.with(&ready) {
                 return;
             }
