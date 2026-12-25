@@ -1,10 +1,10 @@
 //! Where characters are and where they are taken, for the pose searches that
 //! look for motion that goes there.
 
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_matrix_of;
-use pulsar_world_registry::pulsar_scene_model::motion::Course;
+use pulsar_world_registry::pulsar_scene_model::motion::{Course, Stance};
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Parent};
 use skeletal_assets::runtime::trajectory::{Heading, Stand};
 
@@ -68,6 +68,7 @@ fn heading(world: &World, object: Entity, asked: &mut Vec<Entity>) -> Option<Hea
                     // Objects look along -z.
                     front: (stand(world, object)?.rotation * DVec3::NEG_Z).as_vec3(),
                     faces: course.faces,
+                    up: Stance::of(world, object) * Vec3::Y,
                 });
             }
             Some(_) => {}
