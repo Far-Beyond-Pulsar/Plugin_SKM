@@ -35,7 +35,7 @@
 //! path cache for older readers. Each LOD has a normalized screen-size
 //! threshold; LOD 0 is the most detailed and later LODs use decreasing values.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,18 @@ use crate::skeleton::Skeleton;
 
 /// File extension of skeletal mesh assets.
 pub const SKMESH_EXTENSION: &str = "skmesh";
+/// File extension of the cluster data virtual geometry draws a mesh from, which is kept beside
+/// the mesh ([`clusters_file`]).
+pub const CLUSTERS_EXTENSION: &str = "vgeo";
+
+/// Where the cluster data of the mesh in file `mesh` is: `hero.skmesh.vgeo` beside `hero.skmesh`.
+/// A plugin that draws clusters prepares it; a mesh nothing draws so has none.
+pub fn clusters_file(mesh: &Path) -> PathBuf {
+    let mut name = mesh.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(CLUSTERS_EXTENSION);
+    mesh.with_file_name(name)
+}
 
 const MAGIC: &[u8; 4] = b"PSKM";
 /// Newest format version this build reads and writes. Newer files are refused.
