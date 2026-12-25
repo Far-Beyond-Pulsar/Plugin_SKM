@@ -160,7 +160,9 @@ mod tests {
         // The project index resolves the new reference.
         crate::core::asset_index::ensure_indexed(dir.path());
         let source = crate::core::asset_index::ProjectAssetSource::open(dir.path()).unwrap();
-        let known = source.index().paths_for_asset_id_kind("skeleton", skeleton.id.as_str());
+        let known = source
+            .index()
+            .paths_for_asset_id_kind("skeleton", skeleton.id.as_str());
         assert_eq!(known.unwrap().len(), 1);
 
         // The old folder is exactly as it was.

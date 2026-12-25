@@ -13,8 +13,8 @@ use glam::{Mat4, Quat, Vec3};
 
 use crate::animation::{BoneTrack, Keyframe};
 use crate::assets::AnimSeqAsset;
-use crate::ids::{AnimSequenceId, SkeletonId};
 use crate::diagnostics::Diagnostic;
+use crate::ids::{AnimSequenceId, SkeletonId};
 use crate::ik_retarget::IkRetargetAsset;
 use crate::math::Transform;
 use crate::retarget::{
@@ -391,7 +391,8 @@ impl RetargetPlan {
         let compiled = CompiledClip::compile(clip, &self.source);
         let fps = clip.clip.fps_clamped();
         let frames = (clip.clip.duration * fps).round().max(1.0) as usize;
-        let mut keys: Vec<Vec<BoneTransform>> = vec![Vec::with_capacity(frames + 1); self.target.len()];
+        let mut keys: Vec<Vec<BoneTransform>> =
+            vec![Vec::with_capacity(frames + 1); self.target.len()];
         let time = |frame: usize| (frame as f32 / fps).min(clip.clip.duration);
         for frame in 0..=frames {
             let pose = self.retarget(&compiled.sample(&self.source, time(frame)));
@@ -421,7 +422,8 @@ impl RetargetPlan {
             }
             let key = |(frame, b): (usize, &BoneTransform)| {
                 let rotation = b.rotation.to_array();
-                let to = Transform::from_trs(b.translation.to_array(), rotation, b.scale.to_array());
+                let to =
+                    Transform::from_trs(b.translation.to_array(), rotation, b.scale.to_array());
                 Keyframe {
                     rotation_quaternion: Some(rotation),
                     ..Keyframe::linear(time(frame), to)

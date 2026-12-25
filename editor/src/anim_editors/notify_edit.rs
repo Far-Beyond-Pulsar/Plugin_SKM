@@ -160,9 +160,7 @@ impl NotifyView<'_> {
     pub fn set_target(&mut self, id: &str, target: NotifyTarget) -> Result<bool, String> {
         if let NotifyTarget::ClassVariable(v) = &target {
             if !identifier_ok(v) {
-                return Err(
-                    t!("SkeletalEditor.NotifyEdit.TheTargetMustNameAClass").to_string(),
-                );
+                return Err(t!("SkeletalEditor.NotifyEdit.TheTargetMustNameAClass").to_string());
             }
         }
         if let Some(n) = self.notifies.iter_mut().find(|n| n.id == id) {
@@ -214,9 +212,7 @@ impl NotifyView<'_> {
     /// and the value is coerced to its type.
     pub fn set_field(&mut self, id: &str, name: &str, value: NotifyValue) -> Result<bool, String> {
         if !identifier_ok(name) {
-            return Err(
-                t!("SkeletalEditor.NotifyEdit.AFieldNameIsLettersDigits").to_string(),
-            );
+            return Err(t!("SkeletalEditor.NotifyEdit.AFieldNameIsLettersDigits").to_string());
         }
         if matches!(value, NotifyValue::Float(v) if !v.is_finite()) {
             return Err(t!("SkeletalEditor.NotifyEdit.NumbersMustBeFinite").to_string());
@@ -578,7 +574,11 @@ mod tests {
         );
         v.set_field(&n, "surface", NotifyValue::String("Stone".into()))
             .unwrap();
-        assert_eq!(v.diagnostics(2.0).len(), 1, "only the undeclared field is left to say");
+        assert_eq!(
+            v.diagnostics(2.0).len(),
+            1,
+            "only the undeclared field is left to say"
+        );
         v.set_schema(&n, None).unwrap();
         assert!(v.diagnostics(2.0).is_empty());
     }

@@ -1417,7 +1417,10 @@ pub fn compile_montage(
 
 /// The sequences a database source stands for, each with the id its poses
 /// carry. `None` when the source itself cannot be read.
-fn source_sequences(assets: &dyn AssetSource, source: &PoseDbSource) -> Option<Vec<(String, String)>> {
+fn source_sequences(
+    assets: &dyn AssetSource,
+    source: &PoseDbSource,
+) -> Option<Vec<(String, String)>> {
     Some(match &source.source {
         PoseSource::Sequence { sequence } => {
             vec![(source.id.clone(), sequence.as_str().to_string())]
@@ -1428,7 +1431,10 @@ fn source_sequences(assets: &dyn AssetSource, source: &PoseDbSource) -> Option<V
             samples
                 .filter_map(|s| {
                     let sequence = s.sequence.as_ref()?;
-                    Some((format!("{}/{}", source.id, s.id), sequence.as_str().to_string()))
+                    Some((
+                        format!("{}/{}", source.id, s.id),
+                        sequence.as_str().to_string(),
+                    ))
                 })
                 .collect()
         }
@@ -1457,7 +1463,11 @@ pub fn compile_pose_db(
                 whole = false;
                 continue;
             };
-            if sequence.skeleton.as_ref().is_some_and(|s| s.as_str() != skel.id) {
+            if sequence
+                .skeleton
+                .as_ref()
+                .is_some_and(|s| s.as_str() != skel.id)
+            {
                 let text = format!("`{}` is for another skeleton", sequence.clip.name);
                 found.push(Diagnostic::warning("posedb.skeleton_mismatch", text).at(&source.id));
                 continue;
@@ -1467,9 +1477,17 @@ pub fn compile_pose_db(
                 crate::codec::sha256_hex(sequence.to_text().as_bytes()),
             ));
             let clip = Arc::new(CompiledClip::compile_shared(&sequence, skel));
-            let sides: &[bool] = if source.mirrored { &[false, true] } else { &[false] };
+            let sides: &[bool] = if source.mirrored {
+                &[false, true]
+            } else {
+                &[false]
+            };
             clips.extend(sides.iter().map(|&mirrored| SearchClip {
-                source_id: if mirrored { format!("{id}~mirrored") } else { id.clone() },
+                source_id: if mirrored {
+                    format!("{id}~mirrored")
+                } else {
+                    id.clone()
+                },
                 clip: clip.clone(),
                 mirrored,
                 looping: source.looping,
@@ -1483,12 +1501,20 @@ pub fn compile_pose_db(
         }
     }
     let key = asset.index_key(&hashes);
-    let mirror = clips.iter().any(|c| c.mirrored).then(|| MirrorTable::from_names(skel));
+    let mirror = clips
+        .iter()
+        .any(|c| c.mirrored)
+        .then(|| MirrorTable::from_names(skel));
     let id = asset.id.as_str();
     let cached = assets
         .cached_pose_index(id, &key.hash)
         .and_then(|bytes| PoseIndex::from_payload(asset, &bytes))
-        .filter(|index| index.entries.iter().all(|e| (e.clip as usize) < clips.len()));
+        .filter(|index| {
+            index
+                .entries
+                .iter()
+                .all(|e| (e.clip as usize) < clips.len())
+        });
     let from_cache = cached.is_some();
     let index = match cached {
         Some(index) => index,

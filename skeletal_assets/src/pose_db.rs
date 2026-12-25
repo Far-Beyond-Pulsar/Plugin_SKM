@@ -522,7 +522,10 @@ pub fn store_index(
     engine_fs::virtual_fs::write_file_atomically(&path, &encode_index(&key, payload))?;
     let mine = format!("{database}-");
     for old in engine_fs::virtual_fs::list_dir(folder)? {
-        if old.name.starts_with(&mine) && old.name.ends_with(".bin") && folder.join(&old.name) != path {
+        if old.name.starts_with(&mine)
+            && old.name.ends_with(".bin")
+            && folder.join(&old.name) != path
+        {
             let _ = engine_fs::virtual_fs::delete_path(&folder.join(&old.name));
         }
     }

@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-
 /// Directories never scanned.
 const SKIPPED_DIRS: [&str; 5] = ["target", "node_modules", ".git", ".pulsar", ".cargo"];
 
@@ -23,9 +22,9 @@ pub fn project_root(file: &Path) -> PathBuf {
         .find(|d| engine_fs::virtual_fs::is_file(&d.join("Pulsar.toml")))
         .or_else(|| {
             let temp = std::env::temp_dir();
-            start.ancestors().find(|d| {
-                !temp.starts_with(d) && engine_fs::virtual_fs::is_dir(&d.join(".pulsar"))
-            })
+            start
+                .ancestors()
+                .find(|d| !temp.starts_with(d) && engine_fs::virtual_fs::is_dir(&d.join(".pulsar")))
         })
         .unwrap_or(start)
         .to_path_buf()
