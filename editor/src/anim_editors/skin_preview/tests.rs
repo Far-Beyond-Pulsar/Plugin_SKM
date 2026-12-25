@@ -135,7 +135,11 @@ fn a_montage_plays_through_its_links_and_blends_out_over_its_base() {
         (last, steps) = (t, steps + 1);
         assert!(steps < 1000, "it ends");
     }
-    assert!((last - preview.total()).abs() < 0.08, "{last} of {}", preview.total());
+    assert!(
+        (last - preview.total()).abs() < 0.08,
+        "{last} of {}",
+        preview.total()
+    );
 
     // A section that links to itself never ends, and never blends out.
     let mut section = skeletal_assets::montage::MontageSection {
@@ -147,7 +151,9 @@ fn a_montage_plays_through_its_links_and_blends_out_over_its_base() {
     };
     section.next = Some("s".into());
     asset.sections.push(section);
-    preview.update(&asset, &w.rig, &w.mem, None).expect("compiles");
+    preview
+        .update(&asset, &w.rig, &w.mem, None)
+        .expect("compiles");
     assert_eq!(preview.total(), preview.length);
     preview.pose_at(preview.length - 0.01);
     let t = preview.play(0.05).expect("still playing");
@@ -160,7 +166,10 @@ fn a_montage_without_a_playable_track_is_refused_with_a_reason() {
     let mut asset = montage(&w);
     asset.tracks.clear();
     assert_eq!(
-        MontagePreview::build(&asset, &w.rig, &w.mem, None).err().unwrap()[0].code,
+        MontagePreview::build(&asset, &w.rig, &w.mem, None)
+            .err()
+            .unwrap()[0]
+            .code,
         "preview.no_tracks"
     );
     let mut asset = montage(&w);

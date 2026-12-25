@@ -32,7 +32,10 @@ pub struct MeshSettings {
 impl AnimAsset for MeshSettings {
     const SHARED_FIELDS: &'static [&'static str] = &["skeleton", "material_slots/**"];
     fn parse_text(text: &str) -> Result<(Self, bool), String> {
-        Ok((serde_json::from_str(text).map_err(|e| e.to_string())?, false))
+        Ok((
+            serde_json::from_str(text).map_err(|e| e.to_string())?,
+            false,
+        ))
     }
     fn to_text(&self) -> anyhow::Result<String> {
         Ok(serde_json::to_string(self)?)
@@ -55,7 +58,9 @@ impl MeshFile {
         let Some(bytes) = self.0.read(path)? else {
             return Ok(None);
         };
-        SkeletalMeshAsset::decode(&bytes).map(Some).map_err(anyhow::Error::msg)
+        SkeletalMeshAsset::decode(&bytes)
+            .map(Some)
+            .map_err(anyhow::Error::msg)
     }
 }
 
@@ -70,13 +75,14 @@ fn settings(mesh: &SkeletalMeshAsset) -> MeshSettings {
 impl DocStore for MeshFile {
     fn read(&self, path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
         let mesh = self.mesh(path)?;
-        mesh.map(|m| Ok(settings(&m).to_text()?.into_bytes())).transpose()
+        mesh.map(|m| Ok(settings(&m).to_text()?.into_bytes()))
+            .transpose()
     }
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         let set: MeshSettings = serde_json::from_slice(bytes)?;
-        let mut mesh = self
-            .mesh(path)?
-            .ok_or_else(|| anyhow::anyhow!(t!("SkeletalEditor.MeshModel.TheMeshFileIsGoneImport").to_string()))?;
+        let mut mesh = self.mesh(path)?.ok_or_else(|| {
+            anyhow::anyhow!(t!("SkeletalEditor.MeshModel.TheMeshFileIsGoneImport").to_string())
+        })?;
         mesh.skeleton = set.skeleton;
         for slot in &mut mesh.material_slots {
             if let Some(set) = set.material_slots.iter().find(|s| s.id == slot.id) {
@@ -115,9 +121,15 @@ crate::editor_model!(MeshModel, SkeletalMeshAssetKind::KIND, |m| {
 impl MeshModel {
     pub fn open(store: Arc<dyn DocStore>, path: &Path) -> Result<Self, String> {
         let file = MeshFile(store);
-        let mesh = file.mesh(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mesh = mesh.ok_or(t!("SkeletalEditor.MeshModel.TheMeshFileDoesNotExist").to_string())?;
-        let counts = mesh.lod0().map(|lod| joint_vertex_counts(&mesh, lod)).unwrap_or_default();
+        let mesh = file
+            .mesh(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mesh =
+            mesh.ok_or(t!("SkeletalEditor.MeshModel.TheMeshFileDoesNotExist").to_string())?;
+        let counts = mesh
+            .lod0()
+            .map(|lod| joint_vertex_counts(&mesh, lod))
+            .unwrap_or_default();
         Ok(Self {
             doc: AnimDocument::open(Arc::new(file), path, "")?,
             selection: AnimSelection::None,
@@ -163,15 +175,21 @@ impl MeshModel {
             });
     }
 
-    pub fn set_material(&mut self, slot: usize, path: Option<String>, id: Option<pulsar_reflection::MaterialRef>) {
-        self.doc.edit(&t!("SkeletalEditor.MeshModel.Material"), None, |a| {
-            let Some(slot) = a.material_slots.get_mut(slot) else {
-                return (false, ());
-            };
-            let same = slot.material == path && slot.material_id == id;
-            (slot.material, slot.material_id) = (path, id);
-            (!same, ())
-        });
+    pub fn set_material(
+        &mut self,
+        slot: usize,
+        path: Option<String>,
+        id: Option<pulsar_reflection::MaterialRef>,
+    ) {
+        self.doc
+            .edit(&t!("SkeletalEditor.MeshModel.Material"), None, |a| {
+                let Some(slot) = a.material_slots.get_mut(slot) else {
+                    return (false, ());
+                };
+                let same = slot.material == path && slot.material_id == id;
+                (slot.material, slot.material_id) = (path, id);
+                (!same, ())
+            });
     }
 
     pub fn validation(&self) -> Vec<Diagnostic> {
@@ -210,7 +228,11 @@ mod tests {
 
     #[test]
     fn a_material_is_saved_into_a_mesh_imported_again_meanwhile() {
-        let slot = |id: u64, name: &str| MaterialSlot { id, name: name.into(), ..Default::default() };
+        let slot = |id: u64, name: &str| MaterialSlot {
+            id,
+            name: name.into(),
+            ..Default::default()
+        };
         let mut mesh = SkeletalMeshAsset::new(None);
         mesh.material_slots = vec![slot(1, "Body")];
         let file = Arc::new(OneFile(mesh.encode().into()));
@@ -220,7 +242,10 @@ mod tests {
         // The importer writes new geometry with a slot more.
         mesh.material_slots.push(slot(2, "Eyes"));
         *file.0.lock().unwrap() = mesh.encode();
-        assert!(matches!(model.save().unwrap(), SaveOutcome::Conflict { .. }));
+        assert!(matches!(
+            model.save().unwrap(),
+            SaveOutcome::Conflict { .. }
+        ));
         model.save_overwrite().unwrap();
         let now = SkeletalMeshAsset::decode(&file.0.lock().unwrap()).unwrap();
         assert_eq!(now.material_slots.len(), 2);

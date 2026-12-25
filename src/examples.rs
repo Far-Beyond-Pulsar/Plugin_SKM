@@ -86,10 +86,19 @@ mod tests {
             let Some(kind) = extension(file).and_then(kind_of_extension) else {
                 continue;
             };
-            let extracted = extract(kind, file.bytes).unwrap_or_else(|e| panic!("{}: {e}", file.path));
+            let extracted =
+                extract(kind, file.bytes).unwrap_or_else(|e| panic!("{}: {e}", file.path));
             assert_eq!(extracted.kind, kind, "{}", file.path);
-            let was = files.insert((kind.to_string(), extracted.id.clone()), file.bytes.to_vec());
-            assert!(was.is_none(), "{}: id {} is used twice", file.path, extracted.id);
+            let was = files.insert(
+                (kind.to_string(), extracted.id.clone()),
+                file.bytes.to_vec(),
+            );
+            assert!(
+                was.is_none(),
+                "{}: id {} is used twice",
+                file.path,
+                extracted.id
+            );
         }
         files
     }
@@ -123,8 +132,14 @@ mod tests {
             }
             checked += 1;
         }
-        assert!(problems.is_empty(), "{}", problems.join("
-"));
+        assert!(
+            problems.is_empty(),
+            "{}",
+            problems.join(
+                "
+"
+            )
+        );
         assert!(checked >= 18, "only {checked} examples");
     }
 

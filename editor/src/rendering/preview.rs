@@ -24,7 +24,7 @@ impl Gpu {
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
                 .await
                 .ok()?;
-                        eprintln!("preview adapter: {:?}", adapter.get_info());
+            eprintln!("preview adapter: {:?}", adapter.get_info());
             let (device, queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     required_features: if cfg!(test) {

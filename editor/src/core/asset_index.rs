@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use engine_fs::{AssetDep, ProjectFileIndex};
+use skeletal_assets::dependencies::KINDS;
 use skeletal_assets::dependencies::{
     extension_of, extract, kind_of_extension, AssetSource, EdgeRole, Lookup, SkeletonRule,
 };
-use skeletal_assets::dependencies::KINDS;
 use skeletal_assets::picker::{describe, PickerCandidate};
 
 /// Resolves `(kind, id)` through the project index and reads the file.
@@ -185,7 +185,9 @@ fn revisions() -> &'static Revisions {
 /// read from it (or found it missing) can tell that it is out of date.
 pub fn revision(kind: &str, id: &str) -> u64 {
     let known = revisions().lock().unwrap_or_else(|e| e.into_inner());
-    known.get(&(kind.to_string(), id.to_string())).map_or(0, |r| r.1)
+    known
+        .get(&(kind.to_string(), id.to_string()))
+        .map_or(0, |r| r.1)
 }
 
 fn note_content(kind: &str, id: &str, bytes: &[u8]) {
