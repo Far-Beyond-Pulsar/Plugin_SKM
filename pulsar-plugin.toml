@@ -12,6 +12,7 @@ provides = [
 ]
 requires = [
     { id = "pulsar.physics.api", optional = true },
+    { id = "pulsar.meshes.classes", optional = true },
 ]
 
 # The plugin's root crate (the package in this directory): the one place it
