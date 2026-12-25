@@ -1,6 +1,7 @@
 //! Where documents live. The editor reads and writes through [`DocStore`] so
 //! the document session logic is testable without a project on disk.
 
+use rust_i18n::t;
 use std::path::Path;
 
 pub trait DocStore: Send + Sync {
@@ -45,7 +46,7 @@ impl DocStore for Placeholder {
         Ok(Some(self.0.clone()))
     }
     fn write_atomic(&self, _: &Path, _: &[u8]) -> anyhow::Result<()> {
-        anyhow::bail!("the document is not loaded yet")
+        anyhow::bail!(t!("SkeletalEditor.Store.TheDocumentIsNotLoadedYet").to_string())
     }
 }
 

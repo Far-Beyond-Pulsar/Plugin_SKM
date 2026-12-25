@@ -1,6 +1,7 @@
 //! The Assets tab: this skeleton's clips as cards. Hovering scrubs a card,
 //! dragging one drops it into the editor, double-clicking opens it.
 
+use rust_i18n::t;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -212,17 +213,25 @@ pub fn pose_menu<E: Studio>(
     cx: &mut Context<E>,
 ) -> AnyElement {
     let me = cx.entity().downgrade();
-    let label = now.as_ref().map_or("Reference", |n| n.1.as_str());
-    let label = format!("Pose: {label}");
+    let label = now
+        .as_ref()
+        .map_or(t!("SkeletalEditor.Assets.Reference").to_string(), |n| {
+            n.1.clone()
+        });
+    let label = t!("SkeletalEditor.Assets.PoseLabel", label = label).to_string();
     let clips = sequences(this);
     Button::new("pose-pick")
         .label(label)
         .icon(IconName::User)
         .ghost()
         .small()
-        .tooltip("What the character is shown in")
+        .tooltip(t!("SkeletalEditor.Assets.WhatTheCharacterIsShownIn").to_string())
         .popup_menu(move |menu, _, _| {
-            let rest = entry(&me, "Reference pose", move |e, _, cx| pick(e, None, cx));
+            let rest = entry(
+                &me,
+                t!("SkeletalEditor.Assets.ReferencePose").to_string(),
+                move |e, _, cx| pick(e, None, cx),
+            );
             clips.iter().fold(
                 menu.item(rest.checked(now.is_none())),
                 |menu, (id, name)| {
@@ -408,9 +417,9 @@ pub fn gallery<E: Studio>(
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(if listed {
-                                "No clips for this skeleton yet."
+                                t!("SkeletalEditor.Assets.NoClipsForThisSkeletonYet").to_string()
                             } else {
-                                "Reading clips\u{2026}"
+                                t!("SkeletalEditor.Assets.ReadingClips").to_string()
                             }),
                     )
                 })

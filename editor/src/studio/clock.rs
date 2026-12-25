@@ -1,5 +1,6 @@
 //! The playback clock and the transport row, the same in every editor.
 
+use rust_i18n::t;
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
@@ -97,7 +98,7 @@ pub const RATES: [f32; 6] = [0.1, 0.25, 0.5, 1.0, 1.5, 2.0];
 pub fn tool<E: Studio>(
     id: &'static str,
     icon: IconName,
-    tip: &'static str,
+    tip: impl Into<SharedString>,
     cx: &mut Context<E>,
     run: fn(&mut E, &mut Window, &mut Context<E>),
 ) -> Button {
@@ -171,7 +172,7 @@ fn play_button<E: Studio>(this: &E, cx: &mut Context<E>) -> Button {
     Button::new("t-play")
         .icon(icon)
         .small()
-        .tooltip("Play or pause (Space)")
+        .tooltip(t!("SkeletalEditor.Clock.PlayOrPauseSpace").to_string())
         .on_click(cx.listener(|this, _, _, cx| {
             let (l, f) = this.span();
             this.shell_mut().clock.toggle(l, f);
@@ -186,7 +187,7 @@ fn speed<E: Studio>(this: &E, cx: &mut Context<E>) -> impl IntoElement {
         .label(format!("{}\u{d7}", super::model::fmt_f32(now)))
         .ghost()
         .xsmall()
-        .tooltip("Preview speed")
+        .tooltip(t!("SkeletalEditor.Clock.PreviewSpeed").to_string())
         .popup_menu(move |mut menu, _, _| {
             for rate in RATES {
                 let me = me.clone();
@@ -229,7 +230,7 @@ pub fn transport<E: Studio>(this: &E, tools: Vec<AnyElement>, cx: &mut Context<E
         .child(tool(
             "t-start",
             IconName::SkipPrev,
-            "Start (Home)",
+            t!("SkeletalEditor.Clock.StartHome").to_string(),
             cx,
             |e, _, _| {
                 e.shell_mut().clock.t = 0.0;
@@ -238,7 +239,7 @@ pub fn transport<E: Studio>(this: &E, tools: Vec<AnyElement>, cx: &mut Context<E
         .child(tool(
             "t-back",
             IconName::ChevronLeft,
-            "Back one frame (Left)",
+            t!("SkeletalEditor.Clock.BackOneFrameLeft").to_string(),
             cx,
             |e, _, _| {
                 let (l, f) = e.span();
@@ -249,7 +250,7 @@ pub fn transport<E: Studio>(this: &E, tools: Vec<AnyElement>, cx: &mut Context<E
         .child(tool(
             "t-forward",
             IconName::ChevronRight,
-            "Forward one frame (Right)",
+            t!("SkeletalEditor.Clock.ForwardOneFrameRight").to_string(),
             cx,
             |e, _, _| {
                 let (l, f) = e.span();
@@ -257,10 +258,16 @@ pub fn transport<E: Studio>(this: &E, tools: Vec<AnyElement>, cx: &mut Context<E
             },
         ))
         .child(
-            tool("t-loop", IconName::Repeat, "Loop", cx, |e, _, _| {
-                let c = &mut e.shell_mut().clock;
-                c.looping = !c.looping;
-            })
+            tool(
+                "t-loop",
+                IconName::Repeat,
+                t!("SkeletalEditor.Clock.Loop").to_string(),
+                cx,
+                |e, _, _| {
+                    let c = &mut e.shell_mut().clock;
+                    c.looping = !c.looping;
+                },
+            )
             .selected(clock.looping),
         )
         .child(clock_text(this).w(px(142.0)).flex_shrink_0())
@@ -273,8 +280,8 @@ pub fn transport<E: Studio>(this: &E, tools: Vec<AnyElement>, cx: &mut Context<E
 /// One of a few choices drawn side by side.
 pub struct Choice<E> {
     pub icon: Option<IconName>,
-    pub label: &'static str,
-    pub tip: &'static str,
+    pub label: String,
+    pub tip: String,
     pub on: bool,
     pub run: fn(&mut E, &mut Window, &mut Context<E>),
 }
@@ -297,10 +304,10 @@ pub fn choices<E: Studio>(
                 button = button.icon(icon);
             }
             if !c.label.is_empty() {
-                button = button.label(c.label);
+                button = button.label(c.label.clone());
             }
             if !c.tip.is_empty() {
-                button = button.tooltip(c.tip);
+                button = button.tooltip(c.tip.clone());
             }
             let run = c.run;
             button.on_click(cx.listener(move |this, _, window, cx| {

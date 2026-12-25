@@ -6,6 +6,7 @@
 //! index in production ([`ProjectRefIndex`]) and by an in-memory index in the
 //! tests. Nothing here is stored in an asset file.
 
+use rust_i18n::t;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -177,7 +178,11 @@ pub fn ref_status(
 /// Short display name of a picker entry.
 pub fn entry_label(entry: &PickerEntry) -> String {
     match &entry.compat {
-        Compat::Incompatible { .. } => format!("{} (other skeleton)", entry.candidate.name),
+        Compat::Incompatible { .. } => t!(
+            "SkeletalEditor.Refs.NameOtherSkeleton",
+            name = entry.candidate.name
+        )
+        .to_string(),
         _ => entry.candidate.name.clone(),
     }
 }

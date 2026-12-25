@@ -64,47 +64,48 @@ fn thousandths(seconds: f32) -> f64 {
 
 fn schema() -> NamespaceSchema {
     let defaults = AnimationEditorSettings::default();
-    NamespaceSchema::new("Animation Editors", "Timelines, montages and blend spaces")
-        .setting(
-            SNAP_SAMPLES,
-            SchemaEntry::new(
-                "A blend space editor opens with samples snapping to its grid; its toolbar \
-                 still turns snapping on and off. Applies to editors opened from then on",
-                defaults.snap_blend_samples,
-            )
-            .label("Snap Blend Samples")
-            .page("Blend Spaces")
-            .field_type(FieldType::Checkbox),
+    NamespaceSchema::new(
+        "Animation Editors",
+        "Timelines, montages and blend spaces",
+    )
+    .setting(
+        SNAP_SAMPLES,
+        SchemaEntry::new(
+            "A blend space editor opens with samples snapping to its grid; its toolbar still turns snapping on and off. Applies to editors opened from then on",
+            defaults.snap_blend_samples,
         )
-        .setting(
-            MONTAGE_SNAP,
-            SchemaEntry::new(
-                "A dragged montage segment's start or end snaps to another segment's edge or \
-                 a section start within this many seconds. 0 never snaps",
-                thousandths(defaults.montage_snap_seconds),
-            )
-            .label("Segment Snap Distance (s)")
-            .page("Timelines")
-            .field_type(FieldType::Slider {
-                min: 0.0,
-                max: 0.25,
-                step: 0.005,
-            }),
+        .label("Snap Blend Samples")
+        .page("Blend Spaces")
+        .field_type(FieldType::Checkbox),
+    )
+    .setting(
+        MONTAGE_SNAP,
+        SchemaEntry::new(
+            "A dragged montage segment's start or end snaps to another segment's edge or a section start within this many seconds. 0 never snaps",
+            thousandths(defaults.montage_snap_seconds),
         )
-        .setting(
-            STATE_LENGTH,
-            SchemaEntry::new(
-                "How long a notify state added from the timeline is",
-                thousandths(defaults.notify_state_seconds),
-            )
-            .label("New Notify State Length (s)")
-            .page("Timelines")
-            .field_type(FieldType::NumberInput {
-                min: Some(0.01),
-                max: Some(10.0),
-                step: Some(0.05),
-            }),
+        .label("Segment Snap Distance (s)")
+        .page("Timelines")
+        .field_type(FieldType::Slider {
+            min: 0.0,
+            max: 0.25,
+            step: 0.005,
+        }),
+    )
+    .setting(
+        STATE_LENGTH,
+        SchemaEntry::new(
+            "How long a notify state added from the timeline is",
+            thousandths(defaults.notify_state_seconds),
         )
+        .label("New Notify State Length (s)")
+        .page("Timelines")
+        .field_type(FieldType::NumberInput {
+            min: Some(0.01),
+            max: Some(10.0),
+            step: Some(0.05),
+        }),
+    )
 }
 
 /// The plugin root's origin, under which the settings are registered.

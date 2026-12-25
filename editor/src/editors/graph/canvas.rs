@@ -6,6 +6,7 @@
 //! Drawing, layout, hit-testing and input are Graphy's; this file only says
 //! what animation nodes and pins are.
 
+use rust_i18n::t;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
@@ -103,12 +104,17 @@ impl TypeResolver for AnimResolver {
             AnimPinType::from_type_name(&b.type_string),
         ) {
             (Some(x), Some(y)) if x.connects_to(y) => Compatibility::Exact,
-            (Some(x), Some(y)) => Compatibility::Incompatible(format!(
-                "{} cannot connect to {}",
-                x.type_name(),
-                y.type_name()
-            )),
-            _ => Compatibility::Incompatible("unknown pin type".into()),
+            (Some(x), Some(y)) => Compatibility::Incompatible(
+                t!(
+                    "SkeletalEditor.GraphCanvas.TypeNameCannotConnectToType",
+                    type_name = x.type_name(),
+                    type_name2 = y.type_name()
+                )
+                .to_string(),
+            ),
+            _ => Compatibility::Incompatible(
+                t!("SkeletalEditor.GraphCanvas.UnknownPinType").to_string(),
+            ),
         }
     }
 }

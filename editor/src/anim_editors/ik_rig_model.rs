@@ -2,6 +2,7 @@
 //! each other: a chain of bones, the goal that pulls it and the solver that
 //! bends it. Here they are one [`Limb`], and an edit makes the parts it needs.
 
+use rust_i18n::t;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -287,7 +288,7 @@ impl IkRigModel {
         let sk = self
             .skeleton
             .as_ref()
-            .ok_or("The rig has no skeleton yet")?;
+            .ok_or(t!("SkeletalEditor.IkRigModel.TheRigHasNoSkeletonYet").to_string())?;
         let count = |start: &str, end: &str| {
             let probe = IkChain {
                 id: String::new(),
@@ -303,7 +304,7 @@ impl IkRigModel {
         } else if let Some(n) = count(b, a) {
             Ok((b.into(), a.into(), n))
         } else {
-            Err("Those bones are not on one line of the skeleton".into())
+            Err(t!("SkeletalEditor.IkRigModel.ThoseBonesAreNotOnOne").to_string())
         }
     }
 
@@ -324,7 +325,9 @@ impl IkRigModel {
         key: &str,
         f: impl FnOnce(&mut IkRigAsset, Parts),
     ) -> Result<(), String> {
-        let bones = self.count(key).ok_or("That limb is gone")?;
+        let bones = self
+            .count(key)
+            .ok_or(t!("SkeletalEditor.IkRigModel.ThatLimbIsGone").to_string())?;
         let merge = merge.map(|m| format!("{m}:{key}"));
         let done = self.doc.edit(label, merge.as_deref(), |a| {
             let Some(p) = parts(a, key, Some(bones)) else {
@@ -334,7 +337,7 @@ impl IkRigModel {
             (true, true)
         });
         done.then_some(())
-            .ok_or_else(|| "That limb has no goal in the file".into())
+            .ok_or_else(|| t!("SkeletalEditor.IkRigModel.ThatLimbHasNoGoalIn").to_string())
     }
 
     // ---- limbs ------------------------------------------------------------
@@ -346,16 +349,17 @@ impl IkRigModel {
         let name = limb_name(&bone).unwrap_or_else(|| joined(&bone));
         let name = unique(name, |n| self.asset().chain(n).is_some());
         let id = new_id();
-        self.doc.apply("Add limb", |a| {
-            a.chains.push(IkChain {
-                id: id.clone(),
-                name,
-                start_bone: start,
-                end_bone: end,
-                goal: None,
+        self.doc
+            .apply(&t!("SkeletalEditor.IkRigModel.AddLimb"), |a| {
+                a.chains.push(IkChain {
+                    id: id.clone(),
+                    name,
+                    start_bone: start,
+                    end_bone: end,
+                    goal: None,
+                });
+                parts(a, &id, Some(count));
             });
-            parts(a, &id, Some(count));
-        });
         self.pick(&id);
         Ok(())
     }
@@ -366,7 +370,7 @@ impl IkRigModel {
         let sk = self
             .skeleton
             .as_ref()
-            .ok_or("The rig has no skeleton yet")?;
+            .ok_or(t!("SkeletalEditor.IkRigModel.TheRigHasNoSkeletonYet").to_string())?;
         let parent = |id: &str| sk.bone(id).and_then(|b| b.parent.clone());
         let mut found: Vec<(String, String, String)> = Vec::new();
         for (bone, _) in sk.depth_first() {
@@ -400,75 +404,119 @@ impl IkRigModel {
         let added = found
             .iter()
             .try_for_each(|(_, start, end)| self.add_limb(start, end));
-        self.doc.end_group(before, "Detect limbs", added.is_ok());
+        self.doc.end_group(
+            before,
+            &t!("SkeletalEditor.IkRigModel.DetectLimbs"),
+            added.is_ok(),
+        );
         added.map(|()| count)
     }
 
     pub fn rename_limb(&mut self, key: &str, text: &str) -> Result<(), String> {
         let name = joined(text);
-        let limb = self.limb(key).ok_or("That limb is gone")?;
+        let limb = self
+            .limb(key)
+            .ok_or(t!("SkeletalEditor.IkRigModel.ThatLimbIsGone").to_string())?;
         if name.is_empty() || name == limb.chain.name {
             return Ok(());
         }
         if self.asset().chain(&name).is_some() {
-            return Err(format!("There is already a limb called {}", words(&name)));
+            return Err(t!(
+                "SkeletalEditor.IkRigModel.ThereIsAlreadyALimbCalled",
+                name = words(&name)
+            )
+            .to_string());
         }
-        self.edit_limb("Rename limb", None, key, |a, p| {
-            a.solvers[p.solver].name = name.clone();
-            a.chains[p.chain].name = name;
-        })
+        self.edit_limb(
+            &t!("SkeletalEditor.IkRigModel.RenameLimb"),
+            None,
+            key,
+            |a, p| {
+                a.solvers[p.solver].name = name.clone();
+                a.chains[p.chain].name = name;
+            },
+        )
     }
 
     /// Graphs reach a goal by this name.
     pub fn rename_goal(&mut self, key: &str, text: &str) -> Result<(), String> {
         let name = joined(text);
-        let limb = self.limb(key).ok_or("That limb is gone")?;
+        let limb = self
+            .limb(key)
+            .ok_or(t!("SkeletalEditor.IkRigModel.ThatLimbIsGone").to_string())?;
         if name.is_empty() || limb.goal.is_some_and(|g| g.name == name) {
             return Ok(());
         }
         if self.asset().goals.iter().any(|g| g.name == name) {
-            return Err(format!("There is already a goal called {name}"));
+            return Err(t!(
+                "SkeletalEditor.IkRigModel.ThereIsAlreadyAGoalCalled",
+                name = name
+            )
+            .to_string());
         }
-        self.edit_limb("Rename goal", None, key, |a, p| a.goals[p.goal].name = name)
+        self.edit_limb(
+            &t!("SkeletalEditor.IkRigModel.RenameGoal"),
+            None,
+            key,
+            |a, p| a.goals[p.goal].name = name,
+        )
     }
 
     /// Put the limb between two other bones. Its goal moves along, and a limb
     /// that no longer has three bones is solved as a chain.
     pub fn set_ends(&mut self, key: &str, a: &str, b: &str) -> Result<(), String> {
         let (start, end, count) = self.line(a, b)?;
-        self.edit_limb("Set limb bones", None, key, |a, p| {
-            a.goals[p.goal].bone = end.clone();
-            let chain = &mut a.chains[p.chain];
-            (chain.start_bone, chain.end_bone) = (start, end);
-            let solver = &mut a.solvers[p.solver].kind;
-            if count != 3 && matches!(solver, SolverKind::TwoBone { .. }) {
-                *solver = solver_kind(false, solver.chain(), solver.goal());
-            }
-        })
+        self.edit_limb(
+            &t!("SkeletalEditor.IkRigModel.SetLimbBones"),
+            None,
+            key,
+            |a, p| {
+                a.goals[p.goal].bone = end.clone();
+                let chain = &mut a.chains[p.chain];
+                (chain.start_bone, chain.end_bone) = (start, end);
+                let solver = &mut a.solvers[p.solver].kind;
+                if count != 3 && matches!(solver, SolverKind::TwoBone { .. }) {
+                    *solver = solver_kind(false, solver.chain(), solver.goal());
+                }
+            },
+        )
     }
 
     pub fn set_method(&mut self, key: &str, two_bone: bool) -> Result<(), String> {
-        let limb = self.limb(key).ok_or("That limb is gone")?;
+        let limb = self
+            .limb(key)
+            .ok_or(t!("SkeletalEditor.IkRigModel.ThatLimbIsGone").to_string())?;
         if limb.solver.is_some() && limb.two_bone() == two_bone {
             return Ok(());
         }
         let count = self.bones(limb.chain).len();
         if two_bone && count != 3 {
-            return Err(format!(
-                "Two-bone needs exactly three bones; this limb has {count}"
-            ));
+            return Err(t!(
+                "SkeletalEditor.IkRigModel.TwoBoneNeedsExactlyThreeBones",
+                count = count
+            )
+            .to_string());
         }
         let turns = limb.rotation() > 0.0;
-        self.edit_limb("Set solver", None, key, |a, p| {
-            let kind = &mut a.solvers[p.solver].kind;
-            *kind = solver_kind(two_bone, kind.chain(), kind.goal());
-            take_rotation(kind, turns);
-        })
+        self.edit_limb(
+            &t!("SkeletalEditor.IkRigModel.SetSolver"),
+            None,
+            key,
+            |a, p| {
+                let kind = &mut a.solvers[p.solver].kind;
+                *kind = solver_kind(two_bone, kind.chain(), kind.goal());
+                take_rotation(kind, turns);
+            },
+        )
     }
 
     pub fn set_on(&mut self, key: &str, on: bool) -> Result<(), String> {
         self.edit_limb(
-            if on { "Solve limb" } else { "Skip limb" },
+            &if on {
+                t!("SkeletalEditor.IkRigModel.SolveLimb").to_string()
+            } else {
+                t!("SkeletalEditor.IkRigModel.SkipLimb").to_string()
+            },
             None,
             key,
             |a, p| a.solvers[p.solver].enabled = on,
@@ -476,58 +524,84 @@ impl IkRigModel {
     }
 
     pub fn set_position(&mut self, key: &str, v: f32) -> Result<(), String> {
-        self.edit_limb("Set position strength", Some("position"), key, |a, p| {
-            a.goals[p.goal].position_alpha = v.clamp(0.0, 1.0)
-        })
+        self.edit_limb(
+            &t!("SkeletalEditor.IkRigModel.SetPositionStrength"),
+            Some("position"),
+            key,
+            |a, p| a.goals[p.goal].position_alpha = v.clamp(0.0, 1.0),
+        )
     }
 
     pub fn set_rotation(&mut self, key: &str, v: f32) -> Result<(), String> {
-        self.edit_limb("Set rotation strength", Some("rotation"), key, |a, p| {
-            a.goals[p.goal].rotation_alpha = v.clamp(0.0, 1.0);
-            take_rotation(&mut a.solvers[p.solver].kind, v > 0.0);
-        })
+        self.edit_limb(
+            &t!("SkeletalEditor.IkRigModel.SetRotationStrength"),
+            Some("rotation"),
+            key,
+            |a, p| {
+                a.goals[p.goal].rotation_alpha = v.clamp(0.0, 1.0);
+                take_rotation(&mut a.solvers[p.solver].kind, v > 0.0);
+            },
+        )
     }
 
     /// Where the goal rests, from its bone, while nothing drives it.
     pub fn set_rest(&mut self, key: &str, offset: [f32; 3]) -> Result<(), String> {
-        self.edit_limb("Set resting offset", Some("rest"), key, |a, p| {
-            a.goals[p.goal].default_offset = offset
-        })
+        self.edit_limb(
+            &t!("SkeletalEditor.IkRigModel.SetRestingOffset"),
+            Some("rest"),
+            key,
+            |a, p| a.goals[p.goal].default_offset = offset,
+        )
     }
 
     pub fn set_pole(&mut self, key: &str, to: Option<PoleSettings>) -> Result<(), String> {
-        self.edit_limb("Set bend direction", None, key, |a, p| {
-            if let SolverKind::TwoBone { pole, .. } = &mut a.solvers[p.solver].kind {
-                *pole = to;
-            }
-        })
+        self.edit_limb(
+            &t!("SkeletalEditor.IkRigModel.SetBendDirection"),
+            None,
+            key,
+            |a, p| {
+                if let SolverKind::TwoBone { pole, .. } = &mut a.solvers[p.solver].kind {
+                    *pole = to;
+                }
+            },
+        )
     }
 
     /// How far the limb may stretch: 1 is not at all.
     pub fn set_stretch(&mut self, key: &str, to: Option<f32>) -> Result<(), String> {
-        self.edit_limb("Set stretch", Some("stretch"), key, |a, p| {
-            if let SolverKind::TwoBone {
-                allow_stretch,
-                max_stretch,
-                ..
-            } = &mut a.solvers[p.solver].kind
-            {
-                *allow_stretch = to.is_some();
-                *max_stretch = to.unwrap_or(*max_stretch).max(1.0);
-            }
-        })
+        self.edit_limb(
+            &t!("SkeletalEditor.IkRigModel.SetStretch"),
+            Some("stretch"),
+            key,
+            |a, p| {
+                if let SolverKind::TwoBone {
+                    allow_stretch,
+                    max_stretch,
+                    ..
+                } = &mut a.solvers[p.solver].kind
+                {
+                    *allow_stretch = to.is_some();
+                    *max_stretch = to.unwrap_or(*max_stretch).max(1.0);
+                }
+            },
+        )
     }
 
     pub fn set_limits_kept(&mut self, key: &str, on: bool) -> Result<(), String> {
-        self.edit_limb("Respect rotation limits", None, key, |a, p| {
-            if let SolverKind::Fabrik {
-                respect_joint_limits,
-                ..
-            } = &mut a.solvers[p.solver].kind
-            {
-                *respect_joint_limits = on;
-            }
-        })
+        self.edit_limb(
+            &t!("SkeletalEditor.IkRigModel.RespectRotationLimits"),
+            None,
+            key,
+            |a, p| {
+                if let SolverKind::Fabrik {
+                    respect_joint_limits,
+                    ..
+                } = &mut a.solvers[p.solver].kind
+                {
+                    *respect_joint_limits = on;
+                }
+            },
+        )
     }
 
     /// Solve the limb at place `from` at place `to` instead.
@@ -536,35 +610,39 @@ impl IkRigModel {
         if from == to || from >= order.len() || to >= order.len() {
             return;
         }
-        self.doc.apply("Reorder limbs", |a| {
-            // Limbs nothing solves yet come last; they need a place in the list.
-            for key in &order {
-                parts(a, key, None);
-            }
-            let solver = a.solvers.remove(from);
-            a.solvers.insert(to, solver);
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.IkRigModel.ReorderLimbs"), |a| {
+                // Limbs nothing solves yet come last; they need a place in the list.
+                for key in &order {
+                    parts(a, key, None);
+                }
+                let solver = a.solvers.remove(from);
+                a.solvers.insert(to, solver);
+            });
     }
 
     /// Delete a limb, with its goal unless something else follows it.
     pub fn delete_limb(&mut self, key: &str) -> Result<(), String> {
-        let limb = self.limb(key).ok_or("That limb is gone")?;
+        let limb = self
+            .limb(key)
+            .ok_or(t!("SkeletalEditor.IkRigModel.ThatLimbIsGone").to_string())?;
         let (key, chain) = (key.to_string(), limb.chain.id.clone());
         let goal = limb.goal.map(|g| g.id.clone());
-        self.doc.apply("Delete limb", |a| {
-            a.solvers.retain(|s| s.id != key);
-            if !a.solvers.iter().any(|s| s.kind.chain() == chain) {
-                a.chains.retain(|c| c.id != chain);
-            }
-            let used = a
-                .solvers
-                .iter()
-                .any(|s| Some(s.kind.goal()) == goal.as_deref())
-                || a.chains.iter().any(|c| c.goal == goal);
-            if !used {
-                a.goals.retain(|g| Some(&g.id) != goal.as_ref());
-            }
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.IkRigModel.DeleteLimb"), |a| {
+                a.solvers.retain(|s| s.id != key);
+                if !a.solvers.iter().any(|s| s.kind.chain() == chain) {
+                    a.chains.retain(|c| c.id != chain);
+                }
+                let used = a
+                    .solvers
+                    .iter()
+                    .any(|s| Some(s.kind.goal()) == goal.as_deref())
+                    || a.chains.iter().any(|c| c.goal == goal);
+                if !used {
+                    a.goals.retain(|g| Some(&g.id) != goal.as_ref());
+                }
+            });
         self.selection = AnimSelection::None;
         Ok(())
     }
@@ -578,46 +656,52 @@ impl IkRigModel {
     /// Limit a bone's rotation in degrees about its axes, or free it.
     pub fn set_limit(&mut self, bone: &str, to: Option<([f32; 3], [f32; 3])>) {
         let merge = to.is_some().then(|| format!("limit:{bone}"));
-        self.doc.edit("Set rotation limit", merge.as_deref(), |a| {
-            let at = a.joint_limits.iter().position(|l| l.bone == bone);
-            match (to, at) {
-                (Some((min, max)), at) => {
-                    let limit = JointLimit {
-                        bone: bone.to_string(),
-                        min_degrees: [0, 1, 2].map(|i| min[i].min(max[i])),
-                        max_degrees: [0, 1, 2].map(|i| min[i].max(max[i])),
-                    };
-                    match at {
-                        Some(i) => a.joint_limits[i] = limit,
-                        None => a.joint_limits.push(limit),
+        self.doc.edit(
+            &t!("SkeletalEditor.IkRigModel.SetRotationLimit"),
+            merge.as_deref(),
+            |a| {
+                let at = a.joint_limits.iter().position(|l| l.bone == bone);
+                match (to, at) {
+                    (Some((min, max)), at) => {
+                        let limit = JointLimit {
+                            bone: bone.to_string(),
+                            min_degrees: [0, 1, 2].map(|i| min[i].min(max[i])),
+                            max_degrees: [0, 1, 2].map(|i| min[i].max(max[i])),
+                        };
+                        match at {
+                            Some(i) => a.joint_limits[i] = limit,
+                            None => a.joint_limits.push(limit),
+                        }
                     }
+                    (None, Some(i)) => drop(a.joint_limits.remove(i)),
+                    (None, None) => return (false, ()),
                 }
-                (None, Some(i)) => drop(a.joint_limits.remove(i)),
-                (None, None) => return (false, ()),
-            }
-            (true, ())
-        });
+                (true, ())
+            },
+        );
     }
 
     /// The bone whose movement is the whole character's.
     pub fn set_root(&mut self, bone: Option<&str>) {
         let bone = bone.map(str::to_string);
-        self.doc.edit("Set body root", None, |a| {
-            let changed = a.retarget_root != bone;
-            a.retarget_root = bone;
-            (changed, ())
-        });
+        self.doc
+            .edit(&t!("SkeletalEditor.IkRigModel.SetBodyRoot"), None, |a| {
+                let changed = a.retarget_root != bone;
+                a.retarget_root = bone;
+                (changed, ())
+            });
     }
 
     pub fn rename(&mut self, name: &str) {
         let name = name.trim().to_string();
-        self.doc.edit("Rename", None, |a| {
-            let changed = !name.is_empty() && a.name != name;
-            if changed {
-                a.name = name;
-            }
-            (changed, ())
-        });
+        self.doc
+            .edit(&t!("SkeletalEditor.IkRigModel.Rename"), None, |a| {
+                let changed = !name.is_empty() && a.name != name;
+                if changed {
+                    a.name = name;
+                }
+                (changed, ())
+            });
     }
 
     pub fn validation(&self) -> Vec<Diagnostic> {

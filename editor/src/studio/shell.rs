@@ -1,6 +1,7 @@
 //! The frame every animation editor shares: command row, docks, status bar,
 //! saving, undo, problems, shared editing and playback.
 
+use rust_i18n::t;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -314,10 +315,10 @@ impl<E: Studio> Panel for DockView<E> {
         "animation-studio-dock"
     }
     fn title(&self, _window: &Window, _cx: &App) -> AnyElement {
-        self.title.into_any_element()
+        t!(self.title).to_string().into_any_element()
     }
     fn tab_name(&self, _cx: &App) -> Option<SharedString> {
-        Some(self.title.into())
+        Some(t!(self.title).to_string().into())
     }
     fn closable(&self, _cx: &App) -> bool {
         false
@@ -382,52 +383,54 @@ fn look_again<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>)
 fn watch_files<E: Studio>(this: &E, window: &mut Window, cx: &mut Context<E>) {
     let (root, own) = (this.shell().root.clone(), this.model().path().to_path_buf());
     let mut events = engine_fs::subscribe();
-    cx.spawn_in(window, async move |this, cx| loop {
-        // A burst (a save, an import, a checkout) is one change.
-        let mut touched = match events.recv().await {
-            Ok(event) => vec![event.path],
-            Err(error) if error.to_string().contains("closed") => break,
-            Err(_) => Vec::new(),
-        };
-        cx.background_executor().timer(SETTLE).await;
-        while let Ok(event) = events.try_recv() {
-            touched.push(event.path);
-        }
-        touched.sort();
-        touched.dedup();
-        touched.retain(|path| path.starts_with(&root) && asset_index::kind_of(path).is_some());
-        if touched.is_empty() {
-            if this.upgrade().is_none() {
+    cx.spawn_in(window, async move |this, cx| {
+        loop {
+            // A burst (a save, an import, a checkout) is one change.
+            let mut touched = match events.recv().await {
+                Ok(event) => vec![event.path],
+                Err(error) if error.to_string().contains("closed") => break,
+                Err(_) => Vec::new(),
+            };
+            cx.background_executor().timer(SETTLE).await;
+            while let Ok(event) = events.try_recv() {
+                touched.push(event.path);
+            }
+            touched.sort();
+            touched.dedup();
+            touched.retain(|path| path.starts_with(&root) && asset_index::kind_of(path).is_some());
+            if touched.is_empty() {
+                if this.upgrade().is_none() {
+                    break;
+                }
+                continue;
+            }
+            let mine = touched
+                .iter()
+                .any(|path| crate::core::library::same_file(path, &own));
+            let others: Vec<PathBuf> = touched
+                .into_iter()
+                .filter(|path| !crate::core::library::same_file(path, &own))
+                .collect();
+            let changed = !others.is_empty();
+            let root = root.clone();
+            let record = async move {
+                others
+                    .iter()
+                    .for_each(|path| asset_index::record_asset(&root, path))
+            };
+            cx.background_executor().spawn(record).await;
+            let alive = this.update_in(cx, |this, window, cx| {
+                if mine && this.model().changed_on_disk() {
+                    this.shell_mut().external_change = true;
+                    cx.notify();
+                }
+                if changed {
+                    look_again(this, window, cx);
+                }
+            });
+            if alive.is_err() {
                 break;
             }
-            continue;
-        }
-        let mine = touched
-            .iter()
-            .any(|path| crate::core::library::same_file(path, &own));
-        let others: Vec<PathBuf> = touched
-            .into_iter()
-            .filter(|path| !crate::core::library::same_file(path, &own))
-            .collect();
-        let changed = !others.is_empty();
-        let root = root.clone();
-        let record = async move {
-            others
-                .iter()
-                .for_each(|path| asset_index::record_asset(&root, path))
-        };
-        cx.background_executor().spawn(record).await;
-        let alive = this.update_in(cx, |this, window, cx| {
-            if mine && this.model().changed_on_disk() {
-                this.shell_mut().external_change = true;
-                cx.notify();
-            }
-            if changed {
-                look_again(this, window, cx);
-            }
-        });
-        if alive.is_err() {
-            break;
         }
     })
     .detach();
@@ -440,8 +443,20 @@ fn mount<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
     let share = share_model(<E::Model as EditorModel>::shared_fields(), window, cx);
     let mut subs = Vec::new();
     let mut searches = Vec::new();
-    for hint in ["Search", "Search clips"] {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+    let hints: [fn() -> String; 2] = [
+        || t!("SkeletalEditor.Shell.Search").to_string(),
+        || t!("SkeletalEditor.Shell.SearchClips").to_string(),
+    ];
+    for hint in hints {
+        let input = cx.new(|cx| {
+            // The input lives as long as the editor: its placeholder follows
+            // the language (the appearance settings update the theme with it).
+            cx.observe_global_in::<ui::Theme>(window, move |input: &mut InputState, window, cx| {
+                input.set_placeholder(hint(), window, cx)
+            })
+            .detach();
+            InputState::new(window, cx).placeholder(hint())
+        });
         subs.push(
             cx.subscribe(&input, |_, _, event: &ui::input::InputEvent, cx| {
                 if matches!(event, ui::input::InputEvent::Change) {
@@ -459,11 +474,16 @@ fn mount<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
         let weak = area.downgrade();
         let left = DockView::panel(&me, kind.left, E::left, cx);
         let center = DockView::panel(&me, kind.center, E::center, cx);
-        let mut right = vec![DockView::panel(&me, "Properties", E::right, cx)];
+        let mut right = vec![DockView::panel(
+            &me,
+            "SkeletalEditor.Shell.Properties",
+            E::right,
+            cx,
+        )];
         if kind.assets {
             right.push(DockView::panel(
                 &me,
-                "Assets",
+                "SkeletalEditor.Shell.Assets",
                 super::assets::panel::<E>,
                 cx,
             ));
@@ -551,7 +571,10 @@ pub fn save<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
     match this.model_mut().save() {
         Ok(SaveOutcome::Saved) => saved(this),
         Ok(SaveOutcome::Conflict { .. }) => this.shell_mut().external_change = true,
-        Err(error) => this.shell_mut().status = Some(format!("Could not save: {error}")),
+        Err(error) => {
+            this.shell_mut().status =
+                Some(t!("SkeletalEditor.Shell.CouldNotSaveError", error = error).to_string())
+        }
     }
     this.after_change(window, cx);
     cx.notify();
@@ -560,7 +583,10 @@ pub fn save<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
 fn overwrite<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
     match this.model_mut().save_overwrite() {
         Ok(()) => saved(this),
-        Err(error) => this.shell_mut().status = Some(format!("Could not save: {error}")),
+        Err(error) => {
+            this.shell_mut().status =
+                Some(t!("SkeletalEditor.Shell.CouldNotSaveError", error = error).to_string())
+        }
     }
     this.after_change(window, cx);
     cx.notify();
@@ -598,7 +624,10 @@ fn reload<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
             shell.external_change = false;
             shell.derived_at = None;
         }
-        Err(error) => this.shell_mut().status = Some(format!("Could not reload: {error}")),
+        Err(error) => {
+            this.shell_mut().status =
+                Some(t!("SkeletalEditor.Shell.CouldNotReloadError", error = error).to_string())
+        }
     }
     this.after_remote(window, cx);
     cx.notify();
@@ -694,13 +723,19 @@ pub fn used_by<E: Studio>(this: &E, ui: &fields::Ui<E>, cx: &mut Context<E>) -> 
     let users = users
         .map(|u| (file_name(&u.path), u.path.clone()))
         .collect();
-    links("Used by", "Nothing uses this yet.", users, ui, cx)
+    links(
+        t!("SkeletalEditor.Shell.UsedBy").to_string(),
+        t!("SkeletalEditor.Shell.NothingUsesThisYet").to_string(),
+        users,
+        ui,
+        cx,
+    )
 }
 
 /// A section of assets by name; a click opens one.
 pub fn links<E: Studio>(
-    title: &'static str,
-    empty: &'static str,
+    title: String,
+    empty: String,
     files: Vec<(String, PathBuf)>,
     ui: &fields::Ui<E>,
     cx: &mut Context<E>,
@@ -711,7 +746,7 @@ pub fn links<E: Studio>(
         .enumerate()
         .map(|(i, (name, path))| {
             h_flex()
-                .id((title, i))
+                .id(SharedString::from(format!("{title}-{i}")))
                 .w_full()
                 .h(px(24.0))
                 .px_1()
@@ -770,19 +805,27 @@ fn file_menu<E: Studio>(this: &E, cx: &mut Context<E>) -> impl IntoElement {
         .collect();
     Button::new("studio-kind")
         .icon(E::KIND.icon)
-        .label(E::KIND.title)
+        .label(t!(E::KIND.title).to_string())
         .ghost()
         .small()
         .dropdown_caret(true)
         .popup_menu(move |menu, window, cx| {
             let menu = menu
-                .item(entry(&me, "Save", save))
-                .item(entry(&me, "Reload from disk", request_reload))
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.Shell.Save").to_string(),
+                    save,
+                ))
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.Shell.ReloadFromDisk").to_string(),
+                    request_reload,
+                ))
                 .separator();
-            let files = |paths: Vec<PathBuf>, empty: &'static str| {
+            let files = |paths: Vec<PathBuf>, empty: String| {
                 move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
                     if paths.is_empty() {
-                        return menu.label(empty);
+                        return menu.label(empty.clone());
                     }
                     for path in &paths {
                         let target = path.clone();
@@ -793,8 +836,24 @@ fn file_menu<E: Studio>(this: &E, cx: &mut Context<E>) -> impl IntoElement {
                     menu
                 }
             };
-            menu.submenu("Uses", window, cx, files(uses.clone(), "No other assets"))
-                .submenu("Used by", window, cx, files(used.clone(), "Nothing yet"))
+            menu.submenu(
+                t!("SkeletalEditor.Shell.Uses").to_string(),
+                window,
+                cx,
+                files(
+                    uses.clone(),
+                    t!("SkeletalEditor.Shell.NoOtherAssets").to_string(),
+                ),
+            )
+            .submenu(
+                t!("SkeletalEditor.Shell.UsedBy").to_string(),
+                window,
+                cx,
+                files(
+                    used.clone(),
+                    t!("SkeletalEditor.Shell.NothingYet").to_string(),
+                ),
+            )
         })
 }
 
@@ -816,9 +875,9 @@ fn problems_pill<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
         None => (IconName::Check, theme.muted_foreground),
     };
     let label = match list.len() {
-        0 => "No problems".to_string(),
-        1 => "1 problem".to_string(),
-        n => format!("{n} problems"),
+        0 => t!("SkeletalEditor.Shell.NoProblems").to_string(),
+        1 => t!("SkeletalEditor.Shell.1Problem").to_string(),
+        n => t!("SkeletalEditor.Shell.NProblems", n = n).to_string(),
     };
     Button::new("studio-problems")
         .icon(Icon::new(icon).text_color(color))
@@ -827,7 +886,7 @@ fn problems_pill<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
         .small()
         .popup_menu_with_anchor(Corner::TopRight, move |mut menu, _, _| {
             if list.is_empty() {
-                return menu.label("Nothing to fix in this asset.");
+                return menu.label(t!("SkeletalEditor.Shell.NothingToFixInThisAsset").to_string());
             }
             menu = menu.max_w(px(440.0)).scrollable();
             for (message, repair, location) in &list {
@@ -842,7 +901,8 @@ fn problems_pill<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
                     },
                 ));
                 if let Some(repair) = repair {
-                    menu = menu.label(format!("Fix: {repair}"));
+                    menu = menu
+                        .label(t!("SkeletalEditor.Shell.FixRepair", repair = repair).to_string());
                 }
             }
             menu
@@ -854,7 +914,7 @@ fn dock_toggle<E: Studio>(
     this: &E,
     id: &'static str,
     icon: IconName,
-    tip: &'static str,
+    tip: String,
     side: DockPlacement,
     cx: &mut Context<E>,
 ) -> Button {
@@ -889,11 +949,11 @@ fn commands<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
         Some(label) => format!("{verb} {}", label.to_lowercase()),
         None => verb.to_string(),
     };
-    let undo = named("Undo", model.undo_label());
-    let redo = named("Redo", model.redo_label());
+    let undo = named(&t!("SkeletalEditor.Shell.Undo"), model.undo_label());
+    let redo = named(&t!("SkeletalEditor.Shell.Redo"), model.redo_label());
     let (undo_item, redo_item) = (undo.clone(), redo.clone());
     let edit_menu = Button::new("studio-edit")
-        .label("Edit")
+        .label(t!("SkeletalEditor.Shell.Edit").to_string())
         .ghost()
         .small()
         .popup_menu(move |menu, _, cx| {
@@ -928,7 +988,7 @@ fn commands<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
                 .ghost()
                 .small()
                 .disabled(!can_undo)
-                .tooltip(format!("{undo} (Ctrl+Z)"))
+                .tooltip(t!("SkeletalEditor.Shell.UndoCtrlZ", undo = undo).to_string())
                 .on_click(cx.listener(|this, _, w, cx| history(this, false, w, cx))),
         )
         .child(
@@ -937,7 +997,7 @@ fn commands<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
                 .ghost()
                 .small()
                 .disabled(!can_redo)
-                .tooltip(format!("{redo} (Ctrl+Y)"))
+                .tooltip(t!("SkeletalEditor.Shell.RedoCtrlY", redo = redo).to_string())
                 .on_click(cx.listener(|this, _, w, cx| history(this, true, w, cx))),
         )
         .child(super::clock::rule(cx))
@@ -945,7 +1005,7 @@ fn commands<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
             this,
             "studio-left",
             IconName::PanelLeft,
-            "Left panel",
+            t!("SkeletalEditor.Shell.LeftPanel").to_string(),
             DockPlacement::Left,
             cx,
         ))
@@ -953,18 +1013,18 @@ fn commands<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
             this,
             "studio-right",
             IconName::PanelRight,
-            "Right panel",
+            t!("SkeletalEditor.Shell.RightPanel").to_string(),
             DockPlacement::Right,
             cx,
         ))
         .child(problems_pill(this, cx))
         .child(
             Button::new("studio-save")
-                .label("Save")
+                .label(t!("SkeletalEditor.Shell.Save").to_string())
                 .small()
                 .primary()
                 .disabled(!dirty)
-                .tooltip("Save (Ctrl+S)")
+                .tooltip(t!("SkeletalEditor.Shell.SaveCtrlS").to_string())
                 .on_click(cx.listener(|this, _, w, cx| save(this, w, cx))),
         )
         .into_any_element()
@@ -1006,14 +1066,18 @@ fn status_bar<E: Studio>(this: &E, cx: &App) -> AnyElement {
             h_flex()
                 .gap_1()
                 .flex_shrink_0()
-                .child(div().text_color(theme.foreground.opacity(0.8)).child(keys))
-                .child(what)
+                .child(
+                    div()
+                        .text_color(theme.foreground.opacity(0.8))
+                        .child(t!(keys).to_string()),
+                )
+                .child(t!(what).to_string())
         }))
         .child(div().flex_1())
         .child(if this.model().is_dirty() {
-            "Unsaved changes"
+            t!("SkeletalEditor.Shell.UnsavedChanges").to_string()
         } else {
-            "Saved"
+            t!("SkeletalEditor.Shell.Saved").to_string()
         })
         .into_any_element()
 }
@@ -1061,8 +1125,15 @@ pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
     if let Some(state) = this.unloaded() {
         let theme = cx.theme();
         let (text, color) = match state {
-            Unloaded::Reading(what) => (format!("{what}\u{2026}"), theme.muted_foreground),
-            Unloaded::Failed(error) => (format!("Could not open this file: {error}"), theme.danger),
+            Unloaded::Reading(what) => (format!("{}\u{2026}", t!(*what)), theme.muted_foreground),
+            Unloaded::Failed(error) => (
+                t!(
+                    "SkeletalEditor.Shell.CouldNotOpenThisFileError",
+                    error = error
+                )
+                .to_string(),
+                theme.danger,
+            ),
         };
         return v_flex()
             .size_full()
@@ -1090,9 +1161,13 @@ pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
         // A document just opened is what is on disk.
         let external = this.shell().derived_at.is_some() && model.changed_on_disk();
         let deriving = cx.in_task(
-            TaskDescription::new("Check animation asset", "animation", TaskDuration::Short),
+            TaskDescription::new(
+                t!("SkeletalEditor.Shell.CheckAnimationAsset").to_string(),
+                "animation",
+                TaskDuration::Short,
+            ),
             move |ctx| {
-                ctx.set_phase("Reading references");
+                ctx.set_phase(t!("SkeletalEditor.Shell.ReadingReferences").to_string());
                 Derived::read(&root, kind, &id, &bytes, found)
             },
             |this: &mut E, derived, cx| {
@@ -1113,15 +1188,15 @@ pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
         let keep = cx.listener(|this: &mut E, _: &ClickEvent, w, cx| overwrite(this, w, cx));
         let theirs = cx.listener(|this: &mut E, _: &ClickEvent, w, cx| request_reload(this, w, cx));
         banners.push(banner(
-            "This file changed on disk. Keep your version or load the new one.".into(),
+            t!("SkeletalEditor.Shell.ThisFileChangedOnDiskKeep").to_string(),
             theme.yellow,
             vec![
                 Button::new("keep")
-                    .label("Keep mine")
+                    .label(t!("SkeletalEditor.Shell.KeepMine").to_string())
                     .xsmall()
                     .on_click(keep),
                 Button::new("theirs")
-                    .label("Load new")
+                    .label(t!("SkeletalEditor.Shell.LoadNew").to_string())
                     .xsmall()
                     .on_click(theirs),
             ],

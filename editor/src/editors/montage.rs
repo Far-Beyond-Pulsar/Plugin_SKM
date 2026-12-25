@@ -1,6 +1,7 @@
 //! Montage: clips on slot tracks, cut into sections that say what plays next,
 //! shown over the clip they will interrupt.
 
+use rust_i18n::t;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,8 +37,8 @@ use crate::studio::assets;
 use crate::studio::clock::{tool, transport};
 use crate::studio::fields::{Item, Num, Ui};
 use crate::studio::lanes::{LaneEv, Lanes, Row, RULER};
-use crate::studio::rig::{self, RigSlot};
 use crate::studio::reading::{unread, with_read};
+use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, open_asset, used_by, Kind, Shell, Studio};
 use crate::studio::stage::{Actor, Scene, Stage, StageEv, StageSpec, World};
 use crate::studio::surface::{
@@ -160,7 +161,7 @@ impl MontageEditor {
                 rig: RigSlot::default(),
                 stage,
                 time,
-                lanes: Lanes::new("Frames", 200.0),
+                lanes: Lanes::new("SkeletalEditor.Montage.Frames", 200.0),
                 source,
                 reading: None,
                 clips: HashMap::new(),
@@ -222,10 +223,16 @@ impl MontageEditor {
             self.reading = None;
             return;
         }
-        self.reading = with_read(|e| Some(&e.source), self, wanted, cx, |e, _| {
-            e.built = None;
-            e.refresh();
-        });
+        self.reading = with_read(
+            |e| Some(&e.source),
+            self,
+            wanted,
+            cx,
+            |e, _| {
+                e.built = None;
+                e.refresh();
+            },
+        );
     }
 
     /// The clips the montage and its base play.
@@ -301,7 +308,7 @@ impl MontageEditor {
         };
         self.trouble = made.err().map(|errors| {
             let first = errors.first().map(|d| d.message.clone());
-            first.unwrap_or_else(|| "The montage cannot play.".into())
+            first.unwrap_or_else(|| t!("SkeletalEditor.Montage.TheMontageCannotPlay").to_string())
         });
     }
 
@@ -364,10 +371,10 @@ impl MontageEditor {
     fn stage_tools(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let ui = Ui::new(self, cx);
         let now = self.base.as_ref().map(|b| b.0.clone());
-        let name = self
-            .base
-            .as_ref()
-            .map_or("Reference pose".into(), |b| b.1.clone());
+        let name = self.base.as_ref().map_or(
+            t!("SkeletalEditor.Montage.ReferencePose").to_string(),
+            |b| b.1.clone(),
+        );
         let pick = ui.choice(
             "montage-base",
             name,
@@ -375,9 +382,10 @@ impl MontageEditor {
                 let none = [None].into_iter();
                 none.chain(assets::sequences(e).into_iter().map(Some))
                     .map(|clip| {
-                        let label = clip
-                            .as_ref()
-                            .map_or("Reference pose".into(), |c| c.1.clone());
+                        let label = clip.as_ref().map_or(
+                            t!("SkeletalEditor.Montage.ReferencePose").to_string(),
+                            |c| c.1.clone(),
+                        );
                         let on = clip.as_ref().map(|c| &c.0) == now.as_ref();
                         Item::new(label, move |e: &mut Self, _, cx| {
                             e.base = clip.clone();
@@ -399,7 +407,7 @@ impl MontageEditor {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Playing over"),
+                    .child(t!("SkeletalEditor.Montage.PlayingOver").to_string()),
             )
             .child(div().w(px(130.0)).flex().child(pick))
             .into_any_element()]
@@ -409,15 +417,22 @@ impl MontageEditor {
 
     fn mask_name(&self, mask: Option<&BoneMaskSpec>) -> String {
         match mask {
-            None => "Whole body".into(),
-            Some(m) => m.profile.clone().unwrap_or_else(|| "Own mask".into()),
+            None => t!("SkeletalEditor.Montage.WholeBody").to_string(),
+            Some(m) => m
+                .profile
+                .clone()
+                .unwrap_or_else(|| t!("SkeletalEditor.Montage.OwnMask").to_string()),
         }
     }
 
     fn paint_time(&mut self, p: &mut Painter) {
-        let mut rows = vec![Row::new(SECTIONS, "Sections", 32.0)
-            .color(p.look.fg)
-            .add("Start a section at the playhead")];
+        let mut rows = vec![Row::new(
+            SECTIONS,
+            t!("SkeletalEditor.Montage.Sections").to_string(),
+            32.0,
+        )
+        .color(p.look.fg)
+        .add("SkeletalEditor.Montage.StartASectionAtThePlayhead")];
         for (i, track) in self.model.asset().tracks.iter().enumerate() {
             let on = matches!(&self.model.selection, AnimSelection::MontageSlot { track: t } if *t == track.id);
             rows.push(
@@ -475,11 +490,17 @@ impl MontageEditor {
                 .next
                 .as_ref()
                 .and_then(|n| sections.iter().find(|o| &o.id == n));
-            p.tip(format!(
-                "{}, then {}",
-                s.name,
-                next.map_or("the end", |n| &n.name)
-            ));
+            p.tip(
+                t!(
+                    "SkeletalEditor.Montage.NameThenName2",
+                    name = s.name,
+                    name2 = next.map_or_else(
+                        || t!("SkeletalEditor.Montage.TheEnd").to_string(),
+                        |n| n.name.clone()
+                    )
+                )
+                .to_string(),
+            );
             let k = if on {
                 0.55
             } else if live {
@@ -547,9 +568,9 @@ impl MontageEditor {
                 CursorStyle::OpenHand,
             );
             let name = match (clip, &seg.sequence) {
-                (Some(c), _) => c.name.as_str(),
-                (None, Some(_)) => "Missing clip",
-                (None, None) => "No clip",
+                (Some(c), _) => c.name.clone(),
+                (None, Some(_)) => t!("SkeletalEditor.Montage.MissingClip").to_string(),
+                (None, None) => t!("SkeletalEditor.Montage.NoClip").to_string(),
             };
             p.tip(format!(
                 "{name}, {:.2} s at {:.2}\u{d7}",
@@ -623,7 +644,7 @@ impl MontageEditor {
                     h - 8.0,
                     CursorStyle::ResizeLeftRight,
                 );
-                p.tip("Trim");
+                p.tip(t!("SkeletalEditor.Montage.Trim").to_string());
                 if on || over {
                     p.round(x - 2.0, y + h * 0.5 - 8.0, 4.0, 16.0, 2.0, p.look.fg);
                 }
@@ -658,14 +679,26 @@ impl MontageEditor {
                 (
                     0,
                     inside.1,
-                    format!("Blend in, {:.2} s", a.blend_in.duration),
+                    t!(
+                        "SkeletalEditor.Montage.BlendInDurationS",
+                        duration = format!("{:.2}", a.blend_in.duration)
+                    )
+                    .to_string(),
                 ),
                 (
                     2,
                     outside.1,
-                    format!("Blend out ends, {:.2} s long", a.blend_out.duration),
+                    t!(
+                        "SkeletalEditor.Montage.BlendOutEndsDurationSLong",
+                        duration = format!("{:.2}", a.blend_out.duration)
+                    )
+                    .to_string(),
                 ),
-                (1, outside.0, "Blend out starts".to_string()),
+                (
+                    1,
+                    outside.0,
+                    t!("SkeletalEditor.Montage.BlendOutStarts").to_string(),
+                ),
             ];
             for (n, x, tip) in handles {
                 let hot = p.hit(
@@ -951,12 +984,16 @@ impl MontageEditor {
                 if let Some((track, id)) = ids {
                     self.model.select_segment(&track, &id);
                 }
-                menu.item(entry(&me, "Open the sequence", |e, w, cx| {
-                    e.open_clip(w, cx)
-                }))
-                .item(entry(&me, "Split at the playhead", |e, w, cx| {
-                    e.split(w, cx)
-                }))
+                menu.item(entry(
+                    &me,
+                    t!("SkeletalEditor.Montage.OpenTheSequence").to_string(),
+                    |e, w, cx| e.open_clip(w, cx),
+                ))
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.Montage.SplitAtThePlayhead").to_string(),
+                    |e, w, cx| e.split(w, cx),
+                ))
             }
             "section" | "section-edge" => {
                 let id = self
@@ -972,14 +1009,24 @@ impl MontageEditor {
             }
             _ => {
                 return menu
-                    .item(entry(&me, "Section at the playhead", |e, w, cx| {
-                        e.cut_section(w, cx)
-                    }))
-                    .item(entry(&me, "Add slot track", |e, w, cx| e.add_track(w, cx)))
+                    .item(entry(
+                        &me,
+                        t!("SkeletalEditor.Montage.SectionAtThePlayhead").to_string(),
+                        |e, w, cx| e.cut_section(w, cx),
+                    ))
+                    .item(entry(
+                        &me,
+                        t!("SkeletalEditor.Montage.AddSlotTrack").to_string(),
+                        |e, w, cx| e.add_track(w, cx),
+                    ))
             }
         };
         cx.notify();
-        menu.item(entry(&me, "Delete", |e, w, cx| e.delete(w, cx)))
+        menu.item(entry(
+            &me,
+            t!("SkeletalEditor.Montage.Delete").to_string(),
+            |e, w, cx| e.delete(w, cx),
+        ))
     }
 
     fn on_drop(
@@ -1062,7 +1109,9 @@ impl MontageEditor {
         let label = next
             .as_ref()
             .and_then(|n| sections.iter().find(|s| &s.id == n))
-            .map_or("End".to_string(), |s| s.name.clone());
+            .map_or(t!("SkeletalEditor.Montage.End").to_string(), |s| {
+                s.name.clone()
+            });
         ui.choice(
             &key,
             label,
@@ -1079,7 +1128,11 @@ impl MontageEditor {
                     (Some(s.id.clone()), name, section_color(place))
                 });
                 options
-                    .chain([(None, "End".to_string(), hex(0x737373))])
+                    .chain([(
+                        None,
+                        t!("SkeletalEditor.Montage.End").to_string(),
+                        hex(0x737373),
+                    )])
                     .map(|(id, name, color)| {
                         let (who, on) = (who.clone(), id == next);
                         Item::new(name, move |e: &mut Self, w, cx| {
@@ -1105,7 +1158,7 @@ impl MontageEditor {
         let name = ui.text(
             "section-name",
             &section.name,
-            "Name",
+            &t!("SkeletalEditor.Montage.Name"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| m.rename_section(&a, &v));
             },
@@ -1131,7 +1184,7 @@ impl MontageEditor {
         let last = self.model.asset().sections.iter().find(|s| s.id == last);
         let back = last.and_then(|l| l.next.as_ref()).and_then(|n| {
             let s = self.model.asset().sections.iter().find(|s| &s.id == n)?;
-            Some(format!("back to {}", s.name))
+            Some(t!("SkeletalEditor.Montage.BackToName", name = s.name).to_string())
         });
         let arrow = "  \u{2192}  ";
         let order = format!(
@@ -1143,21 +1196,26 @@ impl MontageEditor {
             ui.heading(
                 IconName::Bookmark,
                 section.name.clone(),
-                "Section",
+                t!("SkeletalEditor.Montage.Section").to_string(),
                 vec![ui.trash(cx)],
                 cx,
             ),
             ui.section(
-                "Section",
+                t!("SkeletalEditor.Montage.Section").to_string(),
                 None,
                 vec![
-                    ui.row("Name", vec![name], cx),
-                    ui.row("Starts at", vec![start], cx),
-                    ui.row("Then play", vec![then], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.Name"), vec![name], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.StartsAt"), vec![start], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.ThenPlay"), vec![then], cx),
                 ],
                 cx,
             ),
-            ui.section("Plays as", None, vec![ui.note(order, cx)], cx),
+            ui.section(
+                t!("SkeletalEditor.Montage.PlaysAs").to_string(),
+                None,
+                vec![ui.note(order, cx)],
+                cx,
+            ),
         ]
     }
 
@@ -1263,11 +1321,15 @@ impl MontageEditor {
             cx,
         );
         let mut rows = vec![
-            ui.row("Sequence", vec![sequence], cx),
-            ui.row("Start", vec![start], cx),
-            ui.row("Use from, to", vec![use_from, use_to], cx),
-            ui.row("Speed", vec![speed], cx),
-            ui.row("Play times", vec![times], cx),
+            ui.row(&t!("SkeletalEditor.Montage.Sequence"), vec![sequence], cx),
+            ui.row(&t!("SkeletalEditor.Montage.Start"), vec![start], cx),
+            ui.row(
+                &t!("SkeletalEditor.Montage.UseFromTo"),
+                vec![use_from, use_to],
+                cx,
+            ),
+            ui.row(&t!("SkeletalEditor.Montage.Speed"), vec![speed], cx),
+            ui.row(&t!("SkeletalEditor.Montage.PlayTimes"), vec![times], cx),
         ];
         if seg.loop_count > 1 {
             let me = who();
@@ -1278,25 +1340,36 @@ impl MontageEditor {
                     edit(e, w, cx, |m| m.set_segment_restart_states(&me, v));
                 },
             );
-            rows.push(ui.row("Repeat states", vec![restart], cx));
+            rows.push(ui.row(
+                &t!("SkeletalEditor.Montage.RepeatStates"),
+                vec![restart],
+                cx,
+            ));
         }
         let open = Button::new("segment-open")
             .icon(IconName::OpenInWindow)
             .ghost()
             .xsmall()
-            .tooltip("Open the sequence")
+            .tooltip(t!("SkeletalEditor.Montage.OpenTheSequence").to_string())
             .on_click(cx.listener(|e, _, w, cx| e.open_clip(w, cx)))
             .into_any_element();
-        let name = clip.map_or("Clip".to_string(), |c| c.name.clone());
+        let name = clip.map_or(t!("SkeletalEditor.Montage.Clip").to_string(), |c| {
+            c.name.clone()
+        });
         vec![
             ui.heading(
                 IconName::Movie,
                 name,
-                format!("Clip on {}", track.slot),
+                t!("SkeletalEditor.Montage.ClipOnSlot", slot = track.slot).to_string(),
                 vec![open, ui.trash(cx)],
                 cx,
             ),
-            ui.section("Clip", None, rows, cx),
+            ui.section(
+                t!("SkeletalEditor.Montage.Clip").to_string(),
+                None,
+                rows,
+                cx,
+            ),
         ]
     }
 
@@ -1308,7 +1381,7 @@ impl MontageEditor {
         let name = ui.text(
             "slot-name",
             &track.slot,
-            "Slot",
+            &t!("SkeletalEditor.Montage.Slot"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| m.rename_track(&me, &v, &group));
             },
@@ -1318,7 +1391,7 @@ impl MontageEditor {
         let group = ui.text(
             "slot-group",
             &track.group,
-            "Group",
+            &t!("SkeletalEditor.Montage.Group"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| m.rename_track(&me, &slot, &v));
             },
@@ -1338,7 +1411,9 @@ impl MontageEditor {
                         let on = name.as_ref() == now.as_ref().and_then(|m| m.profile.as_ref())
                             && (name.is_some() || now.is_none());
                         let me = me.clone();
-                        let label = name.clone().unwrap_or_else(|| "Whole body".into());
+                        let label = name
+                            .clone()
+                            .unwrap_or_else(|| t!("SkeletalEditor.Montage.WholeBody").to_string());
                         Item::new(label, move |e: &mut Self, w, cx| {
                             let library =
                                 e.rig.rig.as_ref().map(|r| r.runtime.mask_library.clone());
@@ -1354,13 +1429,27 @@ impl MontageEditor {
             cx,
         );
         vec![
-            ui.heading(IconName::MultiWindow, track.slot.clone(), "Slot track", vec![ui.trash(cx)], cx),
-            ui.section("Slot", None, vec![
-                ui.row("Name", vec![name], cx),
-                ui.row("Group", vec![group], cx),
-                ui.row("Affects", vec![affects], cx),
-            ], cx),
-            ui.note("A Slot node with this name in the animation graph plays this track. The bones it affects are tinted in the viewport. Make masks in the Skeleton editor.", cx),
+            ui.heading(
+                IconName::MultiWindow,
+                track.slot.clone(),
+                t!("SkeletalEditor.Montage.SlotTrack").to_string(),
+                vec![ui.trash(cx)],
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.Montage.Slot").to_string(),
+                None,
+                vec![
+                    ui.row(&t!("SkeletalEditor.Montage.Name"), vec![name], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.Group"), vec![group], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.Affects"), vec![affects], cx),
+                ],
+                cx,
+            ),
+            ui.note(
+                t!("SkeletalEditor.Montage.ASlotNodeWithThisName").to_string(),
+                cx,
+            ),
         ]
     }
 
@@ -1369,7 +1458,7 @@ impl MontageEditor {
         let name = ui.text(
             "montage-name",
             &a.name,
-            "Name",
+            &t!("SkeletalEditor.Montage.Name"),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
                     m.rename(&v);
@@ -1390,7 +1479,7 @@ impl MontageEditor {
             &status,
             |e, id, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.doc.apply("Set skeleton", |a| {
+                    m.doc.apply(&t!("SkeletalEditor.Montage.SetSkeleton"), |a| {
                         a.skeleton = id.as_deref().and_then(AssetRef::parse);
                     });
                     Ok(())
@@ -1428,10 +1517,10 @@ impl MontageEditor {
             cx,
         );
         const CURVES: [(&str, BlendCurve); 4] = [
-            ("Smooth", BlendCurve::EaseInOut),
-            ("Linear", BlendCurve::Linear),
-            ("Slow start", BlendCurve::EaseIn),
-            ("Slow end", BlendCurve::EaseOut),
+            ("SkeletalEditor.Montage.Smooth", BlendCurve::EaseInOut),
+            ("SkeletalEditor.Montage.Linear", BlendCurve::Linear),
+            ("SkeletalEditor.Montage.SlowStart", BlendCurve::EaseIn),
+            ("SkeletalEditor.Montage.SlowEnd", BlendCurve::EaseOut),
         ];
         let curve = |key: &str, first: bool, cx: &mut Context<Self>| {
             let now = if first { blend_in } else { blend_out };
@@ -1448,7 +1537,7 @@ impl MontageEditor {
         let group = ui.text(
             "montage-group",
             &a.group,
-            "Group",
+            &t!("SkeletalEditor.Montage.Group"),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| m.set_group(&v));
             },
@@ -1458,13 +1547,22 @@ impl MontageEditor {
             ui,
             "montage-busy",
             &[
-                ("Replace what is playing", InterruptPolicy::ReplaceGroup),
-                ("Do not play", InterruptPolicy::RejectIfBusy),
                 (
-                    "Play if higher priority",
+                    "SkeletalEditor.Montage.ReplaceWhatIsPlaying",
+                    InterruptPolicy::ReplaceGroup,
+                ),
+                (
+                    "SkeletalEditor.Montage.DoNotPlay",
+                    InterruptPolicy::RejectIfBusy,
+                ),
+                (
+                    "SkeletalEditor.Montage.PlayIfHigherPriority",
                     InterruptPolicy::StartIfHigherPriority,
                 ),
-                ("Play alongside", InterruptPolicy::Overlap),
+                (
+                    "SkeletalEditor.Montage.PlayAlongside",
+                    InterruptPolicy::Overlap,
+                ),
             ],
             a.interrupt,
             |m, v| {
@@ -1489,9 +1587,15 @@ impl MontageEditor {
             ui,
             "montage-root",
             &[
-                ("From this montage", MontageRootMotion::Montage),
-                ("From the graph", MontageRootMotion::Graph),
-                ("None", MontageRootMotion::Ignore),
+                (
+                    "SkeletalEditor.Montage.FromThisMontage",
+                    MontageRootMotion::Montage,
+                ),
+                (
+                    "SkeletalEditor.Montage.FromTheGraph",
+                    MontageRootMotion::Graph,
+                ),
+                ("SkeletalEditor.Montage.None", MontageRootMotion::Ignore),
             ],
             a.root_motion,
             |m, v| {
@@ -1504,39 +1608,39 @@ impl MontageEditor {
             ui.heading(
                 IconName::MultiWindow,
                 a.name.clone(),
-                "Montage",
+                t!("SkeletalEditor.Montage.Montage").to_string(),
                 Vec::new(),
                 cx,
             ),
             ui.section(
-                "Montage",
+                t!("SkeletalEditor.Montage.Montage").to_string(),
                 None,
                 vec![
-                    ui.row("Name", vec![name], cx),
-                    ui.row("Skeleton", vec![skeleton], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.Name"), vec![name], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.Skeleton"), vec![skeleton], cx),
                 ],
                 cx,
             ),
             ui.section(
-                "Blending",
+                t!("SkeletalEditor.Montage.Blending").to_string(),
                 None,
                 vec![
-                    ui.row("Blend in", vec![fade_in], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.BlendIn"), vec![fade_in], cx),
                     ui.row("", vec![curve_in], cx),
-                    ui.row("Blend out", vec![fade_out], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.BlendOut"), vec![fade_out], cx),
                     ui.row("", vec![curve_out], cx),
-                    ui.row("Before the end", vec![lead], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.BeforeTheEnd"), vec![lead], cx),
                 ],
                 cx,
             ),
             ui.section(
-                "When played",
+                t!("SkeletalEditor.Montage.WhenPlayed").to_string(),
                 None,
                 vec![
-                    ui.row("Group", vec![group], cx),
-                    ui.row("If busy", vec![busy], cx),
-                    ui.row("Priority", vec![priority], cx),
-                    ui.row("Root motion", vec![root], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.Group"), vec![group], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.IfBusy"), vec![busy], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.Priority"), vec![priority], cx),
+                    ui.row(&t!("SkeletalEditor.Montage.RootMotion"), vec![root], cx),
                 ],
                 cx,
             ),
@@ -1554,7 +1658,10 @@ fn pick<T: std::marker::Copy + PartialEq + 'static>(
     set: impl Fn(&mut MontageModel, T) -> Result<(), String> + Clone + 'static,
     cx: &mut Context<MontageEditor>,
 ) -> AnyElement {
-    let label = options.iter().find(|o| o.1 == now).map_or("", |o| o.0);
+    let label = options
+        .iter()
+        .find(|o| o.1 == now)
+        .map_or_else(String::new, |o| t!(o.0).to_string());
     let options = options.to_vec();
     ui.choice(
         key,
@@ -1564,9 +1671,12 @@ fn pick<T: std::marker::Copy + PartialEq + 'static>(
                 .iter()
                 .map(|&(label, value)| {
                     let set = set.clone();
-                    Item::new(label, move |e: &mut MontageEditor, w, cx| {
-                        edit(e, w, cx, |m| set(m, value));
-                    })
+                    Item::new(
+                        t!(label).to_string(),
+                        move |e: &mut MontageEditor, w, cx| {
+                            edit(e, w, cx, |m| set(m, value));
+                        },
+                    )
                     .checked(value == now)
                 })
                 .collect()
@@ -1643,11 +1753,11 @@ impl Events for MontageEditor {
 impl Studio for MontageEditor {
     type Model = MontageModel;
     const KIND: Kind = Kind {
-        title: "Montage",
+        title: "SkeletalEditor.Montage.Montage",
         icon: IconName::MultiWindow,
-        left: "Sections",
-        center: "Viewport",
-        bottom: Some(("Timeline", 262.0)),
+        left: "SkeletalEditor.Montage.Sections",
+        center: "SkeletalEditor.Montage.Viewport",
+        bottom: Some(("SkeletalEditor.Montage.Timeline", 262.0)),
         assets: true,
     };
 
@@ -1722,12 +1832,15 @@ impl Studio for MontageEditor {
             .child(
                 Button::new("section-add")
                     .icon(IconName::Plus)
-                    .label("Section at playhead")
+                    .label(t!("SkeletalEditor.Montage.SectionAtPlayhead").to_string())
                     .outline()
                     .small()
                     .on_click(cx.listener(|e, _, w, cx| e.cut_section(w, cx))),
             )
-            .child(ui.note("Gameplay can jump to a section by name at any time.", cx))
+            .child(ui.note(
+                t!("SkeletalEditor.Montage.GameplayCanJumpToASection").to_string(),
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -1766,16 +1879,16 @@ impl Studio for MontageEditor {
             tool(
                 "split",
                 IconName::Scissor,
-                "Split the clips under the playhead (S)",
+                t!("SkeletalEditor.Montage.SplitTheClipsUnderThePlayhead").to_string(),
                 cx,
                 |e, w, cx| e.split(w, cx),
             )
-            .label("Split")
+            .label(t!("SkeletalEditor.Montage.Split").to_string())
             .into_any_element(),
             tool(
                 "snap",
                 IconName::Magnet,
-                "Snap to frames and edges",
+                t!("SkeletalEditor.Montage.SnapToFramesAndEdges").to_string(),
                 cx,
                 |e, _, _| e.lanes.snap ^= true,
             )
@@ -1785,16 +1898,16 @@ impl Studio for MontageEditor {
             tool(
                 "track",
                 IconName::Plus,
-                "Add a slot track",
+                t!("SkeletalEditor.Montage.AddASlotTrack").to_string(),
                 cx,
                 |e, w, cx| e.add_track(w, cx),
             )
-            .label("Track")
+            .label(t!("SkeletalEditor.Montage.Track").to_string())
             .into_any_element(),
             tool(
                 "fit",
                 IconName::ScaleFrameEnlarge,
-                "Fit the whole montage",
+                t!("SkeletalEditor.Montage.FitTheWholeMontage").to_string(),
                 cx,
                 |e, _, _| e.lanes.fit(),
             )
@@ -1837,35 +1950,63 @@ impl Studio for MontageEditor {
     }
 
     fn menu(&self, menu: PopupMenu, me: WeakEntity<Self>) -> PopupMenu {
-        menu.item(entry(&me, "Split at the playhead", |e, w, cx| {
-            e.split(w, cx)
-        }))
-        .item(entry(&me, "Delete", |e, w, cx| e.delete(w, cx)))
-        .separator()
-        .item(entry(&me, "Add slot track", |e, w, cx| e.add_track(w, cx)))
-        .item(entry(&me, "Section at the playhead", |e, w, cx| {
-            e.cut_section(w, cx)
-        }))
-        .item(entry(&me, "Add notify at the playhead", |e, w, cx| {
-            events::add(e, false, e.shell.clock.t, w, cx)
-        }))
+        menu.item(entry(
+            &me,
+            t!("SkeletalEditor.Montage.SplitAtThePlayhead").to_string(),
+            |e, w, cx| e.split(w, cx),
+        ))
         .item(entry(
             &me,
-            "Add notify state at the playhead",
+            t!("SkeletalEditor.Montage.Delete").to_string(),
+            |e, w, cx| e.delete(w, cx),
+        ))
+        .separator()
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Montage.AddSlotTrack").to_string(),
+            |e, w, cx| e.add_track(w, cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Montage.SectionAtThePlayhead").to_string(),
+            |e, w, cx| e.cut_section(w, cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Montage.AddNotifyAtThePlayhead").to_string(),
+            |e, w, cx| events::add(e, false, e.shell.clock.t, w, cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Montage.AddNotifyStateAtThePlayhead").to_string(),
             |e, w, cx| events::add(e, true, e.shell.clock.t, w, cx),
         ))
         .separator()
-        .item(entry(&me, "Montage settings", |e, _, _| {
-            e.select(AnimSelection::None)
-        }))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Montage.MontageSettings").to_string(),
+            |e, _, _| e.select(AnimSelection::None),
+        ))
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
         vec![
-            ("Drag clip edge", "trim"),
-            ("S", "split at playhead"),
-            ("Drag from Assets", "add a clip"),
-            ("Double-click lane", "add event"),
+            (
+                "SkeletalEditor.Montage.DragClipEdge",
+                "SkeletalEditor.Montage.Trim2",
+            ),
+            (
+                "SkeletalEditor.Montage.S",
+                "SkeletalEditor.Montage.SplitAtPlayhead",
+            ),
+            (
+                "SkeletalEditor.Montage.DragFromAssets",
+                "SkeletalEditor.Montage.AddAClip",
+            ),
+            (
+                "SkeletalEditor.Montage.DoubleClickLane",
+                "SkeletalEditor.Montage.AddEvent",
+            ),
         ]
     }
 
@@ -1891,7 +2032,9 @@ impl Studio for MontageEditor {
                     m.delete_section(&id);
                 }
                 AnimSelection::Notify { id } | AnimSelection::NotifyState { id } => {
-                    m.notify_edit("Delete event", None, |v, _| (v.delete(&id), ()));
+                    m.notify_edit(&t!("SkeletalEditor.Montage.DeleteEvent"), None, |v, _| {
+                        (v.delete(&id), ())
+                    });
                 }
                 _ => {}
             }

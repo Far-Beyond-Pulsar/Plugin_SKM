@@ -5,6 +5,7 @@
 //! reports. Nothing here is written to the asset, and scrubbing uses the
 //! runtime's `Scrub` mode so no gameplay events are produced.
 
+use rust_i18n::t;
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -195,14 +196,14 @@ impl GraphPreview {
             .map(|s| s.as_str().to_string())
             .ok_or_else(|| {
                 vec![
-                    Diagnostic::error("preview.no_skeleton", "The graph has no skeleton")
-                        .repair("Pick the graph's skeleton"),
+                    Diagnostic::error("preview.no_skeleton", t!("SkeletalEditor.GraphPreview.TheGraphHasNoSkeleton").to_string())
+                        .repair(t!("SkeletalEditor.GraphPreview.PickTheGraphSSkeleton").to_string()),
                 ]
             })?;
         source.skeleton(&skeleton_id).ok_or_else(|| {
             vec![Diagnostic::error(
                 "preview.skeleton_unavailable",
-                "The graph's skeleton could not be loaded",
+                t!("SkeletalEditor.GraphPreview.TheGraphSSkeletonCouldNot").to_string(),
             )]
         })?;
         let output = compile_graph(asset, source);
@@ -228,7 +229,13 @@ impl GraphPreview {
             .parameters()
             .find(|p| p.0 == name)
             .map(|p| p.1)
-            .ok_or_else(|| format!("no parameter named {name}"))?;
+            .ok_or_else(|| {
+                t!(
+                    "SkeletalEditor.GraphPreview.NoParameterNamedName",
+                    name = name
+                )
+                .to_string()
+            })?;
         let bad = || format!("{name} is a {ty:?}");
         let runtime = match ty {
             ParamType::Float => RuntimeValue::Float(value.as_f64().ok_or_else(bad)? as f32),

@@ -6,6 +6,7 @@ use graphy_blueprint::NodeInstance;
 use pulsar_reflection::{
     AnimationSequenceAssetKind, AssetKind, AssetRef, BlendSpaceAssetKind, SkeletonAssetKind,
 };
+use rust_i18n::t;
 use serde_json::{json, Value};
 use skeletal_assets::anim_graph::catalogue::{node_def, GraphKind, ParamType, PropDef, PropKind};
 use skeletal_assets::anim_graph::rule::{RuleSource, SimpleRule, COMPARISONS};
@@ -31,21 +32,27 @@ fn sentence(name: &str) -> String {
 }
 
 const CURVES: [(&str, &str); 4] = [
-    ("ease_in_out", "Ease in and out"),
-    ("ease_in", "Ease in"),
-    ("ease_out", "Ease out"),
-    ("linear", "Linear"),
+    ("ease_in_out", "SkeletalEditor.GraphProperties.EaseInAndOut"),
+    ("ease_in", "SkeletalEditor.GraphProperties.EaseIn"),
+    ("ease_out", "SkeletalEditor.GraphProperties.EaseOut"),
+    ("linear", "SkeletalEditor.GraphProperties.Linear"),
 ];
 const INTERRUPTS: [(&str, &str); 4] = [
-    ("none", "Nothing"),
-    ("source", "Exits of the old state"),
-    ("target", "Exits of the new state"),
-    ("both", "Either"),
+    ("none", "SkeletalEditor.GraphProperties.Nothing"),
+    (
+        "source",
+        "SkeletalEditor.GraphProperties.ExitsOfTheOldState",
+    ),
+    (
+        "target",
+        "SkeletalEditor.GraphProperties.ExitsOfTheNewState",
+    ),
+    ("both", "SkeletalEditor.GraphProperties.Either"),
 ];
 const LOOPS: [(&str, &str); 3] = [
-    ("loop", "Always"),
-    ("once", "Play once"),
-    ("inherit", "As the asset says"),
+    ("loop", "SkeletalEditor.GraphProperties.Always"),
+    ("once", "SkeletalEditor.GraphProperties.PlayOnce"),
+    ("inherit", "SkeletalEditor.GraphProperties.AsTheAssetSays"),
 ];
 
 impl GraphEditor {
@@ -103,7 +110,10 @@ impl GraphEditor {
             .and_then(Value::as_str)
             .unwrap_or(options[0].0)
             .to_string();
-        let label = options.iter().find(|o| o.0 == now).map_or("", |o| o.1);
+        let label = options
+            .iter()
+            .find(|o| o.0 == now)
+            .map_or_else(String::new, |o| t!(o.1).to_string());
         let id = node.id.clone();
         ui.choice(
             &format!("prop-{prop}"),
@@ -113,7 +123,7 @@ impl GraphEditor {
                     .iter()
                     .map(|&(value, label)| {
                         let id = id.clone();
-                        Item::new(label, move |e: &mut Self, w, cx| {
+                        Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
                             e.set(&id, prop, json!(value), w, cx)
                         })
                         .checked(value == now)
@@ -150,7 +160,7 @@ impl GraphEditor {
     fn open_button(
         &self,
         key: &'static str,
-        label: &'static str,
+        label: String,
         node: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -184,17 +194,22 @@ impl GraphEditor {
                 self.model.node_name(g, &t.from),
                 self.model.node_name(g, &t.to)
             ),
-            None => "Loose transition".into(),
+            None => t!("SkeletalEditor.GraphProperties.LooseTransition").to_string(),
         };
         let mut out = vec![ui.heading(
             IconName::ArrowRight,
             title,
-            "Transition",
+            t!("SkeletalEditor.GraphProperties.Transition").to_string(),
             vec![ui.trash(cx)],
             cx,
         )];
         out.extend(self.warnings(&node.id, cx));
-        out.push(ui.section("When", None, self.rule_rows(&node.id, ui, cx), cx));
+        out.push(ui.section(
+            t!("SkeletalEditor.GraphProperties.When").to_string(),
+            None,
+            self.rule_rows(&node.id, ui, cx),
+            cx,
+        ));
         let number = |key: &str| {
             node.properties
                 .get(key)
@@ -218,23 +233,27 @@ impl GraphEditor {
             cx,
         );
         out.push(ui.section(
-            "Blend",
+            t!("SkeletalEditor.GraphProperties.Blend").to_string(),
             None,
             vec![
-                ui.row("Duration", vec![duration], cx),
                 ui.row(
-                    "Curve",
+                    &t!("SkeletalEditor.GraphProperties.Duration"),
+                    vec![duration],
+                    cx,
+                ),
+                ui.row(
+                    &t!("SkeletalEditor.GraphProperties.Curve"),
                     vec![self.one_of(node, "curve", &CURVES, ui, cx)],
                     cx,
                 ),
                 ui.row(
-                    "Interrupted by",
+                    &t!("SkeletalEditor.GraphProperties.InterruptedBy"),
                     vec![self.one_of(node, "interrupt", &INTERRUPTS, ui, cx)],
                     cx,
                 ),
-                ui.row("Order", vec![order], cx),
+                ui.row(&t!("SkeletalEditor.GraphProperties.Order"), vec![order], cx),
                 ui.note(
-                    "When several rules are true, the lowest order goes first.",
+                    t!("SkeletalEditor.GraphProperties.WhenSeveralRulesAreTrueThe").to_string(),
                     cx,
                 ),
             ],
@@ -253,12 +272,20 @@ impl GraphEditor {
             .model
             .rule_graph(transition)
             .map(|g| (g, SimpleRule::read(g)));
-        let open = self.open_button("rule-open", "Open as a graph", transition, cx);
+        let open = self.open_button(
+            "rule-open",
+            t!("SkeletalEditor.GraphProperties.OpenAsAGraph").to_string(),
+            transition,
+            cx,
+        );
         let rule = match rule {
             Some((_, Some(rule))) => Some(rule),
             Some((g, None)) if !skeletal_assets::anim_graph::rule::is_empty(g) => {
                 return vec![
-                    ui.note("A rule graph decides this.", cx),
+                    ui.note(
+                        t!("SkeletalEditor.GraphProperties.ARuleGraphDecidesThis").to_string(),
+                        cx,
+                    ),
                     ui.row("", vec![open], cx),
                 ];
             }
@@ -269,14 +296,15 @@ impl GraphEditor {
         });
         let name = |s: &RuleSource| match s {
             RuleSource::Parameter(name) => name.clone(),
-            RuleSource::StateTime => "Time in state".to_string(),
-            RuleSource::TimeLeft => "Time left in clip".to_string(),
-            RuleSource::Finished => "Clip finished".to_string(),
+            RuleSource::StateTime => t!("SkeletalEditor.GraphProperties.TimeInState").to_string(),
+            RuleSource::TimeLeft => t!("SkeletalEditor.GraphProperties.TimeLeftInClip").to_string(),
+            RuleSource::Finished => t!("SkeletalEditor.GraphProperties.ClipFinished").to_string(),
         };
         let (id, now) = (transition.to_string(), source.clone());
-        let label = source
-            .as_ref()
-            .map_or("Pick what decides".to_string(), name);
+        let label = source.as_ref().map_or(
+            t!("SkeletalEditor.GraphProperties.PickWhatDecides").to_string(),
+            name,
+        );
         let what = ui.choice(
             "rule-source",
             label,
@@ -311,7 +339,7 @@ impl GraphEditor {
             },
             cx,
         );
-        let mut rows = vec![ui.row("Look at", vec![what], cx)];
+        let mut rows = vec![ui.row(&t!("SkeletalEditor.GraphProperties.LookAt"), vec![what], cx)];
         match rule {
             Some(SimpleRule::Compare { source, op, value }) => {
                 let sign = COMPARISONS.iter().find(|c| c.0 == op).map_or("", |c| c.2);
@@ -366,32 +394,43 @@ impl GraphEditor {
                     },
                     cx,
                 );
-                rows.push(ui.row("Is", vec![compare, value], cx));
+                rows.push(ui.row(
+                    &t!("SkeletalEditor.GraphProperties.Is"),
+                    vec![compare, value],
+                    cx,
+                ));
             }
             Some(SimpleRule::Flag { source, on }) => {
                 let id = transition.to_string();
                 let is = ui.choice(
                     "rule-on",
-                    if on { "On" } else { "Off" },
+                    if on {
+                        t!("SkeletalEditor.GraphProperties.On").to_string()
+                    } else {
+                        t!("SkeletalEditor.GraphProperties.Off").to_string()
+                    },
                     move |_, _| {
-                        [("On", true), ("Off", false)]
-                            .into_iter()
-                            .map(|(label, to)| {
-                                let (id, source) = (id.clone(), source.clone());
-                                Item::new(label, move |e: &mut Self, w, cx| {
-                                    let rule = SimpleRule::Flag {
-                                        source: source.clone(),
-                                        on: to,
-                                    };
-                                    edit(e, w, cx, |m| m.set_rule(&id, &rule));
-                                })
-                                .checked(on == to)
+                        [
+                            ("SkeletalEditor.GraphProperties.On", true),
+                            ("SkeletalEditor.GraphProperties.Off", false),
+                        ]
+                        .into_iter()
+                        .map(|(label, to)| {
+                            let (id, source) = (id.clone(), source.clone());
+                            Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
+                                let rule = SimpleRule::Flag {
+                                    source: source.clone(),
+                                    on: to,
+                                };
+                                edit(e, w, cx, |m| m.set_rule(&id, &rule));
                             })
-                            .collect()
+                            .checked(on == to)
+                        })
+                        .collect()
                     },
                     cx,
                 );
-                rows.push(ui.row("Is", vec![is], cx));
+                rows.push(ui.row(&t!("SkeletalEditor.GraphProperties.Is"), vec![is], cx));
             }
             None => {}
         }
@@ -412,7 +451,7 @@ impl GraphEditor {
         let rename = ui.text(
             "state-name",
             &name,
-            "Name",
+            &t!("SkeletalEditor.GraphProperties.Name"),
             move |e, v, w, cx| {
                 if !v.trim().is_empty() {
                     e.set(&id, "name", json!(v.trim()), w, cx);
@@ -423,8 +462,10 @@ impl GraphEditor {
         let plays = self.model.plays(&node.id);
         let skeleton = Studio::skeleton(self);
         let label = match &plays {
-            Plays::Graph => "Its own graph".to_string(),
-            Plays::Nothing | Plays::Asset { id: None, .. } => "Nothing yet".to_string(),
+            Plays::Graph => t!("SkeletalEditor.GraphProperties.ItsOwnGraph").to_string(),
+            Plays::Nothing | Plays::Asset { id: None, .. } => {
+                t!("SkeletalEditor.GraphProperties.NothingYet").to_string()
+            }
             Plays::Asset {
                 kind,
                 id: Some(asset),
@@ -433,7 +474,7 @@ impl GraphEditor {
                 use crate::anim_editors::refs::RefStatus;
                 match self.shell.status_of(kind, Some(asset), skeleton.as_deref()) {
                     RefStatus::Ok { name } | RefStatus::Incompatible { name, .. } => name,
-                    _ => "Missing asset".into(),
+                    _ => t!("SkeletalEditor.GraphProperties.MissingAsset").to_string(),
                 }
             }
         };
@@ -475,9 +516,15 @@ impl GraphEditor {
         {
             shown.push(self.open_asset_button("state-open", kind, asset.clone(), cx));
         }
-        let mut rows = vec![ui.row("Name", vec![rename], cx), ui.row("Plays", shown, cx)];
+        let mut rows = vec![
+            ui.row(&t!("SkeletalEditor.GraphProperties.Name"), vec![rename], cx),
+            ui.row(&t!("SkeletalEditor.GraphProperties.Plays"), shown, cx),
+        ];
         if let Plays::Asset { looping, .. } = &plays {
-            let label = LOOPS.iter().find(|l| l.0 == looping).map_or("", |l| l.1);
+            let label = LOOPS
+                .iter()
+                .find(|l| l.0 == looping)
+                .map_or_else(String::new, |l| t!(l.1).to_string());
             let (id, now) = (node.id.clone(), looping.clone());
             let repeat = ui.choice(
                 "state-loop",
@@ -487,7 +534,7 @@ impl GraphEditor {
                         .iter()
                         .map(|&(value, label)| {
                             let id = id.clone();
-                            Item::new(label, move |e: &mut Self, w, cx| {
+                            Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
                                 edit(e, w, cx, |m| m.set_state_loop(&id, value));
                             })
                             .checked(value == now)
@@ -496,7 +543,7 @@ impl GraphEditor {
                 },
                 cx,
             );
-            rows.push(ui.row("Loop", vec![repeat], cx));
+            rows.push(ui.row(&t!("SkeletalEditor.GraphProperties.Loop"), vec![repeat], cx));
         }
         let first = self.model.entry_state().as_ref() == Some(&node.id);
         let id = node.id.clone();
@@ -504,7 +551,10 @@ impl GraphEditor {
             if on {
                 edit(e, w, cx, |m| m.set_default_state(&id));
             } else {
-                e.shell.status = Some("Make another state the entry instead.".into());
+                e.shell.status = Some(
+                    t!("SkeletalEditor.GraphProperties.MakeAnotherStateTheEntryInstead")
+                        .to_string(),
+                );
                 cx.notify();
             }
         });
@@ -517,16 +567,40 @@ impl GraphEditor {
         let again = ui.switch("state-reset", again, move |e, on, w, cx| {
             e.set(&id, "reset_on_entry", json!(on), w, cx)
         });
-        rows.push(ui.row("Entry state", vec![entry], cx));
-        rows.push(ui.row("Start over", vec![again], cx));
         rows.push(ui.row(
-            "",
-            vec![self.open_button("state-graph", "Open pose graph", &node.id, cx)],
+            &t!("SkeletalEditor.GraphProperties.EntryState"),
+            vec![entry],
             cx,
         ));
-        let mut out = vec![ui.heading(IconName::Square, name, "State", vec![ui.trash(cx)], cx)];
+        rows.push(ui.row(
+            &t!("SkeletalEditor.GraphProperties.StartOver"),
+            vec![again],
+            cx,
+        ));
+        rows.push(ui.row(
+            "",
+            vec![self.open_button(
+                "state-graph",
+                t!("SkeletalEditor.GraphProperties.OpenPoseGraph").to_string(),
+                &node.id,
+                cx,
+            )],
+            cx,
+        ));
+        let mut out = vec![ui.heading(
+            IconName::Square,
+            name,
+            t!("SkeletalEditor.GraphProperties.State").to_string(),
+            vec![ui.trash(cx)],
+            cx,
+        )];
         out.extend(self.warnings(&node.id, cx));
-        out.push(ui.section("State", None, rows, cx));
+        out.push(ui.section(
+            t!("SkeletalEditor.GraphProperties.State").to_string(),
+            None,
+            rows,
+            cx,
+        ));
         let mut exits: Vec<AnyElement> = self
             .model
             .leaving(&node.id)
@@ -541,11 +615,16 @@ impl GraphEditor {
             .collect();
         if exits.is_empty() {
             exits.push(ui.note(
-                "Nothing leaves this state. Drag its border to another state.",
+                t!("SkeletalEditor.GraphProperties.NothingLeavesThisStateDragIts").to_string(),
                 cx,
             ));
         }
-        out.push(ui.section("Leaves to", None, exits, cx));
+        out.push(ui.section(
+            t!("SkeletalEditor.GraphProperties.LeavesTo").to_string(),
+            None,
+            exits,
+            cx,
+        ));
         out
     }
 
@@ -595,7 +674,7 @@ impl GraphEditor {
             .icon(IconName::OpenInWindow)
             .ghost()
             .xsmall()
-            .tooltip("Open")
+            .tooltip(t!("SkeletalEditor.GraphProperties.Open").to_string())
             .on_click(cx.listener(move |e, _, w, cx| {
                 if let Some(path) = ProjectRefIndex::new(&e.shell.root).locate_path(kind, &id) {
                     open_asset(path, w, cx);
@@ -619,7 +698,7 @@ impl GraphEditor {
         let rename = ui.text(
             "parameter-name",
             name,
-            "Name",
+            &t!("SkeletalEditor.GraphProperties.Name"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| m.rename_parameter(&old, &v));
                 if let Some(value) = e.values.remove(&old) {
@@ -679,8 +758,12 @@ impl GraphEditor {
             ),
         };
         let mut rows = vec![
-            ui.row("Name", vec![rename], cx),
-            ui.row("Default", vec![start], cx),
+            ui.row(&t!("SkeletalEditor.GraphProperties.Name"), vec![rename], cx),
+            ui.row(
+                &t!("SkeletalEditor.GraphProperties.Default"),
+                vec![start],
+                cx,
+            ),
         ];
         if matches!(p.ty, ParamType::Float | ParamType::Int) {
             let ends = [0, 1].map(|i| {
@@ -697,23 +780,33 @@ impl GraphEditor {
                     cx,
                 )
             });
-            rows.push(ui.row("Slider range", ends.into(), cx));
+            rows.push(ui.row(
+                &t!("SkeletalEditor.GraphProperties.SliderRange"),
+                ends.into(),
+                cx,
+            ));
         }
         if p.ty == ParamType::Float {
             let options = [
-                (None, "Scripts"),
-                (Some(Motion::Speed), "How fast it moves (cm/s)"),
-                (Some(Motion::Direction), "Which way it moves (degrees)"),
+                (None, "SkeletalEditor.GraphProperties.Scripts"),
+                (
+                    Some(Motion::Speed),
+                    "SkeletalEditor.GraphProperties.HowFastItMovesCmS",
+                ),
+                (
+                    Some(Motion::Direction),
+                    "SkeletalEditor.GraphProperties.WhichWayItMovesDegrees",
+                ),
             ];
             let (name, now) = (name.to_string(), p.follows);
             let label = options.iter().find(|(follows, _)| *follows == now);
             let source = ui.choice(
                 "parameter-follows",
-                label.map_or("", |(_, label)| label),
+                label.map_or_else(String::new, |(_, label)| t!(*label).to_string()),
                 move |_, _| {
                     let item = |&(follows, label): &(Option<Motion>, &'static str)| {
                         let name = name.clone();
-                        Item::new(label, move |e: &mut Self, w, cx| {
+                        Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
                             edit(e, w, cx, |m| {
                                 m.set_parameter_follows(&name, follows);
                                 Ok(())
@@ -725,13 +818,17 @@ impl GraphEditor {
                 },
                 cx,
             );
-            rows.push(ui.row("Filled by", vec![source], cx));
+            rows.push(ui.row(
+                &t!("SkeletalEditor.GraphProperties.FilledBy"),
+                vec![source],
+                cx,
+            ));
         }
         let about = name.to_string();
         let note = ui.text(
             "parameter-note",
             &p.description,
-            "What it means",
+            &t!("SkeletalEditor.GraphProperties.WhatItMeans"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| {
                     m.set_parameter_note(&about, &v);
@@ -740,12 +837,12 @@ impl GraphEditor {
             },
             cx,
         );
-        rows.push(ui.row("Note", vec![note], cx));
+        rows.push(ui.row(&t!("SkeletalEditor.GraphProperties.Note"), vec![note], cx));
         let kind = match p.ty {
-            ParamType::Bool => "Parameter, on or off",
-            ParamType::Float => "Parameter, number",
-            ParamType::Int => "Parameter, whole number",
-            ParamType::Vector => "Parameter, vector",
+            ParamType::Bool => t!("SkeletalEditor.GraphProperties.ParameterOnOrOff").to_string(),
+            ParamType::Float => t!("SkeletalEditor.GraphProperties.ParameterNumber").to_string(),
+            ParamType::Int => t!("SkeletalEditor.GraphProperties.ParameterWholeNumber").to_string(),
+            ParamType::Vector => t!("SkeletalEditor.GraphProperties.ParameterVector").to_string(),
         };
         let mut uses: Vec<AnyElement> = self
             .model
@@ -754,7 +851,10 @@ impl GraphEditor {
             .map(|(graph, node)| self.use_row(graph, node, cx))
             .collect();
         if uses.is_empty() {
-            uses.push(ui.note("Nothing uses it yet.", cx));
+            uses.push(ui.note(
+                t!("SkeletalEditor.GraphProperties.NothingUsesItYet").to_string(),
+                cx,
+            ));
         }
         vec![
             ui.heading(
@@ -764,8 +864,18 @@ impl GraphEditor {
                 vec![ui.trash(cx)],
                 cx,
             ),
-            ui.section("Parameter", None, rows, cx),
-            ui.section("Used by", None, uses, cx),
+            ui.section(
+                t!("SkeletalEditor.GraphProperties.Parameter").to_string(),
+                None,
+                rows,
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.GraphProperties.UsedBy").to_string(),
+                None,
+                uses,
+                cx,
+            ),
         ]
     }
 
@@ -779,15 +889,21 @@ impl GraphEditor {
             if let (Some(sub), Some((parent, arrow))) = (sub, owner) {
                 if sub.kind == GraphKind::TransitionRule {
                     let text = SimpleRule::read(&sub.graph).map_or(sub.name.clone(), |r| r.text());
-                    return self.link_row(key, text, "Transition".into(), cx, move |e, w, cx| {
-                        e.go(parent.clone(), w, cx);
-                        e.pick(&arrow, cx);
-                    });
+                    return self.link_row(
+                        key,
+                        text,
+                        t!("SkeletalEditor.GraphProperties.Transition").to_string(),
+                        cx,
+                        move |e, w, cx| {
+                            e.go(parent.clone(), w, cx);
+                            e.pick(&arrow, cx);
+                        },
+                    );
                 }
                 return self.link_row(
                     key,
                     sub.name.clone(),
-                    "Graph".into(),
+                    t!("SkeletalEditor.GraphProperties.Graph").to_string(),
                     cx,
                     move |e, w, cx| {
                         e.go(graph.clone(), w, cx);
@@ -798,7 +914,7 @@ impl GraphEditor {
         }
         self.link_row(
             key,
-            "Main graph".into(),
+            t!("SkeletalEditor.GraphProperties.MainGraph").to_string(),
             String::new(),
             cx,
             move |e, w, cx| {
@@ -862,7 +978,12 @@ impl GraphEditor {
             .map(|p| self.property(node, p, ui, cx))
             .collect();
         if !rows.is_empty() {
-            out.push(ui.section("Node", None, rows, cx));
+            out.push(ui.section(
+                t!("SkeletalEditor.GraphProperties.Node").to_string(),
+                None,
+                rows,
+                cx,
+            ));
         }
         if def
             .props
@@ -890,7 +1011,7 @@ impl GraphEditor {
             let text = div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("From its wire");
+                .child(t!("SkeletalEditor.GraphProperties.FromItsWire").to_string());
             return ui.row(&label, vec![text.into_any_element()], cx);
         }
         let (id, name) = (node.id.clone(), p.name);
@@ -949,7 +1070,7 @@ impl GraphEditor {
             PropKind::Parameter(_) => self.pick_one(
                 &key,
                 text,
-                "Pick a parameter",
+                t!("SkeletalEditor.GraphProperties.PickAParameter").to_string(),
                 ui,
                 cx,
                 move |e, v, w, cx| e.set(&id, name, json!(v), w, cx),
@@ -965,7 +1086,7 @@ impl GraphEditor {
             PropKind::Bone => self.pick_one(
                 &key,
                 text,
-                "Pick a bone",
+                t!("SkeletalEditor.GraphProperties.PickABone").to_string(),
                 ui,
                 cx,
                 move |e, v, w, cx| e.set(&id, name, json!(v), w, cx),
@@ -996,7 +1117,12 @@ impl GraphEditor {
                     cx,
                 );
             }
-            PropKind::SubGraph(_) => self.open_button("prop-graph", "Open", &node.id, cx),
+            PropKind::SubGraph(_) => self.open_button(
+                "prop-graph",
+                t!("SkeletalEditor.GraphProperties.Open").to_string(),
+                &node.id,
+                cx,
+            ),
             PropKind::Vector => self.vector(&key, &value, ui, cx, move |e, v, w, cx| {
                 e.set(&id, name, v, w, cx)
             }),
@@ -1006,7 +1132,7 @@ impl GraphEditor {
                 ui.text(
                     &key,
                     &list.join(", "),
-                    "Names, with commas",
+                    &t!("SkeletalEditor.GraphProperties.NamesWithCommas"),
                     move |e, v, w, cx| {
                         let list: Vec<&str> = v
                             .split(',')
@@ -1021,7 +1147,7 @@ impl GraphEditor {
             _ => ui.text(
                 &key,
                 text.as_deref().unwrap_or(""),
-                "None",
+                &t!("SkeletalEditor.GraphProperties.None"),
                 move |e, v, w, cx| e.set(&id, name, json!(v.trim()), w, cx),
                 cx,
             ),
@@ -1034,7 +1160,7 @@ impl GraphEditor {
         &self,
         key: &str,
         current: Option<String>,
-        empty: &'static str,
+        empty: String,
         ui: &Ui<Self>,
         cx: &mut Context<Self>,
         set: impl Fn(&mut Self, &str, &mut Window, &mut Context<Self>) + Clone + 'static,
@@ -1069,7 +1195,7 @@ impl GraphEditor {
         let name = ui.text(
             "graph-name",
             &a.name,
-            "Name",
+            &t!("SkeletalEditor.GraphProperties.Name"),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
                     m.rename(&v);
@@ -1090,9 +1216,10 @@ impl GraphEditor {
             &status,
             |e, id, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.doc.apply("Set skeleton", |a| {
-                        a.skeleton = id.as_deref().and_then(AssetRef::parse)
-                    });
+                    m.doc
+                        .apply(&t!("SkeletalEditor.GraphProperties.SetSkeleton"), |a| {
+                            a.skeleton = id.as_deref().and_then(AssetRef::parse)
+                        });
                     Ok(())
                 });
                 e.masks_changed();
@@ -1103,21 +1230,25 @@ impl GraphEditor {
             ui.heading(
                 IconName::GitBranch,
                 title,
-                "Animation graph",
+                t!("SkeletalEditor.GraphProperties.AnimationGraph").to_string(),
                 Vec::new(),
                 cx,
             ),
             ui.section(
-                "Graph",
+                t!("SkeletalEditor.GraphProperties.Graph").to_string(),
                 None,
                 vec![
-                    ui.row("Name", vec![name], cx),
-                    ui.row("Skeleton", vec![skeleton], cx),
+                    ui.row(&t!("SkeletalEditor.GraphProperties.Name"), vec![name], cx),
+                    ui.row(
+                        &t!("SkeletalEditor.GraphProperties.Skeleton"),
+                        vec![skeleton],
+                        cx,
+                    ),
                 ],
                 cx,
             ),
             ui.section(
-                "Now playing",
+                t!("SkeletalEditor.GraphProperties.NowPlaying").to_string(),
                 None,
                 vec![self.playing.clone().into_any_element()],
                 cx,

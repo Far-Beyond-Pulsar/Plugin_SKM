@@ -12,6 +12,7 @@
 //! | Alt+right drag, wheel        | Zoom                                |
 //! | Click, double-click a bone   | Select, frame                       |
 
+use rust_i18n::t;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -783,7 +784,7 @@ impl<E: 'static> Stage<E> {
             .unwrap_or_default();
         let toggle = |id: &'static str,
                       icon: IconName,
-                      tip: &'static str,
+                      tip: String,
                       on: bool,
                       flip: fn(&mut Self),
                       cx: &mut Context<Self>| {
@@ -839,7 +840,7 @@ impl<E: 'static> Stage<E> {
             .child(toggle(
                 "v-mesh",
                 IconName::User,
-                "Mesh",
+                t!("SkeletalEditor.Stage.Mesh").to_string(),
                 o.mesh,
                 |s| s.options.mesh ^= true,
                 cx,
@@ -847,7 +848,7 @@ impl<E: 'static> Stage<E> {
             .child(toggle(
                 "v-bones",
                 IconName::SelectPoint3d,
-                "Bones",
+                t!("SkeletalEditor.Stage.Bones").to_string(),
                 o.bones,
                 |s| s.options.bones ^= true,
                 cx,
@@ -855,7 +856,7 @@ impl<E: 'static> Stage<E> {
             .child(toggle(
                 "v-names",
                 IconName::Label,
-                "Bone names",
+                t!("SkeletalEditor.Stage.BoneNames").to_string(),
                 self.names,
                 |s| s.names ^= true,
                 cx,
@@ -863,7 +864,7 @@ impl<E: 'static> Stage<E> {
             .child(toggle(
                 "v-grid",
                 IconName::DotsGrid3x3,
-                "Ground grid",
+                t!("SkeletalEditor.Stage.GroundGrid").to_string(),
                 o.grid,
                 |s| s.options.grid ^= true,
                 cx,
@@ -872,7 +873,7 @@ impl<E: 'static> Stage<E> {
             .child(toggle(
                 "v-frame",
                 IconName::Maximize,
-                "Frame everything (F)",
+                t!("SkeletalEditor.Stage.FrameEverythingF").to_string(),
                 false,
                 |s| s.frame_all(),
                 cx,
