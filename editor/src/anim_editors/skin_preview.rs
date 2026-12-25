@@ -12,6 +12,7 @@
 //! The posed skeleton goes to the viewport's own scene builder and renderer,
 //! drawn offscreen, so the mesh is skinned exactly as in the Sequence editor.
 
+use rust_i18n::t;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -123,7 +124,7 @@ fn add(
         .collect();
     let lookup = |name: &str| params.iter().find(|p| p.0 == name).map(|p| p.1);
     let mut node = instantiate_node(id, ty, (x, 0.0), &lookup)
-        .ok_or_else(|| format!("unknown node type {ty}"))?;
+        .ok_or_else(|| t!("SkeletalEditor.SkinPreview.UnknownNodeTypeTy", ty = ty).to_string())?;
     for (key, value) in props {
         node.properties.insert((*key).to_string(), value.clone());
     }
@@ -239,7 +240,7 @@ impl MontagePreview {
         if asset.tracks.is_empty() {
             return Err(vec![Diagnostic::error(
                 "preview.no_tracks",
-                "The Montage has no track to play",
+                t!("SkeletalEditor.SkinPreview.TheMontageHasNoTrackTo").to_string(),
             )]);
         }
         CompiledMontage::compile(asset, &rig.runtime, &mut |id| {
@@ -478,7 +479,7 @@ pub fn load_rig(root: &Path, assets: &ProjectAssets, id: &str) -> Result<Rig, St
     use pulsar_reflection::{AssetKind, SkeletalMeshAssetKind};
     let skeleton = assets
         .skeleton(id)
-        .ok_or("The skeleton could not be loaded")?;
+        .ok_or(t!("SkeletalEditor.SkinPreview.TheSkeletonCouldNotBeLoaded").to_string())?;
     let index = ProjectRefIndex::new(root);
     let preferred = skeleton
         .preview_mesh

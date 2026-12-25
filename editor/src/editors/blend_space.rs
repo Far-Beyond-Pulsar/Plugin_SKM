@@ -1,5 +1,6 @@
 //! Blend Space: clips on a map. Move through it and watch the result beside it.
 
+use rust_i18n::t;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -228,7 +229,7 @@ impl BlendSpaceEditor {
         let mut scene = Scene {
             message: self.rig.message(),
             caption: match empty {
-                true => Some("Drag a clip from Assets onto the map.".into()),
+                true => Some(t!("SkeletalEditor.BlendSpace.DragAClipFromAssetsOnto").to_string()),
                 false => self.trouble.clone(),
             },
             ..Scene::default()
@@ -244,14 +245,16 @@ impl BlendSpaceEditor {
 
     fn name(&mut self, sequence: Option<&str>) -> SharedString {
         let Some(id) = sequence else {
-            return "No clip".into();
+            return t!("SkeletalEditor.BlendSpace.NoClip").to_string().into();
         };
         if let Some(name) = self.names.get(id) {
             return name.clone();
         }
         use skeletal_assets::runtime::graph::compile::AssetSource;
         let name = self.source.sequence(id).map(|a| a.clip.name.clone());
-        let name: SharedString = name.unwrap_or_else(|| "Missing clip".into()).into();
+        let name: SharedString = name
+            .unwrap_or_else(|| t!("SkeletalEditor.BlendSpace.MissingClip").to_string())
+            .into();
         self.names.insert(id.to_string(), name.clone());
         name
     }
@@ -476,7 +479,7 @@ impl BlendSpaceEditor {
             26.0,
             CursorStyle::OpenHand,
         );
-        p.tip("Drag to preview. Shift for fine steps");
+        p.tip(t!("SkeletalEditor.BlendSpace.DragToPreviewShiftForFine").to_string());
         p.ring(
             here,
             if hot { 10.0 } else { 8.5 },
@@ -586,26 +589,37 @@ impl BlendSpaceEditor {
             self.model.select_sample(&id);
             cx.notify();
             return menu
-                .item(entry(&me, "Move the puck here", |e, _, _| {
-                    let s = e.model.selected_sample().map(|s| (s.x, s.y.unwrap_or(0.0)));
-                    if let Some(at) = s {
-                        e.move_puck(at);
-                    }
-                }))
-                .item(entry(&me, "Open the sequence", |e, w, cx| {
-                    e.open_clip(w, cx)
-                }))
-                .item(entry(&me, "Delete", |e, w, cx| e.delete(w, cx)));
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.BlendSpace.MoveThePuckHere").to_string(),
+                    |e, _, _| {
+                        let s = e.model.selected_sample().map(|s| (s.x, s.y.unwrap_or(0.0)));
+                        if let Some(at) = s {
+                            e.move_puck(at);
+                        }
+                    },
+                ))
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.BlendSpace.OpenTheSequence").to_string(),
+                    |e, w, cx| e.open_clip(w, cx),
+                ))
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.BlendSpace.Delete").to_string(),
+                    |e, w, cx| e.delete(w, cx),
+                ));
         }
         let (x, y) = self.plot.input(e.at);
         for (id, name) in assets::sequences(self) {
             let me = me.clone();
             menu = menu.item(
-                ui::menu::PopupMenuItem::new(format!("Add {name} here")).on_click(
-                    move |_, window, cx| {
-                        let _ = me.update(cx, |e, cx| e.add(&id, (x, y), window, cx));
-                    },
-                ),
+                ui::menu::PopupMenuItem::new(
+                    t!("SkeletalEditor.BlendSpace.AddNameHere", name = name).to_string(),
+                )
+                .on_click(move |_, window, cx| {
+                    let _ = me.update(cx, |e, cx| e.add(&id, (x, y), window, cx));
+                }),
             );
         }
         menu
@@ -775,7 +789,7 @@ impl BlendSpaceEditor {
             },
             cx,
         );
-        let mut rows = vec![ui.row("Sequence", vec![clip], cx)];
+        let mut rows = vec![ui.row(&t!("SkeletalEditor.BlendSpace.Sequence"), vec![clip], cx)];
         let id = s.id.clone();
         let x = ui.slider(
             "sample-x",
@@ -822,11 +836,17 @@ impl BlendSpaceEditor {
         );
         let (id, now) = (s.id.clone(), s.looping);
         const LOOPS: [(&str, SampleLoop); 3] = [
-            ("As the player says", SampleLoop::Inherit),
-            ("Always", SampleLoop::Loop),
-            ("Play once", SampleLoop::Once),
+            (
+                "SkeletalEditor.BlendSpace.AsThePlayerSays",
+                SampleLoop::Inherit,
+            ),
+            ("SkeletalEditor.BlendSpace.Always", SampleLoop::Loop),
+            ("SkeletalEditor.BlendSpace.PlayOnce", SampleLoop::Once),
         ];
-        let label = LOOPS.iter().find(|l| l.1 == now).map_or("", |l| l.0);
+        let label = LOOPS
+            .iter()
+            .find(|l| l.1 == now)
+            .map_or_else(String::new, |l| t!(l.0).to_string());
         let looping = ui.choice(
             "sample-loop",
             label,
@@ -835,7 +855,7 @@ impl BlendSpaceEditor {
                     .iter()
                     .map(|&(label, value)| {
                         let id = id.clone();
-                        Item::new(label, move |e: &mut Self, w, cx| {
+                        Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
                             edit(e, w, cx, |m| {
                                 m.set_sample_loop(&id, value);
                                 Ok(())
@@ -847,16 +867,20 @@ impl BlendSpaceEditor {
             },
             cx,
         );
-        rows.push(ui.row("Speed", vec![speed], cx));
-        rows.push(ui.row("Phase offset", vec![phase], cx));
-        rows.push(ui.row("Loop", vec![looping], cx));
+        rows.push(ui.row(&t!("SkeletalEditor.BlendSpace.Speed"), vec![speed], cx));
+        rows.push(ui.row(
+            &t!("SkeletalEditor.BlendSpace.PhaseOffset"),
+            vec![phase],
+            cx,
+        ));
+        rows.push(ui.row(&t!("SkeletalEditor.BlendSpace.Loop"), vec![looping], cx));
         if a.sync.mode == SyncMode::Markers {
             let id = s.id.clone();
             let group = s.sync_group.clone().unwrap_or_default();
             let group = ui.text(
                 "sample-group",
                 &group,
-                "None",
+                &t!("SkeletalEditor.BlendSpace.None"),
                 move |e, v, w, cx| {
                     edit(e, w, cx, |m| {
                         m.set_sample_sync_group(&id, Some(v));
@@ -865,24 +889,29 @@ impl BlendSpaceEditor {
                 },
                 cx,
             );
-            rows.push(ui.row("Sync group", vec![group], cx));
+            rows.push(ui.row(&t!("SkeletalEditor.BlendSpace.SyncGroup"), vec![group], cx));
         }
         let open = Button::new("sample-open")
             .icon(IconName::OpenInWindow)
             .ghost()
             .xsmall()
-            .tooltip("Open the sequence")
+            .tooltip(t!("SkeletalEditor.BlendSpace.OpenTheSequence").to_string())
             .on_click(cx.listener(|e, _, w, cx| e.open_clip(w, cx)))
             .into_any_element();
         Some(vec![
             ui.heading(
                 IconName::Movie,
                 name,
-                "Sample",
+                t!("SkeletalEditor.BlendSpace.Sample").to_string(),
                 vec![open, ui.trash(cx)],
                 cx,
             ),
-            ui.section("Sample", None, rows, cx),
+            ui.section(
+                t!("SkeletalEditor.BlendSpace.Sample").to_string(),
+                None,
+                rows,
+                cx,
+            ),
         ])
     }
 
@@ -899,15 +928,15 @@ impl BlendSpaceEditor {
             &a.x_axis
         };
         let (side, key) = if vertical {
-            ("Vertical", "y")
+            (t!("SkeletalEditor.BlendSpace.Vertical").to_string(), "y")
         } else {
-            ("Horizontal", "x")
+            (t!("SkeletalEditor.BlendSpace.Horizontal").to_string(), "x")
         };
         let key = |field: &str| format!("axis-{key}-{field}");
         let name = ui.text(
             &key("name"),
             &axis.name,
-            "Name",
+            &t!("SkeletalEditor.BlendSpace.Name"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| m.set_axis(vertical, |a| a.name = v));
             },
@@ -946,21 +975,21 @@ impl BlendSpaceEditor {
         );
         let wraps = axis.edge == EdgePolicy::Wrap;
         let label = if wraps {
-            "Wrap around"
+            t!("SkeletalEditor.BlendSpace.WrapAround").to_string()
         } else {
-            "Stop at the edge"
+            t!("SkeletalEditor.BlendSpace.StopAtTheEdge").to_string()
         };
         let edge = ui.choice(
             &key("edge"),
             label,
             move |_, _| {
                 [
-                    ("Stop at the edge", EdgePolicy::Clamp),
-                    ("Wrap around", EdgePolicy::Wrap),
+                    ("SkeletalEditor.BlendSpace.StopAtTheEdge", EdgePolicy::Clamp),
+                    ("SkeletalEditor.BlendSpace.WrapAround", EdgePolicy::Wrap),
                 ]
                 .into_iter()
                 .map(|(label, edge)| {
-                    Item::new(label, move |e: &mut Self, w, cx| {
+                    Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
                         edit(e, w, cx, |m| m.set_axis(vertical, |a| a.edge = edge));
                     })
                     .checked(wraps == (edge == EdgePolicy::Wrap))
@@ -983,11 +1012,15 @@ impl BlendSpaceEditor {
             format!("{side}: {}", axis.name),
             None,
             vec![
-                ui.row("Name", vec![name], cx),
-                ui.row("Range", vec![low, high], cx),
-                ui.row("Grid", vec![grid], cx),
-                ui.row("Outside range", vec![edge], cx),
-                ui.row("Smoothing", vec![ease], cx),
+                ui.row(&t!("SkeletalEditor.BlendSpace.Name"), vec![name], cx),
+                ui.row(&t!("SkeletalEditor.BlendSpace.Range"), vec![low, high], cx),
+                ui.row(&t!("SkeletalEditor.BlendSpace.Grid"), vec![grid], cx),
+                ui.row(
+                    &t!("SkeletalEditor.BlendSpace.OutsideRange"),
+                    vec![edge],
+                    cx,
+                ),
+                ui.row(&t!("SkeletalEditor.BlendSpace.Smoothing"), vec![ease], cx),
             ],
             cx,
         ))
@@ -1015,7 +1048,7 @@ impl BlendSpaceEditor {
         let name = ui.text(
             "blend-name",
             &a.name,
-            "Name",
+            &t!("SkeletalEditor.BlendSpace.Name"),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
                     m.rename(&v);
@@ -1036,9 +1069,10 @@ impl BlendSpaceEditor {
             &status,
             |e, id, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.doc.apply("Set skeleton", |a| {
-                        a.skeleton = id.as_deref().and_then(AssetRef::parse);
-                    });
+                    m.doc
+                        .apply(&t!("SkeletalEditor.BlendSpace.SetSkeleton"), |a| {
+                            a.skeleton = id.as_deref().and_then(AssetRef::parse);
+                        });
                     Ok(())
                 });
             },
@@ -1046,11 +1080,14 @@ impl BlendSpaceEditor {
         );
         let mode = a.sync.mode;
         const MODES: [(&str, SyncMode); 3] = [
-            ("Do not match", SyncMode::None),
-            ("Cycle position", SyncMode::Phase),
-            ("Sync groups", SyncMode::Markers),
+            ("SkeletalEditor.BlendSpace.DoNotMatch", SyncMode::None),
+            ("SkeletalEditor.BlendSpace.CyclePosition", SyncMode::Phase),
+            ("SkeletalEditor.BlendSpace.SyncGroups", SyncMode::Markers),
         ];
-        let label = MODES.iter().find(|m| m.1 == mode).map_or("", |m| m.0);
+        let label = MODES
+            .iter()
+            .find(|m| m.1 == mode)
+            .map_or_else(String::new, |m| t!(m.0).to_string());
         let sync = ui.choice(
             "blend-sync",
             label,
@@ -1058,7 +1095,7 @@ impl BlendSpaceEditor {
                 MODES
                     .iter()
                     .map(|&(label, value)| {
-                        Item::new(label, move |e: &mut Self, w, cx| {
+                        Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
                             edit(e, w, cx, |m| {
                                 m.set_sync_mode(value);
                                 Ok(())
@@ -1070,57 +1107,84 @@ impl BlendSpaceEditor {
             },
             cx,
         );
-        let mut step = vec![ui.row("Match by", vec![sync], cx)];
+        let mut step = vec![ui.row(&t!("SkeletalEditor.BlendSpace.MatchBy"), vec![sync], cx)];
         if mode != SyncMode::None {
             let now = a.sync.leader.clone();
             let label = leaders.iter().find(|l| Some(&l.0) == now.as_ref());
-            let label = label.map_or("Shared by weight".to_string(), |l| l.1.clone());
+            let label = label.map_or(
+                t!("SkeletalEditor.BlendSpace.SharedByWeight").to_string(),
+                |l| l.1.clone(),
+            );
             let leader = ui.choice(
                 "blend-leader",
                 label,
                 move |_, _| {
-                    [(None, "Shared by weight".to_string())]
-                        .into_iter()
-                        .chain(leaders.iter().map(|l| (Some(l.0.clone()), l.1.clone())))
-                        .map(|(id, label)| {
-                            let on = id == now;
-                            Item::new(label, move |e: &mut Self, w, cx| {
-                                edit(e, w, cx, |m| m.set_sync_leader(id.clone()));
-                            })
-                            .checked(on)
+                    [(
+                        None,
+                        t!("SkeletalEditor.BlendSpace.SharedByWeight").to_string(),
+                    )]
+                    .into_iter()
+                    .chain(leaders.iter().map(|l| (Some(l.0.clone()), l.1.clone())))
+                    .map(|(id, label)| {
+                        let on = id == now;
+                        Item::new(label, move |e: &mut Self, w, cx| {
+                            edit(e, w, cx, |m| m.set_sync_leader(id.clone()));
                         })
-                        .collect()
+                        .checked(on)
+                    })
+                    .collect()
                 },
                 cx,
             );
-            step.push(ui.row("Cycle length", vec![leader], cx));
+            step.push(ui.row(
+                &t!("SkeletalEditor.BlendSpace.CycleLength"),
+                vec![leader],
+                cx,
+            ));
         }
         step.push(ui.note(
             match mode {
-                SyncMode::None => "Each clip runs on its own clock. Feet may cross.",
-                SyncMode::Phase => "All clips share one cycle, so feet land together.",
+                SyncMode::None => t!("SkeletalEditor.BlendSpace.EachClipRunsOnItsOwn").to_string(),
+                SyncMode::Phase => {
+                    t!("SkeletalEditor.BlendSpace.AllClipsShareOneCycleSo").to_string()
+                }
                 SyncMode::Markers => {
-                    "Clips with a sync group share one cycle. The others run on their own clock."
+                    t!("SkeletalEditor.BlendSpace.ClipsWithASyncGroupShare").to_string()
                 }
             },
             cx,
         ));
         let title = a.name.clone();
         let mut out = vec![
-            ui.heading(IconName::Group, title, "Blend space", Vec::new(), cx),
+            ui.heading(
+                IconName::Group,
+                title,
+                t!("SkeletalEditor.BlendSpace.BlendSpace").to_string(),
+                Vec::new(),
+                cx,
+            ),
             ui.section(
-                "Blend space",
+                t!("SkeletalEditor.BlendSpace.BlendSpace").to_string(),
                 None,
                 vec![
-                    ui.row("Name", vec![name], cx),
-                    ui.row("Skeleton", vec![skeleton], cx),
+                    ui.row(&t!("SkeletalEditor.BlendSpace.Name"), vec![name], cx),
+                    ui.row(
+                        &t!("SkeletalEditor.BlendSpace.Skeleton"),
+                        vec![skeleton],
+                        cx,
+                    ),
                 ],
                 cx,
             ),
         ];
         out.extend(self.axis_properties(false, ui, cx));
         out.extend(self.axis_properties(true, ui, cx));
-        out.push(ui.section("Keep clips in step", None, step, cx));
+        out.push(ui.section(
+            t!("SkeletalEditor.BlendSpace.KeepClipsInStep").to_string(),
+            None,
+            step,
+            cx,
+        ));
         out.push(used_by(self, ui, cx));
         out
     }
@@ -1155,15 +1219,15 @@ impl BlendSpaceEditor {
                 vec![
                     Choice {
                         icon: None,
-                        label: "1D",
-                        tip: "One axis",
+                        label: "1D".to_string(),
+                        tip: t!("SkeletalEditor.BlendSpace.OneAxis").to_string(),
                         on: !two,
                         run: |e: &mut Self, w, cx| set(e, false, w, cx),
                     },
                     Choice {
                         icon: None,
-                        label: "2D",
-                        tip: "Two axes",
+                        label: "2D".to_string(),
+                        tip: t!("SkeletalEditor.BlendSpace.TwoAxes").to_string(),
                         on: two,
                         run: |e, w, cx| set(e, true, w, cx),
                     },
@@ -1174,7 +1238,7 @@ impl BlendSpaceEditor {
                 tool(
                     "blend-snap",
                     IconName::Magnet,
-                    "Snap samples to the grid",
+                    t!("SkeletalEditor.BlendSpace.SnapSamplesToTheGrid").to_string(),
                     cx,
                     |e, _, _| e.model.snap_to_grid ^= true,
                 )
@@ -1185,14 +1249,14 @@ impl BlendSpaceEditor {
                 tool(
                     "blend-drive",
                     IconName::Running,
-                    "Sweep the puck around the map",
+                    t!("SkeletalEditor.BlendSpace.SweepThePuckAroundTheMap").to_string(),
                     cx,
                     |e, _, _| {
                         e.drive = if e.drive.is_some() { None } else { Some(0.0) };
                         e.shell.clock.playing |= e.drive.is_some();
                     },
                 )
-                .label("Auto-drive")
+                .label(t!("SkeletalEditor.BlendSpace.AutoDrive").to_string())
                 .selected(self.drive.is_some()),
             )
             .into_any_element()
@@ -1202,10 +1266,10 @@ impl BlendSpaceEditor {
 impl Studio for BlendSpaceEditor {
     type Model = BlendSpaceModel;
     const KIND: Kind = Kind {
-        title: "Blend Space",
+        title: "SkeletalEditor.BlendSpace.BlendSpace2",
         icon: IconName::Group,
-        left: "Samples",
-        center: "Map",
+        left: "SkeletalEditor.BlendSpace.Samples",
+        center: "SkeletalEditor.BlendSpace.Map",
         bottom: None,
         assets: true,
     };
@@ -1232,7 +1296,7 @@ impl Studio for BlendSpaceEditor {
                 div().p_2().child(
                     Button::new("sample-add")
                         .icon(IconName::Plus)
-                        .label("Add sample")
+                        .label(t!("SkeletalEditor.BlendSpace.AddSample").to_string())
                         .outline()
                         .small()
                         .on_click(move |click, window, cx| {
@@ -1346,20 +1410,41 @@ impl Studio for BlendSpaceEditor {
     }
 
     fn menu(&self, menu: PopupMenu, me: WeakEntity<Self>) -> PopupMenu {
-        menu.item(entry(&me, "Delete sample", |e, w, cx| e.delete(w, cx)))
-            .separator()
-            .item(entry(&me, "Axes and sync", |e, _, _| {
-                e.model.clear_selection()
-            }))
+        menu.item(entry(
+            &me,
+            t!("SkeletalEditor.BlendSpace.DeleteSample").to_string(),
+            |e, w, cx| e.delete(w, cx),
+        ))
+        .separator()
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.BlendSpace.AxesAndSync").to_string(),
+            |e, _, _| e.model.clear_selection(),
+        ))
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
         vec![
-            ("Drag puck", "preview"),
-            ("Drag from Assets", "add a sample"),
-            ("Right-click", "add here"),
-            ("Shift+drag puck", "slow"),
-            ("Del", "delete"),
+            (
+                "SkeletalEditor.BlendSpace.DragPuck",
+                "SkeletalEditor.BlendSpace.Preview",
+            ),
+            (
+                "SkeletalEditor.BlendSpace.DragFromAssets",
+                "SkeletalEditor.BlendSpace.AddASample",
+            ),
+            (
+                "SkeletalEditor.BlendSpace.RightClick",
+                "SkeletalEditor.BlendSpace.AddHere",
+            ),
+            (
+                "SkeletalEditor.BlendSpace.ShiftDragPuck",
+                "SkeletalEditor.BlendSpace.Slow",
+            ),
+            (
+                "SkeletalEditor.BlendSpace.Del",
+                "SkeletalEditor.BlendSpace.Delete2",
+            ),
         ]
     }
 

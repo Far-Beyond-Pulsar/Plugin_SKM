@@ -2,6 +2,7 @@
 //! which is its skeleton and the material of each slot. The geometry is
 //! imported data; it is kept beside the document and never edited.
 
+use rust_i18n::t;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -40,7 +41,7 @@ impl AnimAsset for MeshSettings {
         self.id.as_str().to_string()
     }
     fn asset_name(&self) -> String {
-        "Skeletal Mesh".into()
+        t!("SkeletalEditor.MeshModel.SkeletalMesh").to_string()
     }
     fn set_asset_name(&mut self, _: String) {}
 }
@@ -75,7 +76,7 @@ impl DocStore for MeshFile {
         let set: MeshSettings = serde_json::from_slice(bytes)?;
         let mut mesh = self
             .mesh(path)?
-            .ok_or_else(|| anyhow::anyhow!("the mesh file is gone; import it again"))?;
+            .ok_or_else(|| anyhow::anyhow!(t!("SkeletalEditor.MeshModel.TheMeshFileIsGoneImport").to_string()))?;
         mesh.skeleton = set.skeleton;
         for slot in &mut mesh.material_slots {
             if let Some(set) = set.material_slots.iter().find(|s| s.id == slot.id) {
@@ -115,7 +116,7 @@ impl MeshModel {
     pub fn open(store: Arc<dyn DocStore>, path: &Path) -> Result<Self, String> {
         let file = MeshFile(store);
         let mesh = file.mesh(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mesh = mesh.ok_or("The mesh file does not exist")?;
+        let mesh = mesh.ok_or(t!("SkeletalEditor.MeshModel.TheMeshFileDoesNotExist").to_string())?;
         let counts = mesh.lod0().map(|lod| joint_vertex_counts(&mesh, lod)).unwrap_or_default();
         Ok(Self {
             doc: AnimDocument::open(Arc::new(file), path, "")?,
@@ -156,11 +157,14 @@ impl MeshModel {
 
     pub fn set_skeleton(&mut self, id: Option<String>) {
         let id = id.as_deref().and_then(SkeletonId::parse);
-        self.doc.apply("Skeleton", |a| a.skeleton = id);
+        self.doc
+            .apply(&t!("SkeletalEditor.MeshModel.Skeleton"), |a| {
+                a.skeleton = id
+            });
     }
 
     pub fn set_material(&mut self, slot: usize, path: Option<String>, id: Option<pulsar_reflection::MaterialRef>) {
-        self.doc.edit("Material", None, |a| {
+        self.doc.edit(&t!("SkeletalEditor.MeshModel.Material"), None, |a| {
             let Some(slot) = a.material_slots.get_mut(slot) else {
                 return (false, ());
             };

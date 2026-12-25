@@ -1,5 +1,6 @@
 //! The bone tree every editor with a skeleton shows on the left.
 
+use rust_i18n::t;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -86,7 +87,7 @@ pub fn tree<E: Studio>(rows: Vec<BoneRow>, spec: TreeSpec<E>, cx: &mut Context<E
             .p_3()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child("No bones here.")
+            .child(t!("SkeletalEditor.Bones.NoBonesHere").to_string())
             .into_any_element();
     }
     uniform_list(

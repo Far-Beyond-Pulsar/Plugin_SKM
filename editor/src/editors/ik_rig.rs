@@ -1,5 +1,6 @@
 //! IK Rig: one list of limbs. Pull a goal in the viewport and its limb follows.
 
+use rust_i18n::t;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -27,18 +28,18 @@ use crate::studio::assets;
 use crate::studio::bones::{self, TreeSpec};
 use crate::studio::clock::{choices, play_bar, tool, Choice};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
-use crate::studio::rig::{self, RigSlot};
 use crate::studio::reading::with_read;
+use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio};
 use crate::studio::stage::{Actor, Mark, Scene, Stage, StageEv, StageSpec, World};
 use crate::studio::surface::{alpha, hex, to_hsla, HitKey};
 
 /// Ways a two-bone limb can bend, along the character's axes.
 const BENDS: [(&str, [f32; 3]); 4] = [
-    ("Forward", [0.0, 0.0, 1.0]),
-    ("Backward", [0.0, 0.0, -1.0]),
-    ("Up", [0.0, 1.0, 0.0]),
-    ("Down", [0.0, -1.0, 0.0]),
+    ("SkeletalEditor.IkRig.Forward", [0.0, 0.0, 1.0]),
+    ("SkeletalEditor.IkRig.Backward", [0.0, 0.0, -1.0]),
+    ("SkeletalEditor.IkRig.Up", [0.0, 1.0, 0.0]),
+    ("SkeletalEditor.IkRig.Down", [0.0, -1.0, 0.0]),
 ];
 
 /// The clip limbs are tried on.
@@ -122,7 +123,7 @@ impl IkRigEditor {
                         vec![tool(
                             "goals-reset",
                             IconName::Refresh,
-                            "Put every goal back on its bone (R)",
+                            t!("SkeletalEditor.IkRig.PutEveryGoalBackOnIts").to_string(),
                             cx,
                             |e, _, _| e.release(),
                         )
@@ -184,10 +185,22 @@ impl IkRigEditor {
     /// Pose the character by a clip, or stand it in its reference pose.
     fn try_on(&mut self, clip: Option<&str>, cx: &mut Context<Self>) {
         let id = clip.map(str::to_string);
-        let wanted = id.iter().map(|id| (pulsar_reflection::AnimationSequenceAssetKind::KIND, id.clone())).collect();
-        self.reading = with_read(|e| Some(&e.source), self, wanted, cx, move |e, _| {
-            e.wear_clip(id.as_deref())
-        });
+        let wanted = id
+            .iter()
+            .map(|id| {
+                (
+                    pulsar_reflection::AnimationSequenceAssetKind::KIND,
+                    id.clone(),
+                )
+            })
+            .collect();
+        self.reading = with_read(
+            |e| Some(&e.source),
+            self,
+            wanted,
+            cx,
+            move |e, _| e.wear_clip(id.as_deref()),
+        );
     }
 
     fn wear_clip(&mut self, clip: Option<&str>) {
@@ -317,7 +330,7 @@ impl IkRigEditor {
                 size: 9.0,
                 active: on,
                 label: name.filter(|_| on || goal.far).map(|n| match goal.far {
-                    true => format!("{n}, out of reach"),
+                    true => t!("SkeletalEditor.IkRig.NOutOfReach", n = n).to_string(),
                     false => n,
                 }),
             });
@@ -391,9 +404,9 @@ impl IkRigEditor {
         let mut found = 0;
         if edit(self, window, cx, |m| m.detect().map(|n| found = n)) {
             self.shell.status = Some(match found {
-                0 => "No new limbs found in the bones' names.".into(),
-                1 => "Added one limb.".into(),
-                n => format!("Added {n} limbs."),
+                0 => t!("SkeletalEditor.IkRig.NoNewLimbsFoundInThe").to_string(),
+                1 => t!("SkeletalEditor.IkRig.AddedOneLimb").to_string(),
+                n => t!("SkeletalEditor.IkRig.AddedNLimbs", n = n).to_string(),
             });
         }
     }
@@ -422,7 +435,11 @@ impl IkRigEditor {
         let (pick, eye) = (limb.key.to_string(), limb.key.to_string());
         let (solving, name) = (limb.on(), words(&limb.chain.name));
         let quiet = theme.muted_foreground;
-        let tag = if limb.two_bone() { "Two-bone" } else { "Chain" };
+        let tag = if limb.two_bone() {
+            t!("SkeletalEditor.IkRig.TwoBone").to_string()
+        } else {
+            t!("SkeletalEditor.IkRig.Chain").to_string()
+        };
         let drag = LimbDrag(i, name.clone().into());
         v_flex()
             .id(("limb", i))
@@ -485,9 +502,9 @@ impl IkRigEditor {
                             .ghost()
                             .xsmall()
                             .tooltip(if solving {
-                                "Solving. Click to skip"
+                                t!("SkeletalEditor.IkRig.SolvingClickToSkip").to_string()
                             } else {
-                                "Skipped. Click to solve"
+                                t!("SkeletalEditor.IkRig.SkippedClickToSolve").to_string()
                             })
                             .on_click(cx.listener(move |e, _, w, cx| {
                                 cx.stop_propagation();
@@ -528,10 +545,8 @@ impl IkRigEditor {
             .collect();
         let empty = cards.is_empty();
         let text = match empty {
-            true => {
-                "No limbs yet. In the viewport, click a limb's first bone and Shift+click its last."
-            }
-            false => "Solved from top to bottom. Drag a limb to change the order.",
+            true => t!("SkeletalEditor.IkRig.NoLimbsYetInTheViewport").to_string(),
+            false => t!("SkeletalEditor.IkRig.SolvedFromTopToBottomDrag").to_string(),
         };
         v_flex()
             .id("limbs")
@@ -545,7 +560,7 @@ impl IkRigEditor {
             .when(empty, |v| {
                 v.child(
                     Button::new("limbs-detect")
-                        .label("Detect from bone names")
+                        .label(t!("SkeletalEditor.IkRig.DetectFromBoneNames").to_string())
                         .outline()
                         .small()
                         .on_click(cx.listener(|e, _, w, cx| e.detect(w, cx))),
@@ -572,10 +587,14 @@ impl IkRigEditor {
                 let root = e.model.asset().retarget_root.as_deref() == Some(bone);
                 let (text, color) = match limb {
                     Some(l) => (words(&l.chain.name), to_hsla(hex(0xf97316))),
-                    None if root => ("Body root".into(), theme.muted_foreground),
-                    None if e.model.limit(bone).is_some() => {
-                        ("Limited".into(), theme.muted_foreground)
-                    }
+                    None if root => (
+                        t!("SkeletalEditor.IkRig.BodyRoot").to_string(),
+                        theme.muted_foreground,
+                    ),
+                    None if e.model.limit(bone).is_some() => (
+                        t!("SkeletalEditor.IkRig.Limited").to_string(),
+                        theme.muted_foreground,
+                    ),
                     None => return None,
                 };
                 Some(div().text_color(color).child(text).into_any_element())
@@ -611,7 +630,7 @@ impl IkRigEditor {
             .child(format!("{} \u{2192} {}", self.name(a), self.name(b)))
             .child(
                 Button::new("offer-make")
-                    .label("Create limb")
+                    .label(t!("SkeletalEditor.IkRig.CreateLimb").to_string())
                     .primary()
                     .small()
                     .on_click(cx.listener(|e, _, w, cx| e.make_limb(w, cx))),
@@ -619,7 +638,7 @@ impl IkRigEditor {
             .child(tool(
                 "offer-drop",
                 IconName::Close,
-                "Cancel (Esc)",
+                t!("SkeletalEditor.IkRig.CancelEsc").to_string(),
                 cx,
                 |e, _, _| e.offer = None,
             ));
@@ -643,7 +662,9 @@ impl IkRigEditor {
         cx: &mut Context<Self>,
         set: impl Fn(&mut Self, &str, &mut Window, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
-        let label = current.map_or("None".into(), |b| self.name(b));
+        let label = current.map_or(t!("SkeletalEditor.IkRig.None").to_string(), |b| {
+            self.name(b)
+        });
         let current = current.map(str::to_string);
         ui.choice(
             key,
@@ -678,7 +699,7 @@ impl IkRigEditor {
         let name = ui.text(
             "limb-name",
             &title,
-            "Name",
+            &t!("SkeletalEditor.IkRig.Name"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| m.rename_limb(&k, &v));
             },
@@ -709,7 +730,7 @@ impl IkRigEditor {
         let goal = ui.text(
             "limb-goal",
             goal,
-            "Goal",
+            &t!("SkeletalEditor.IkRig.Goal"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| m.rename_goal(&k, &v));
             },
@@ -719,19 +740,31 @@ impl IkRigEditor {
         let k = key.clone();
         let method = ui.choice(
             "limb-method",
-            if two { "Two-bone" } else { "Chain" },
+            if two {
+                t!("SkeletalEditor.IkRig.TwoBone").to_string()
+            } else {
+                t!("SkeletalEditor.IkRig.Chain").to_string()
+            },
             move |_, _| {
                 [
-                    ("Two-bone", "Arms and legs", true),
-                    ("Chain", "Spines, tails, tentacles", false),
+                    (
+                        "SkeletalEditor.IkRig.TwoBone",
+                        "SkeletalEditor.IkRig.ArmsAndLegs",
+                        true,
+                    ),
+                    (
+                        "SkeletalEditor.IkRig.Chain",
+                        "SkeletalEditor.IkRig.SpinesTailsTentacles",
+                        false,
+                    ),
                 ]
                 .into_iter()
                 .map(|(label, detail, to)| {
                     let k = k.clone();
-                    Item::new(label, move |e: &mut Self, w, cx| {
+                    Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
                         edit(e, w, cx, |m| m.set_method(&k, to));
                     })
-                    .detail(detail)
+                    .detail(t!(detail).to_string())
                     .checked(to == two)
                 })
                 .collect()
@@ -760,9 +793,9 @@ impl IkRigEditor {
             cx,
         );
         let mut solve = vec![
-            ui.row("Method", vec![method], cx),
-            ui.row("Position", vec![position], cx),
-            ui.row("Rotation", vec![rotation], cx),
+            ui.row(&t!("SkeletalEditor.IkRig.Method"), vec![method], cx),
+            ui.row(&t!("SkeletalEditor.IkRig.Position"), vec![position], cx),
+            ui.row(&t!("SkeletalEditor.IkRig.Rotation"), vec![rotation], cx),
         ];
         match limb.solver {
             Some(IkSolver {
@@ -776,7 +809,7 @@ impl IkRigEditor {
                 ..
             }) => {
                 solve.push(ui.row(
-                    "Bends",
+                    &t!("SkeletalEditor.IkRig.Bends"),
                     vec![self.bend(&key, &limb.chain.start_bone, pole.as_ref(), ui, cx)],
                     cx,
                 ));
@@ -800,7 +833,7 @@ impl IkRigEditor {
                         cx,
                     ));
                 }
-                solve.push(ui.row("Stretch", stretch, cx));
+                solve.push(ui.row(&t!("SkeletalEditor.IkRig.Stretch"), stretch, cx));
             }
             Some(IkSolver {
                 kind:
@@ -814,7 +847,7 @@ impl IkRigEditor {
                 let kept = ui.switch("limb-limits", *respect_joint_limits, move |e, on, w, cx| {
                     edit(e, w, cx, |m| m.set_limits_kept(&k, on));
                 });
-                solve.push(ui.row("Keep limits", vec![kept], cx));
+                solve.push(ui.row(&t!("SkeletalEditor.IkRig.KeepLimits"), vec![kept], cx));
             }
             None => {}
         }
@@ -858,39 +891,53 @@ impl IkRigEditor {
         });
         let far = self.goals.iter().any(|g| g.key == limb.key && g.far);
         let reach = match far {
-            true => "Out of reach: the limb is fully extended.",
-            false => "Drag the orange goal in the viewport to try the limb. This is not saved.",
+            true => t!("SkeletalEditor.IkRig.OutOfReachTheLimbIs").to_string(),
+            false => t!("SkeletalEditor.IkRig.DragTheOrangeGoalInThe").to_string(),
         };
         vec![
-            ui.heading(IconName::Network, title, "Limb", vec![ui.trash(cx)], cx),
+            ui.heading(
+                IconName::Network,
+                title,
+                t!("SkeletalEditor.IkRig.Limb").to_string(),
+                vec![ui.trash(cx)],
+                cx,
+            ),
             ui.section(
-                "Limb",
+                t!("SkeletalEditor.IkRig.Limb").to_string(),
                 None,
                 vec![
-                    ui.row("Name", vec![name], cx),
-                    ui.row("From", vec![from], cx),
-                    ui.row("To", vec![to], cx),
-                    ui.row("Goal name", vec![goal], cx),
+                    ui.row(&t!("SkeletalEditor.IkRig.Name"), vec![name], cx),
+                    ui.row(&t!("SkeletalEditor.IkRig.From"), vec![from], cx),
+                    ui.row(&t!("SkeletalEditor.IkRig.To"), vec![to], cx),
+                    ui.row(&t!("SkeletalEditor.IkRig.GoalName"), vec![goal], cx),
                 ],
                 cx,
             ),
-            ui.section("Solve", None, solve, cx),
             ui.section(
-                "Resting goal",
+                t!("SkeletalEditor.IkRig.Solve").to_string(),
+                None,
+                solve,
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.IkRig.RestingGoal").to_string(),
                 None,
                 vec![
-                    ui.row("Offset", rest.into(), cx),
+                    ui.row(&t!("SkeletalEditor.IkRig.Offset"), rest.into(), cx),
                     ui.note(
-                        "Where the goal sits, from its bone, while no graph drives it.",
+                        t!("SkeletalEditor.IkRig.WhereTheGoalSitsFromIts").to_string(),
                         cx,
                     ),
                 ],
                 cx,
             ),
             ui.section(
-                "Try it",
+                t!("SkeletalEditor.IkRig.TryIt").to_string(),
                 None,
-                vec![ui.row("Pull", pulled.into(), cx), ui.note(reach, cx)],
+                vec![
+                    ui.row(&t!("SkeletalEditor.IkRig.Pull"), pulled.into(), cx),
+                    ui.note(reach, cx),
+                ],
                 cx,
             ),
         ]
@@ -910,11 +957,15 @@ impl IkRigEditor {
         let now = pole.map(|p| (own(p.bone.as_deref()), p.offset));
         let towards = pole.and_then(|p| p.bone.clone()).filter(|b| b != start);
         let label = match (&now, &towards) {
-            (None, _) => "As the pose does".to_string(),
-            (_, Some(bone)) => format!("Towards {}", self.name(bone)),
+            (None, _) => t!("SkeletalEditor.IkRig.AsThePoseDoes").to_string(),
+            (_, Some(bone)) => {
+                t!("SkeletalEditor.IkRig.TowardsBone", bone = self.name(bone)).to_string()
+            }
             (Some((_, offset)), _) => {
                 let known = BENDS.iter().find(|b| b.1 == *offset);
-                known.map_or("Its own way".into(), |b| b.0.to_string())
+                known.map_or(t!("SkeletalEditor.IkRig.ItsOwnWay").to_string(), |b| {
+                    t!(b.0).to_string()
+                })
             }
         };
         let (key, start) = (key.to_string(), start.to_string());
@@ -934,10 +985,14 @@ impl IkRigEditor {
                     offset,
                     space: Default::default(),
                 };
-                let mut items = vec![item("As the pose does".into(), now.is_none(), None)];
+                let mut items = vec![item(
+                    t!("SkeletalEditor.IkRig.AsThePoseDoes").to_string(),
+                    now.is_none(),
+                    None,
+                )];
                 for (label, way) in BENDS {
                     items.push(item(
-                        label.into(),
+                        t!(label).to_string(),
                         now == Some((true, way)),
                         Some(pole(None, way)),
                     ));
@@ -950,7 +1005,7 @@ impl IkRigEditor {
                 {
                     let on = towards.as_ref() == Some(&b.id);
                     items.push(item(
-                        format!("Towards {}", b.name),
+                        t!("SkeletalEditor.IkRig.TowardsName", name = b.name).to_string(),
                         on,
                         Some(pole(Some(b.id.clone()), [0.0; 3])),
                     ));
@@ -978,7 +1033,7 @@ impl IkRigEditor {
                 Ok(())
             });
         });
-        let mut rows = vec![ui.row("Limited", vec![limited], cx)];
+        let mut rows = vec![ui.row(&t!("SkeletalEditor.IkRig.Limited"), vec![limited], cx)];
         if let Some((min, max)) = limit {
             let degrees = NUM.step(0.5).unit("\u{b0}");
             for i in 0..3 {
@@ -1016,13 +1071,35 @@ impl IkRigEditor {
             });
         });
         vec![
-            ui.heading(IconName::SelectPoint3d, self.name(bone), "Bone", Vec::new(), cx),
-            ui.section("Rotation limit", None, rows, cx),
-            ui.section("Retargeting", None, vec![
-                ui.row("Body root", vec![root], cx),
-                ui.note("The body root carries the character's movement when animation goes to another one.", cx),
-            ], cx),
-            ui.note("Shift+click another bone to make a limb from here to it.", cx),
+            ui.heading(
+                IconName::SelectPoint3d,
+                self.name(bone),
+                t!("SkeletalEditor.IkRig.Bone").to_string(),
+                Vec::new(),
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.IkRig.RotationLimit").to_string(),
+                None,
+                rows,
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.IkRig.Retargeting").to_string(),
+                None,
+                vec![
+                    ui.row(&t!("SkeletalEditor.IkRig.BodyRoot"), vec![root], cx),
+                    ui.note(
+                        t!("SkeletalEditor.IkRig.TheBodyRootCarriesTheCharacter").to_string(),
+                        cx,
+                    ),
+                ],
+                cx,
+            ),
+            ui.note(
+                t!("SkeletalEditor.IkRig.ShiftClickAnotherBoneToMake").to_string(),
+                cx,
+            ),
         ]
     }
 
@@ -1032,7 +1109,7 @@ impl IkRigEditor {
         let name = ui.text(
             "rig-name",
             &a.name,
-            "Name",
+            &t!("SkeletalEditor.IkRig.Name"),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
                     m.rename(&v);
@@ -1065,7 +1142,7 @@ impl IkRigEditor {
             &status,
             |e, id, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.doc.apply("Set skeleton", |a| {
+                    m.doc.apply(&t!("SkeletalEditor.IkRig.SetSkeleton"), |a| {
                         a.skeleton = id.as_deref().and_then(AssetRef::parse)
                     });
                     Ok(())
@@ -1074,14 +1151,20 @@ impl IkRigEditor {
             cx,
         );
         vec![
-            ui.heading(IconName::Network, title, "IK rig", Vec::new(), cx),
+            ui.heading(
+                IconName::Network,
+                title,
+                t!("SkeletalEditor.IkRig.IKRig").to_string(),
+                Vec::new(),
+                cx,
+            ),
             ui.section(
-                "Rig",
+                t!("SkeletalEditor.IkRig.Rig").to_string(),
                 None,
                 vec![
-                    ui.row("Name", vec![name], cx),
-                    ui.row("Skeleton", vec![skeleton], cx),
-                    ui.row("Body root", vec![root], cx),
+                    ui.row(&t!("SkeletalEditor.IkRig.Name"), vec![name], cx),
+                    ui.row(&t!("SkeletalEditor.IkRig.Skeleton"), vec![skeleton], cx),
+                    ui.row(&t!("SkeletalEditor.IkRig.BodyRoot"), vec![root], cx),
                 ],
                 cx,
             ),
@@ -1093,10 +1176,10 @@ impl IkRigEditor {
 impl Studio for IkRigEditor {
     type Model = IkRigModel;
     const KIND: Kind = Kind {
-        title: "IK Rig",
+        title: "SkeletalEditor.IkRig.IKRig2",
         icon: IconName::Network,
-        left: "Rig",
-        center: "Viewport",
+        left: "SkeletalEditor.IkRig.Rig",
+        center: "SkeletalEditor.IkRig.Viewport",
         bottom: None,
         assets: false,
     };
@@ -1125,15 +1208,15 @@ impl Studio for IkRigEditor {
             vec![
                 Choice {
                     icon: None,
-                    label: "Limbs",
-                    tip: "What is solved, in order",
+                    label: t!("SkeletalEditor.IkRig.Limbs").to_string(),
+                    tip: t!("SkeletalEditor.IkRig.WhatIsSolvedInOrder").to_string(),
                     on: !self.show_bones,
                     run: |e: &mut Self, _, _| e.show_bones = false,
                 },
                 Choice {
                     icon: None,
-                    label: "Bones",
-                    tip: "Rotation limits and the body root",
+                    label: t!("SkeletalEditor.IkRig.Bones").to_string(),
+                    tip: t!("SkeletalEditor.IkRig.RotationLimitsAndTheBodyRoot").to_string(),
                     on: self.show_bones,
                     run: |e, _, _| e.show_bones = true,
                 },
@@ -1197,22 +1280,46 @@ impl Studio for IkRigEditor {
     }
 
     fn menu(&self, menu: PopupMenu, me: WeakEntity<Self>) -> PopupMenu {
-        menu.item(entry(&me, "Delete limb", |e, w, cx| e.delete(w, cx)))
-            .item(entry(&me, "Solve sooner", |e, w, cx| e.shift(-1, w, cx)))
-            .item(entry(&me, "Solve later", |e, w, cx| e.shift(1, w, cx)))
-            .separator()
-            .item(entry(&me, "Detect limbs from bone names", |e, w, cx| {
-                e.detect(w, cx)
-            }))
-            .item(entry(&me, "Reset goals", |e, _, _| e.release()))
+        menu.item(entry(
+            &me,
+            t!("SkeletalEditor.IkRig.DeleteLimb").to_string(),
+            |e, w, cx| e.delete(w, cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.IkRig.SolveSooner").to_string(),
+            |e, w, cx| e.shift(-1, w, cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.IkRig.SolveLater").to_string(),
+            |e, w, cx| e.shift(1, w, cx),
+        ))
+        .separator()
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.IkRig.DetectLimbsFromBoneNames").to_string(),
+            |e, w, cx| e.detect(w, cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.IkRig.ResetGoals").to_string(),
+            |e, _, _| e.release(),
+        ))
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
         vec![
-            ("Drag a goal", "try the limb"),
-            ("Click, then Shift+click", "make a limb"),
-            ("R", "reset goals"),
-            ("Space", "play"),
+            (
+                "SkeletalEditor.IkRig.DragAGoal",
+                "SkeletalEditor.IkRig.TryTheLimb",
+            ),
+            (
+                "SkeletalEditor.IkRig.ClickThenShiftClick",
+                "SkeletalEditor.IkRig.MakeALimb",
+            ),
+            ("SkeletalEditor.IkRig.R", "SkeletalEditor.IkRig.ResetGoals2"),
+            ("SkeletalEditor.IkRig.Space", "SkeletalEditor.IkRig.Play"),
         ]
     }
 

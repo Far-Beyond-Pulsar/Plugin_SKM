@@ -3,10 +3,13 @@
 //! table of what each part of the target follows, and that table is what is
 //! edited here: a [`Line`] is read from either file and written back to it.
 
+use rust_i18n::t;
 use std::path::Path;
 use std::sync::Arc;
 
-use pulsar_reflection::{AssetKind, AssetRef, IkRetargeterAssetKind, IkRigAssetKind, RetargetProfileAssetKind};
+use pulsar_reflection::{
+    AssetKind, AssetRef, IkRetargeterAssetKind, IkRigAssetKind, RetargetProfileAssetKind,
+};
 use skeletal_assets::diagnostics::Diagnostic;
 use skeletal_assets::ik_retarget::{ChainRetarget, FkSettings, IkRetargetAsset, IkSettings};
 use skeletal_assets::ik_rig::IkRigAsset;
@@ -33,10 +36,10 @@ pub enum Side {
 }
 
 impl Side {
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> String {
         match self {
-            Self::Source => "Source",
-            Self::Target => "Target",
+            Self::Source => t!("SkeletalEditor.Retarget.Source").to_string(),
+            Self::Target => t!("SkeletalEditor.Retarget.Target").to_string(),
         }
     }
 }
@@ -186,7 +189,10 @@ fn write_profile(a: &mut RetargetProfileAsset, by_limb: bool, line: &Line) {
 fn write_rigs(a: &mut IkRetargetAsset, line: &Line) {
     let at = a.chains.iter().position(|c| c.target_chain == line.to);
     let to = ChainRetarget {
-        id: at.map_or_else(|| uuid::Uuid::new_v4().to_string(), |i| a.chains[i].id.clone()),
+        id: at.map_or_else(
+            || uuid::Uuid::new_v4().to_string(),
+            |i| a.chains[i].id.clone(),
+        ),
         target_chain: line.to.clone(),
         source_chain: line.from.clone(),
         fk: FkSettings {
@@ -207,7 +213,9 @@ fn write_rigs(a: &mut IkRetargetAsset, line: &Line) {
 impl RetargetModel {
     /// Open either file; its extension says which it is.
     pub fn open(store: Arc<dyn DocStore>, path: &Path) -> Result<Self, String> {
-        let name = path.file_stem().map_or("Retarget".into(), |n| n.to_string_lossy());
+        let name = path
+            .file_stem()
+            .map_or("Retarget".into(), |n| n.to_string_lossy());
         let rigs = path.extension().is_some_and(|e| {
             e.eq_ignore_ascii_case(skeletal_assets::ik_retarget::IK_RETARGET_EXTENSION)
         });
@@ -238,7 +246,7 @@ impl RetargetModel {
 
     pub fn rename(&mut self, name: &str) {
         let name = name.trim().to_string();
-        each!(&mut self.doc, d => d.edit("Rename", None, |a| {
+        each!(&mut self.doc, d => d.edit(&t!("SkeletalEditor.RetargetModel.Rename"), None, |a| {
             let changed = !name.is_empty() && a.name != name;
             if changed {
                 a.name = name;
@@ -279,19 +287,22 @@ impl RetargetModel {
     pub fn set_skeleton(&mut self, side: Side, id: Option<&str>) {
         let id = id.and_then(AssetRef::parse);
         if let Doc::Profile(d) = &mut self.doc {
-            d.apply("Set skeleton", |a| match side {
-                Side::Source => a.source_skeleton = id,
-                Side::Target => a.target_skeleton = id,
-            });
+            d.apply(
+                &t!("SkeletalEditor.RetargetModel.SetSkeleton"),
+                |a| match side {
+                    Side::Source => a.source_skeleton = id,
+                    Side::Target => a.target_skeleton = id,
+                },
+            );
         }
     }
 
     pub fn set_rig(&mut self, side: Side, id: Option<&str>) -> Result<(), String> {
         let id = id.and_then(AssetRef::<IkRigAssetKind>::parse);
         if id.is_none() && self.is_profile() {
-            return Err("Map by bones instead of taking one IK rig away".into());
+            return Err(t!("SkeletalEditor.RetargetModel.MapByBonesInsteadOfTaking").to_string());
         }
-        each!(&mut self.doc, d => d.apply("Set IK rig", |a| match side {
+        each!(&mut self.doc, d => d.apply(&t!("SkeletalEditor.RetargetModel.SetIKRig"), |a| match side {
             Side::Source => a.source_rig = id,
             Side::Target => a.target_rig = id,
         }));
@@ -308,13 +319,16 @@ impl RetargetModel {
             Some(ids) => ids.map(AssetRef::parse),
             None => [None, None],
         };
-        d.apply("Change what is mapped", |a| {
-            match source.is_some() && target.is_some() {
-                true => a.bone_map.clear(),
-                false => a.chain_map.clear(),
-            }
-            (a.source_rig, a.target_rig) = (source, target);
-        });
+        d.apply(
+            &t!("SkeletalEditor.RetargetModel.ChangeWhatIsMapped"),
+            |a| {
+                match source.is_some() && target.is_some() {
+                    true => a.bone_map.clear(),
+                    false => a.chain_map.clear(),
+                }
+                (a.source_rig, a.target_rig) = (source, target);
+            },
+        );
         self.selection = AnimSelection::None;
     }
 
@@ -325,10 +339,20 @@ impl RetargetModel {
         let c = self.character(side);
         if self.by_limb() {
             let chains = c.rig.as_ref().map_or(&[][..], |r| &r.chains[..]);
-            chains.iter().map(|c| (c.name.clone(), words(&c.name))).collect()
+            chains
+                .iter()
+                .map(|c| (c.name.clone(), words(&c.name)))
+                .collect()
         } else {
-            let bones = c.skeleton.as_ref().map(|s| s.depth_first()).unwrap_or_default();
-            bones.iter().map(|(b, _)| (b.id.clone(), b.name.clone())).collect()
+            let bones = c
+                .skeleton
+                .as_ref()
+                .map(|s| s.depth_first())
+                .unwrap_or_default();
+            bones
+                .iter()
+                .map(|(b, _)| (b.id.clone(), b.name.clone()))
+                .collect()
         }
     }
 
@@ -342,9 +366,17 @@ impl RetargetModel {
                     to: c.target_chain.clone(),
                     from: c.source_chain.clone(),
                     // The file can also switch copying off; that is one of the modes here.
-                    spread: if c.fk.enabled { c.fk.rotation } else { RotationMode::None },
+                    spread: if c.fk.enabled {
+                        c.fk.rotation
+                    } else {
+                        RotationMode::None
+                    },
                     amount: Some(c.fk.rotation_alpha),
-                    carry: if c.fk.enabled { c.fk.translation } else { TranslationMode::None },
+                    carry: if c.fk.enabled {
+                        c.fk.translation
+                    } else {
+                        TranslationMode::None
+                    },
                     carry_amount: Some(c.fk.translation_alpha),
                     plant: Some(c.ik.clone()),
                 })
@@ -385,7 +417,9 @@ impl RetargetModel {
         }
         if !self.is_profile() {
             let rig = self.character(Side::Target).rig.as_ref();
-            let goal = rig.and_then(|r| r.chain(to)).is_some_and(|c| c.goal.is_some());
+            let goal = rig
+                .and_then(|r| r.chain(to))
+                .is_some_and(|c| c.goal.is_some());
             line.plant = Some(IkSettings {
                 enabled: goal,
                 ..IkSettings::default()
@@ -428,11 +462,23 @@ impl RetargetModel {
     }
 
     /// Change one line. Its number fields are kept in range.
-    pub fn edit_line(&mut self, to: &str, label: &str, f: impl FnOnce(&mut Line)) -> Result<(), String> {
-        let old = self.line(to).ok_or("That line is gone")?;
+    /// `label` is a translation key: it names the undo step and keys the merge.
+    pub fn edit_line(
+        &mut self,
+        to: &str,
+        label: &str,
+        f: impl FnOnce(&mut Line),
+    ) -> Result<(), String> {
+        let shown = t!(label);
+        let old = self
+            .line(to)
+            .ok_or(t!("SkeletalEditor.RetargetModel.ThatLineIsGone").to_string())?;
         let mut new = old.clone();
         f(&mut new);
-        for v in [&mut new.amount, &mut new.carry_amount].into_iter().flatten() {
+        for v in [&mut new.amount, &mut new.carry_amount]
+            .into_iter()
+            .flatten()
+        {
             *v = v.clamp(0.0, 1.0);
         }
         if let Some(plant) = &mut new.plant {
@@ -442,11 +488,15 @@ impl RetargetModel {
             let rig = self.character(Side::Target).rig.as_ref();
             let chain = rig.and_then(|r| r.chain(to));
             if plant.enabled && chain.is_some_and(|c| c.goal.is_none()) {
-                return Err(format!("{} has no goal in the target's IK rig", words(to)));
+                return Err(t!(
+                    "SkeletalEditor.RetargetModel.ToHasNoGoalInThe",
+                    to = words(to)
+                )
+                .to_string());
             }
         }
         if new != old {
-            self.write(label, Some(&format!("{label}:{to}")), &[new]);
+            self.write(&shown, Some(&format!("{label}:{to}")), &[new]);
         }
         Ok(())
     }
@@ -499,7 +549,11 @@ impl RetargetModel {
             })
             .collect();
         if !found.is_empty() {
-            self.write("Match by name", None, &found);
+            self.write(
+                &t!("SkeletalEditor.RetargetModel.MatchByName"),
+                None,
+                &found,
+            );
         }
         found.len()
     }
@@ -514,7 +568,9 @@ impl RetargetModel {
             return Vec::new();
         };
         let chain = rig.chain(part);
-        chain.and_then(|c| rig.chain_bones(sk, c)).unwrap_or_default()
+        chain
+            .and_then(|c| rig.chain_bones(sk, c))
+            .unwrap_or_default()
     }
 
     /// The line a problem is about, by its part's name or its id in the file.
@@ -525,8 +581,16 @@ impl RetargetModel {
         match &self.doc {
             Doc::Profile(d) => {
                 let a = d.value();
-                let chain = a.chain_map.iter().find(|m| m.id == at).map(|m| &m.target_chain);
-                let bone = a.bone_map.iter().find(|m| m.id == at).map(|m| &m.target_bone);
+                let chain = a
+                    .chain_map
+                    .iter()
+                    .find(|m| m.id == at)
+                    .map(|m| &m.target_chain);
+                let bone = a
+                    .bone_map
+                    .iter()
+                    .find(|m| m.id == at)
+                    .map(|m| &m.target_bone);
                 chain.or(bone).cloned()
             }
             Doc::Rigs(d) => {
@@ -565,7 +629,9 @@ impl RetargetModel {
         }
     }
 
+    /// `label` is a translation key: it names the undo step and keys the merge.
     pub fn edit_body(&mut self, label: &str, f: impl FnOnce(&mut Body)) {
+        let shown = t!(label);
         let old = self.body();
         let mut b = old.clone();
         f(&mut b);
@@ -574,7 +640,7 @@ impl RetargetModel {
         }
         let (turn, travel) = (b.turn.clamp(0.0, 1.0), b.travel.clamp(0.0, 1.0));
         match &mut self.doc {
-            Doc::Profile(d) => d.edit(label, Some(label), |a| {
+            Doc::Profile(d) => d.edit(&shown, Some(label), |a| {
                 (a.root.rotation_alpha, a.root.translation_alpha) = (turn, travel);
                 if let Some(ratio) = b.ratio {
                     a.root.scale = match ratio {
@@ -589,7 +655,7 @@ impl RetargetModel {
                 }
                 (true, ())
             }),
-            Doc::Rigs(d) => d.edit(label, Some(label), |a| {
+            Doc::Rigs(d) => d.edit(&shown, Some(label), |a| {
                 (a.root.rotation_alpha, a.root.translation_alpha) = (turn, travel);
                 if let Some([wide, high]) = b.scale {
                     a.root.scale_horizontal = wide.max(0.01);
@@ -614,7 +680,11 @@ impl RetargetModel {
 
     /// How a bone is turned from its reference pose, as a quaternion.
     pub fn turn(&self, side: Side, bone: &str) -> [f32; 4] {
-        let turned = self.rest(side).bone_rotations.iter().find(|b| b.bone == bone);
+        let turned = self
+            .rest(side)
+            .bone_rotations
+            .iter()
+            .find(|b| b.bone == bone);
         turned.map_or([0.0, 0.0, 0.0, 1.0], |b| b.rotation)
     }
 
@@ -624,7 +694,7 @@ impl RetargetModel {
 
     pub fn set_turn(&mut self, side: Side, bone: &str, q: [f32; 4]) {
         let merge = format!("turn:{side:?}:{bone}");
-        each!(&mut self.doc, d => d.edit("Match pose", Some(&merge), |a| {
+        each!(&mut self.doc, d => d.edit(&t!("SkeletalEditor.RetargetModel.MatchPose"), Some(&merge), |a| {
             let pose = if side == Side::Source { &mut a.source_pose } else { &mut a.target_pose };
             set_turn(pose, bone, q);
             (true, ())
@@ -632,14 +702,18 @@ impl RetargetModel {
     }
 
     pub fn clear_turns(&mut self, side: Side) {
-        each!(&mut self.doc, d => d.apply("Reset pose", |a| {
+        each!(&mut self.doc, d => d.apply(&t!("SkeletalEditor.RetargetModel.ResetPose"), |a| {
             let pose = if side == Side::Source { &mut a.source_pose } else { &mut a.target_pose };
             *pose = RetargetPose::default();
         }));
     }
 
     /// What the game would run.
-    pub fn plan(&self, source: &Arc<RuntimeSkeleton>, target: &Arc<RuntimeSkeleton>) -> Option<RetargetPlan> {
+    pub fn plan(
+        &self,
+        source: &Arc<RuntimeSkeleton>,
+        target: &Arc<RuntimeSkeleton>,
+    ) -> Option<RetargetPlan> {
         let compiled = |side: Side, skeleton: &RuntimeSkeleton| {
             let rig = self.character(side).rig.as_ref()?;
             Some(Arc::new(CompiledIkRig::compile(rig, skeleton).0))
@@ -815,8 +889,17 @@ mod tests {
     }
 
     fn with_rigs(mut m: RetargetModel) -> RetargetModel {
-        m.characters[0].rig = Some(rig(&[("LeftArm", true), ("Spine", true), ("Tail", false), ("TailTip", false)]));
-        m.characters[1].rig = Some(rig(&[("left_arm", true), ("Spine", false), ("Tails", true)]));
+        m.characters[0].rig = Some(rig(&[
+            ("LeftArm", true),
+            ("Spine", true),
+            ("Tail", false),
+            ("TailTip", false),
+        ]));
+        m.characters[1].rig = Some(rig(&[
+            ("left_arm", true),
+            ("Spine", false),
+            ("Tails", true),
+        ]));
         m
     }
 
@@ -834,7 +917,8 @@ mod tests {
         let mut m = with_rigs(m);
         assert!(m.by_limb());
         assert_eq!(m.match_by_name(), 2, "case and underscores are ignored");
-        m.edit_line("Spine", "Amount", |l| l.amount = Some(3.0)).unwrap();
+        m.edit_line("Spine", "Amount", |l| l.amount = Some(3.0))
+            .unwrap();
         assert_eq!(m.line("Spine").unwrap().amount, Some(1.0));
         assert!(m.set_rig(Side::Source, None).is_err());
         m.map_by(None);
@@ -852,7 +936,8 @@ mod tests {
         let on = |l: &mut Line| l.plant.as_mut().unwrap().enabled = true;
         assert!(m.edit_line("Spine", "Plant", on).is_err());
         assert_eq!(m.suggestions("Tails"), ["Tail"]);
-        m.edit_line("Tails", "Follow", |l| l.from = Some("Tail".into())).unwrap();
+        m.edit_line("Tails", "Follow", |l| l.from = Some("Tail".into()))
+            .unwrap();
         m.characters[1].rig = Some(rig(&[("Spine", false)]));
         let left: Vec<String> = m.lines().into_iter().map(|l| l.to).collect();
         assert_eq!(left[0], "Spine");
@@ -872,7 +957,9 @@ mod tests {
     #[test]
     fn the_body_keeps_what_each_file_can_say() {
         let mut m = open("a.animretarget");
-        m.edit_body("Scale", |b| b.ratio = Some(RootScale::Fixed { factor: -1.0 }));
+        m.edit_body("Scale", |b| {
+            b.ratio = Some(RootScale::Fixed { factor: -1.0 })
+        });
         assert!(matches!(m.body().ratio, Some(RootScale::Fixed { factor }) if factor > 0.0));
         assert!(m.body().scale.is_none());
         let mut m = open("a.ikretarget");

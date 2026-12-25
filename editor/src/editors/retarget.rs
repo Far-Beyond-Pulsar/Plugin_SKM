@@ -1,6 +1,7 @@
 //! Retargeter: one character plays the source clip, the other what the game
 //! would make of it. One table says which part follows which.
 
+use rust_i18n::t;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,30 +31,41 @@ use crate::core::{Mat4, Transform, Vec3};
 use crate::studio::assets;
 use crate::studio::clock::{choices, tool, transport, Choice, Clock};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
-use crate::studio::rig::{self, RigSlot};
 use crate::studio::reading::with_read;
+use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, open_asset, used_by, Kind, Shell, Studio};
 use crate::studio::stage::{rotate_in_world, Actor, Scene, Stage, StageEv, StageSpec, Tool, World};
 use crate::studio::surface::hex;
 
 const SPREADS: [(&str, &str, RotationMode); 4] = [
     (
-        "Along the limb",
-        "Smooth, for limbs with other bone counts",
+        "SkeletalEditor.Retarget.AlongTheLimb",
+        "SkeletalEditor.Retarget.SmoothForLimbsWithOtherBone",
         RotationMode::Interpolated,
     ),
     (
-        "Bone to bone",
-        "Exact, for the same bones",
+        "SkeletalEditor.Retarget.BoneToBone",
+        "SkeletalEditor.Retarget.ExactForTheSameBones",
         RotationMode::OneToOne,
     ),
-    ("Bone to bone, reversed", "", RotationMode::OneToOneReversed),
-    ("Do not copy", "Keeps its rest pose", RotationMode::None),
+    (
+        "SkeletalEditor.Retarget.BoneToBoneReversed",
+        "",
+        RotationMode::OneToOneReversed,
+    ),
+    (
+        "SkeletalEditor.Retarget.DoNotCopy",
+        "SkeletalEditor.Retarget.KeepsItsRestPose",
+        RotationMode::None,
+    ),
 ];
 const CARRIES: [(&str, TranslationMode); 3] = [
-    ("Keep its own", TranslationMode::None),
-    ("Scaled to its size", TranslationMode::GloballyScaled),
-    ("As it is", TranslationMode::Absolute),
+    ("SkeletalEditor.Retarget.KeepItsOwn", TranslationMode::None),
+    (
+        "SkeletalEditor.Retarget.ScaledToItsSize",
+        TranslationMode::GloballyScaled,
+    ),
+    ("SkeletalEditor.Retarget.AsItIs", TranslationMode::Absolute),
 ];
 const SIDES: [Side; 2] = [Side::Source, Side::Target];
 const TARGET_COLOR: u32 = 0x5b82bd;
@@ -147,9 +159,13 @@ impl RetargetEditor {
             .filter_map(|side| self.model.rig_id(side))
             .map(|id| (pulsar_reflection::IkRigAssetKind::KIND, id))
             .collect();
-        self.reading_rigs = with_read(|e| Some(&e.files), self, wanted, cx, |e, cx| {
-            e.follow_read(cx)
-        });
+        self.reading_rigs = with_read(
+            |e| Some(&e.files),
+            self,
+            wanted,
+            cx,
+            |e, cx| e.follow_read(cx),
+        );
         if self.reading_rigs.is_some() {
             self.source_rig.await_document();
             self.target_rig.await_document();
@@ -170,7 +186,7 @@ impl RetargetEditor {
         self.names = SIDES.map(|side| {
             let id = [&source, &target][side as usize].as_ref();
             let known = id.and_then(|id| skeletons.iter().find(|s| s.id == *id));
-            known.map_or(side.title().to_string(), |s| s.name.clone())
+            known.map_or_else(|| side.title(), |s| s.name.clone())
         });
         rig::follow(
             self,
@@ -230,10 +246,22 @@ impl RetargetEditor {
     /// Play `id` on the source character once it is read.
     fn play(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
         let id = id.map(str::to_string);
-        let wanted = id.iter().map(|id| (pulsar_reflection::AnimationSequenceAssetKind::KIND, id.clone())).collect();
-        self.reading_clip = with_read(|e| Some(&e.files), self, wanted, cx, move |e, _| {
-            e.play_read(id.as_deref())
-        });
+        let wanted = id
+            .iter()
+            .map(|id| {
+                (
+                    pulsar_reflection::AnimationSequenceAssetKind::KIND,
+                    id.clone(),
+                )
+            })
+            .collect();
+        self.reading_clip = with_read(
+            |e| Some(&e.files),
+            self,
+            wanted,
+            cx,
+            move |e, _| e.play_read(id.as_deref()),
+        );
     }
 
     fn play_read(&mut self, id: Option<&str>) {
@@ -330,7 +358,8 @@ impl RetargetEditor {
         let mut scene = Scene::default();
         let named = SIDES.map(|side| self.model.skeleton_id(side).is_some());
         if named != [true, true] {
-            scene.message = Some("Pick the two characters in Properties.".into());
+            scene.message =
+                Some(t!("SkeletalEditor.Retarget.PickTheTwoCharactersInProperties").to_string());
             return scene;
         }
         for (i, side) in SIDES.into_iter().enumerate() {
@@ -426,9 +455,9 @@ impl RetargetEditor {
             Ok(())
         });
         self.shell.status = Some(match found {
-            0 => "Nothing else has a matching name.".into(),
-            1 => "Matched one more.".into(),
-            n => format!("Matched {n}."),
+            0 => t!("SkeletalEditor.Retarget.NothingElseHasAMatchingName").to_string(),
+            1 => t!("SkeletalEditor.Retarget.MatchedOneMore").to_string(),
+            n => t!("SkeletalEditor.Retarget.MatchedN", n = n).to_string(),
         });
     }
 
@@ -439,21 +468,25 @@ impl RetargetEditor {
     /// Write the clip being played as a new sequence of the target.
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let made = (|| {
-            let playing = self.playing.as_ref().ok_or("Pick a clip first")?;
+            let playing = self
+                .playing
+                .as_ref()
+                .ok_or(t!("SkeletalEditor.Retarget.PickAClipFirst").to_string())?;
             let plan = self.plan.as_ref().and_then(|p| p.1.as_ref());
-            let plan = plan.ok_or("Both characters are needed first")?;
+            let plan =
+                plan.ok_or(t!("SkeletalEditor.Retarget.BothCharactersAreNeededFirst").to_string())?;
             let id = self
                 .model
                 .skeleton_id(Side::Target)
-                .ok_or("Pick a target first")?;
+                .ok_or(t!("SkeletalEditor.Retarget.PickATargetFirst").to_string())?;
             let skeleton = self
                 .files
                 .skeleton(&id)
-                .ok_or("The target could not be read")?;
+                .ok_or(t!("SkeletalEditor.Retarget.TheTargetCouldNotBeRead").to_string())?;
             let index = ProjectRefIndex::new(&self.shell.root);
             let from = index
                 .locate_path(AnimationSequenceAssetKind::KIND, &playing.id)
-                .ok_or("The clip's file is gone")?;
+                .ok_or(t!("SkeletalEditor.Retarget.TheClipSFileIsGone").to_string())?;
             let who = self.character_name(Side::Target);
             let what = &playing.asset.clip.name;
             let asset = plan.bake(
@@ -474,7 +507,7 @@ impl RetargetEditor {
                 })
                 .map(|name| from.with_file_name(format!("{name}.animseq")))
                 .find(|p| !engine_fs::virtual_fs::exists(p).unwrap_or(false))
-                .ok_or("No free file name")?;
+                .ok_or(t!("SkeletalEditor.Retarget.NoFreeFileName").to_string())?;
             skeletal_assets::assets::save_animseq_asset(&path, &asset)
                 .map_err(|e| e.to_string())?;
             crate::core::asset_index::record_asset(&self.shell.root, &path);
@@ -483,7 +516,13 @@ impl RetargetEditor {
         match made {
             Ok(path) => {
                 let file = path.file_name().map(|n| n.to_string_lossy().to_string());
-                self.shell.status = Some(format!("Created {}", file.unwrap_or_default()));
+                self.shell.status = Some(
+                    t!(
+                        "SkeletalEditor.Retarget.CreatedFile",
+                        file = file.unwrap_or_default()
+                    )
+                    .to_string(),
+                );
                 open_asset(path, window, cx);
             }
             Err(why) => self.shell.status = Some(why),
@@ -496,7 +535,7 @@ impl RetargetEditor {
     fn follows(&self, line: &Line, key: &str, ui: &Ui<Self>, cx: &mut Context<Self>) -> AnyElement {
         let parts = self.model.parts(Side::Source);
         let label = match &line.from {
-            None => "Nothing".to_string(),
+            None => t!("SkeletalEditor.Retarget.Nothing").to_string(),
             Some(from) => match parts.iter().find(|p| p.0 == *from) {
                 Some(part) => part.1.clone(),
                 None => format!("{from} (missing)"),
@@ -508,11 +547,13 @@ impl RetargetEditor {
             label,
             move |e: &mut Self, _| {
                 let near = e.model.suggestions(&to);
-                let item = |label: String, from: Option<String>, detail: &'static str| {
+                let item = |label: String, from: Option<String>, detail: String| {
                     let (to, on) = (to.clone(), now == from);
                     Item::new(label, move |e: &mut Self, w, cx| {
                         edit(e, w, cx, |m| {
-                            m.edit_line(&to, "Follow", |l| l.from = from.clone())
+                            m.edit_line(&to, "SkeletalEditor.Retarget.Follow", |l| {
+                                l.from = from.clone()
+                            })
                         });
                     })
                     .detail(detail)
@@ -521,12 +562,16 @@ impl RetargetEditor {
                 let mut parts = e.model.parts(Side::Source);
                 // Likely ones first, the rest in their own order.
                 parts.sort_by_key(|p| near.iter().position(|n| *n == p.0).unwrap_or(usize::MAX));
-                let mut items = vec![item("Nothing".into(), None, "")];
+                let mut items = vec![item(
+                    t!("SkeletalEditor.Retarget.Nothing").to_string(),
+                    None,
+                    String::new(),
+                )];
                 items.extend(parts.into_iter().map(|(id, label)| {
                     let detail = if near.contains(&id) {
-                        "similar name"
+                        t!("SkeletalEditor.Retarget.SimilarName").to_string()
                     } else {
-                        ""
+                        String::new()
                     };
                     item(label, Some(id), detail)
                 }));
@@ -541,7 +586,7 @@ impl RetargetEditor {
         let lines = self.model.lines();
         let by_limb = self.model.by_limb();
         let plants = !self.model.is_profile();
-        let head = |text: &'static str| {
+        let head = |text: String| {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
@@ -558,20 +603,24 @@ impl RetargetEditor {
             .border_color(theme.border)
             .child(
                 head(if by_limb {
-                    "Target limb"
+                    t!("SkeletalEditor.Retarget.TargetLimb").to_string()
                 } else {
-                    "Target bone"
+                    t!("SkeletalEditor.Retarget.TargetBone").to_string()
                 })
                 .w(px(190.0)),
             )
-            .child(head("Follows").flex_1())
-            .when(by_limb, |r| r.child(head("Amount").w(px(190.0))))
-            .when(plants, |r| r.child(head("Plant").w(px(60.0))))
-            .child(head("").w(px(150.0)));
+            .child(head(t!("SkeletalEditor.Retarget.Follows").to_string()).flex_1())
+            .when(by_limb, |r| {
+                r.child(head(t!("SkeletalEditor.Retarget.Amount").to_string()).w(px(190.0)))
+            })
+            .when(plants, |r| {
+                r.child(head(t!("SkeletalEditor.Retarget.Plant").to_string()).w(px(60.0)))
+            })
+            .child(head(String::new()).w(px(150.0)));
         if lines.is_empty() {
             let text = match by_limb {
-                true => "The target's IK rig has no limbs yet.",
-                false => "Pick a target character in Properties.",
+                true => t!("SkeletalEditor.Retarget.TheTargetSIKRigHas").to_string(),
+                false => t!("SkeletalEditor.Retarget.PickATargetCharacterInProperties").to_string(),
             };
             return v_flex()
                 .size_full()
@@ -602,10 +651,12 @@ impl RetargetEditor {
                             None => (line.to.clone(), false),
                         };
                         let state = match &line.from {
-                            _ if !known => "Not on the target",
-                            None => "Keeps its rest pose",
-                            Some(from) if !sources.contains(from) => "Not on the source",
-                            _ => "",
+                            _ if !known => t!("SkeletalEditor.Retarget.NotOnTheTarget").to_string(),
+                            None => t!("SkeletalEditor.Retarget.KeepsItsRestPose").to_string(),
+                            Some(from) if !sources.contains(from) => {
+                                t!("SkeletalEditor.Retarget.NotOnTheSource").to_string()
+                            }
+                            _ => String::new(),
                         };
                         let pick = line.to.clone();
                         h_flex()
@@ -645,7 +696,11 @@ impl RetargetEditor {
                                     Num::range(0.0, 1.0).step(0.005),
                                     move |e, v, w, cx| {
                                         edit(e, w, cx, |m| {
-                                            m.edit_line(&to, "Amount", |l| l.amount = Some(v))
+                                            m.edit_line(
+                                                &to,
+                                                "SkeletalEditor.Retarget.Amount",
+                                                |l| l.amount = Some(v),
+                                            )
                                         });
                                     },
                                     cx,
@@ -659,7 +714,7 @@ impl RetargetEditor {
                                     plant.enabled,
                                     move |e, on, w, cx| {
                                         edit(e, w, cx, |m| {
-                                            m.edit_line(&to, "Plant", |l| {
+                                            m.edit_line(&to, "SkeletalEditor.Retarget.Plant", |l| {
                                                 if let Some(p) = &mut l.plant {
                                                     p.enabled = on;
                                                 }
@@ -715,14 +770,21 @@ impl RetargetEditor {
             .find(|p| p.0 == line.to)
             .map_or(line.to.clone(), |p| p.1);
         let kind = if self.model.by_limb() {
-            "Limb mapping"
+            t!("SkeletalEditor.Retarget.LimbMapping").to_string()
         } else {
-            "Bone mapping"
+            t!("SkeletalEditor.Retarget.BoneMapping").to_string()
         };
         let unit = Num::range(0.0, 1.0).step(0.005);
-        let mut turn = vec![ui.row("Follows", vec![self.follows(line, "map-from", ui, cx)], cx)];
+        let mut turn = vec![ui.row(
+            &t!("SkeletalEditor.Retarget.Follows"),
+            vec![self.follows(line, "map-from", ui, cx)],
+            cx,
+        )];
         let (to, now) = (line.to.clone(), line.spread);
-        let label = SPREADS.iter().find(|s| s.2 == now).map_or("", |s| s.0);
+        let label = SPREADS
+            .iter()
+            .find(|s| s.2 == now)
+            .map_or_else(String::new, |s| t!(s.0).to_string());
         let spread = ui.choice(
             "map-spread",
             label,
@@ -731,19 +793,25 @@ impl RetargetEditor {
                     .iter()
                     .map(|&(label, detail, mode)| {
                         let to = to.clone();
-                        Item::new(label, move |e: &mut Self, w, cx| {
+                        Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
                             edit(e, w, cx, |m| {
-                                m.edit_line(&to, "Rotation", |l| l.spread = mode)
+                                m.edit_line(&to, "SkeletalEditor.Retarget.Rotation", |l| {
+                                    l.spread = mode
+                                })
                             });
                         })
-                        .detail(detail)
+                        .detail(if detail.is_empty() {
+                            String::new()
+                        } else {
+                            t!(detail).to_string()
+                        })
                         .checked(mode == now)
                     })
                     .collect()
             },
             cx,
         );
-        turn.push(ui.row("Spread", vec![spread], cx));
+        turn.push(ui.row(&t!("SkeletalEditor.Retarget.Spread"), vec![spread], cx));
         if let Some(amount) = line.amount {
             let to = line.to.clone();
             let amount = ui.slider(
@@ -752,15 +820,20 @@ impl RetargetEditor {
                 unit,
                 move |e, v, w, cx| {
                     edit(e, w, cx, |m| {
-                        m.edit_line(&to, "Amount", |l| l.amount = Some(v))
+                        m.edit_line(&to, "SkeletalEditor.Retarget.Amount", |l| {
+                            l.amount = Some(v)
+                        })
                     });
                 },
                 cx,
             );
-            turn.push(ui.row("Amount", vec![amount], cx));
+            turn.push(ui.row(&t!("SkeletalEditor.Retarget.Amount"), vec![amount], cx));
         }
         let (to, now) = (line.to.clone(), line.carry);
-        let label = CARRIES.iter().find(|s| s.1 == now).map_or("", |s| s.0);
+        let label = CARRIES
+            .iter()
+            .find(|s| s.1 == now)
+            .map_or_else(String::new, |s| t!(s.0).to_string());
         let carry = ui.choice(
             "map-carry",
             label,
@@ -769,9 +842,11 @@ impl RetargetEditor {
                     .iter()
                     .map(|&(label, mode)| {
                         let to = to.clone();
-                        Item::new(label, move |e: &mut Self, w, cx| {
+                        Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
                             edit(e, w, cx, |m| {
-                                m.edit_line(&to, "Position", |l| l.carry = mode)
+                                m.edit_line(&to, "SkeletalEditor.Retarget.Position", |l| {
+                                    l.carry = mode
+                                })
                             });
                         })
                         .checked(mode == now)
@@ -780,7 +855,7 @@ impl RetargetEditor {
             },
             cx,
         );
-        let mut place = vec![ui.row("Bone lengths", vec![carry], cx)];
+        let mut place = vec![ui.row(&t!("SkeletalEditor.Retarget.BoneLengths"), vec![carry], cx)];
         if let Some(amount) = line.carry_amount.filter(|_| now != TranslationMode::None) {
             let to = line.to.clone();
             let amount = ui.slider(
@@ -789,42 +864,56 @@ impl RetargetEditor {
                 unit,
                 move |e, v, w, cx| {
                     edit(e, w, cx, |m| {
-                        m.edit_line(&to, "Position amount", |l| l.carry_amount = Some(v))
+                        m.edit_line(&to, "SkeletalEditor.Retarget.PositionAmount", |l| {
+                            l.carry_amount = Some(v)
+                        })
                     });
                 },
                 cx,
             );
-            place.push(ui.row("Amount", vec![amount], cx));
+            place.push(ui.row(&t!("SkeletalEditor.Retarget.Amount"), vec![amount], cx));
         }
         let mut out = vec![
             ui.heading(IconName::DataTransferBoth, title, kind, Vec::new(), cx),
-            ui.section("Copy rotation", None, turn, cx),
-            ui.section("Copy position", None, place, cx),
+            ui.section(
+                t!("SkeletalEditor.Retarget.CopyRotation").to_string(),
+                None,
+                turn,
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.Retarget.CopyPosition").to_string(),
+                None,
+                place,
+                cx,
+            ),
         ];
         if let Some(plant) = &line.plant {
             type Field = fn(&mut skeletal_assets::ik_retarget::IkSettings) -> &mut f32;
             let to = line.to.clone();
             let on = ui.switch("map-plant", plant.enabled, move |e, on, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_line(&to, "Plant", |l| {
+                    m.edit_line(&to, "SkeletalEditor.Retarget.Plant", |l| {
                         if let Some(p) = &mut l.plant {
                             p.enabled = on;
                         }
                     })
                 });
             });
-            let mut rows = vec![ui.row("Use IK", vec![on], cx)];
+            let mut rows = vec![ui.row(&t!("SkeletalEditor.Retarget.UseIK"), vec![on], cx)];
             if plant.enabled {
                 let fields: [(&str, &str, Num, Field); 3] = [
-                    ("Strength", "blend", unit, |p| &mut p.blend_to_source),
+                    ("SkeletalEditor.Retarget.Strength", "blend", unit, |p| {
+                        &mut p.blend_to_source
+                    }),
                     (
-                        "Height",
+                        "SkeletalEditor.Retarget.Height",
                         "height",
                         Num::range(0.3, 1.5).step(0.005).unit("\u{d7}"),
                         |p| &mut p.scale_vertical,
                     ),
                     (
-                        "Reach",
+                        "SkeletalEditor.Retarget.Reach",
                         "reach",
                         Num::range(0.3, 1.5).step(0.005).unit("\u{d7}"),
                         |p| &mut p.extension,
@@ -848,7 +937,7 @@ impl RetargetEditor {
                         },
                         cx,
                     );
-                    rows.push(ui.row(label, vec![slider], cx));
+                    rows.push(ui.row(&t!(label), vec![slider], cx));
                 }
                 let offset = [0, 1, 2].map(|i| {
                     let to = line.to.clone();
@@ -858,7 +947,7 @@ impl RetargetEditor {
                         NUM.axis(i).step(0.005),
                         move |e, v, w, cx| {
                             edit(e, w, cx, |m| {
-                                m.edit_line(&to, "Plant offset", |l| {
+                                m.edit_line(&to, "SkeletalEditor.Retarget.PlantOffset", |l| {
                                     if let Some(p) = &mut l.plant {
                                         p.static_offset[i] = v;
                                     }
@@ -868,9 +957,14 @@ impl RetargetEditor {
                         cx,
                     )
                 });
-                rows.push(ui.row("Offset", offset.into(), cx));
+                rows.push(ui.row(&t!("SkeletalEditor.Retarget.Offset"), offset.into(), cx));
             }
-            out.push(ui.section("Plant where the source does", None, rows, cx));
+            out.push(ui.section(
+                t!("SkeletalEditor.Retarget.PlantWhereTheSourceDoes").to_string(),
+                None,
+                rows,
+                cx,
+            ));
         }
         out
     }
@@ -908,7 +1002,7 @@ impl RetargetEditor {
         });
         let id = bone.to_string();
         let one = Button::new("turn-reset")
-            .label("Reset bone")
+            .label(t!("SkeletalEditor.Retarget.ResetBone").to_string())
             .outline()
             .small()
             .on_click(cx.listener(move |e, _, w, cx| {
@@ -922,7 +1016,7 @@ impl RetargetEditor {
         if self.model.has_turns(side) {
             buttons.push(
                 Button::new("turns-reset")
-                    .label("Reset all")
+                    .label(t!("SkeletalEditor.Retarget.ResetAll").to_string())
                     .ghost()
                     .small()
                     .on_click(cx.listener(move |e, _, w, cx| {
@@ -934,14 +1028,22 @@ impl RetargetEditor {
                     .into_any_element(),
             );
         }
-        let kind = format!("{} rest pose", side.title());
+        let kind = t!("SkeletalEditor.Retarget.SideRestPose", side = side.title()).to_string();
         vec![
             ui.heading(IconName::SelectPoint3d, name, kind, Vec::new(), cx),
-            ui.section("Turned from its reference", None, vec![
-                ui.row("Rotation", fields.into(), cx),
-                ui.row("", buttons, cx),
-                ui.note("Turn bones until both characters stand the same way. Clips then carry over without a constant tilt.", cx),
-            ], cx),
+            ui.section(
+                t!("SkeletalEditor.Retarget.TurnedFromItsReference").to_string(),
+                None,
+                vec![
+                    ui.row(&t!("SkeletalEditor.Retarget.Rotation"), fields.into(), cx),
+                    ui.row("", buttons, cx),
+                    ui.note(
+                        t!("SkeletalEditor.Retarget.TurnBonesUntilBothCharactersStand").to_string(),
+                        cx,
+                    ),
+                ],
+                cx,
+            ),
         ]
     }
 
@@ -952,7 +1054,7 @@ impl RetargetEditor {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
-        let key = side.title();
+        let key = format!("{side:?}");
         let profile = self.model.is_profile();
         if profile {
             let id = self.model.skeleton_id(side);
@@ -973,7 +1075,7 @@ impl RetargetEditor {
                 },
                 cx,
             );
-            rows.push(ui.row(key, vec![pick], cx));
+            rows.push(ui.row(&key, vec![pick], cx));
         }
         if self.model.by_limb() {
             let of = self.model.skeleton_id(side).filter(|_| profile);
@@ -992,7 +1094,8 @@ impl RetargetEditor {
                 },
                 cx,
             );
-            rows.push(ui.row(if profile { "Its IK rig" } else { key }, vec![pick], cx));
+            let its = t!("SkeletalEditor.Retarget.ItsIKRig");
+            rows.push(ui.row(if profile { &its } else { &key }, vec![pick], cx));
         }
         rows
     }
@@ -1011,9 +1114,8 @@ impl RetargetEditor {
                 Some(rig) => found.push(rig.id.clone()),
                 None => {
                     let who = self.character_name(side);
-                    self.shell.status = Some(format!(
-                        "{who} has no IK rig yet. Make one to map by limbs."
-                    ));
+                    self.shell.status =
+                        Some(t!("SkeletalEditor.Retarget.WhoHasNoIKRigYet", who = who).to_string());
                     cx.notify();
                     return;
                 }
@@ -1046,12 +1148,14 @@ impl RetargetEditor {
                                 .collect()
                         })
                 };
-                let label = now.as_ref().map_or("None".into(), |id| {
-                    of(self)
-                        .into_iter()
-                        .find(|b| b.0 == *id)
-                        .map_or(id.clone(), |b| b.1)
-                });
+                let label =
+                    now.as_ref()
+                        .map_or(t!("SkeletalEditor.Retarget.None").to_string(), |id| {
+                            of(self)
+                                .into_iter()
+                                .find(|b| b.0 == *id)
+                                .map_or(id.clone(), |b| b.1)
+                        });
                 let pick = ui.choice(
                     &format!("body-bone-{i}"),
                     label,
@@ -1062,7 +1166,7 @@ impl RetargetEditor {
                                 let on = now.as_ref() == Some(&id);
                                 Item::new(name, move |e: &mut Self, w, cx| {
                                     edit(e, w, cx, |m| {
-                                        m.edit_body("Body bone", |b| {
+                                        m.edit_body("SkeletalEditor.Retarget.BodyBone", |b| {
                                             if let Some(bones) = &mut b.bones {
                                                 bones[i] = Some(id.clone());
                                             }
@@ -1076,7 +1180,14 @@ impl RetargetEditor {
                     },
                     cx,
                 );
-                rows.push(ui.row(["Source bone", "Target bone"][i], vec![pick], cx));
+                rows.push(ui.row(
+                    &[
+                        t!("SkeletalEditor.Retarget.SourceBone"),
+                        t!("SkeletalEditor.Retarget.TargetBone"),
+                    ][i],
+                    vec![pick],
+                    cx,
+                ));
             }
         }
         if let Some(ratio) = body.ratio {
@@ -1093,7 +1204,7 @@ impl RetargetEditor {
                     RootScale::Fixed { factor: measured }
                 };
                 edit(e, w, cx, |m| {
-                    m.edit_body("Size ratio", |b| b.ratio = Some(to));
+                    m.edit_body("SkeletalEditor.Retarget.SizeRatio", |b| b.ratio = Some(to));
                     Ok(())
                 });
             });
@@ -1103,7 +1214,13 @@ impl RetargetEditor {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("Measured: {measured:.2}\u{d7}"))
+                        .child(
+                            t!(
+                                "SkeletalEditor.Retarget.MeasuredMeasured",
+                                measured = format!("{:.2}", measured)
+                            )
+                            .to_string(),
+                        )
                         .into_any_element(),
                 ),
                 RootScale::Fixed { factor } => controls.push(ui.number(
@@ -1112,7 +1229,7 @@ impl RetargetEditor {
                     times(0.01, 100.0),
                     move |e, v, w, cx| {
                         edit(e, w, cx, |m| {
-                            m.edit_body("Size ratio", |b| {
+                            m.edit_body("SkeletalEditor.Retarget.SizeRatio", |b| {
                                 b.ratio = Some(RootScale::Fixed { factor: v })
                             });
                             Ok(())
@@ -1121,7 +1238,7 @@ impl RetargetEditor {
                     cx,
                 )),
             }
-            rows.push(ui.row("Fit to size", controls, cx));
+            rows.push(ui.row(&t!("SkeletalEditor.Retarget.FitToSize"), controls, cx));
         }
         if let Some(scale) = body.scale {
             for i in 0..2 {
@@ -1132,17 +1249,30 @@ impl RetargetEditor {
                     range,
                     move |e, v, w, cx| {
                         edit(e, w, cx, |m| {
-                            m.edit_body(["Stride", "Body height"][i], |b| {
-                                if let Some(scale) = &mut b.scale {
-                                    scale[i] = v;
-                                }
-                            });
+                            m.edit_body(
+                                [
+                                    "SkeletalEditor.Retarget.Stride",
+                                    "SkeletalEditor.Retarget.BodyHeight",
+                                ][i],
+                                |b| {
+                                    if let Some(scale) = &mut b.scale {
+                                        scale[i] = v;
+                                    }
+                                },
+                            );
                             Ok(())
                         });
                     },
                     cx,
                 );
-                rows.push(ui.row(["Stride", "Up and down"][i], vec![slider], cx));
+                rows.push(ui.row(
+                    &[
+                        t!("SkeletalEditor.Retarget.Stride"),
+                        t!("SkeletalEditor.Retarget.UpAndDown"),
+                    ][i],
+                    vec![slider],
+                    cx,
+                ));
             }
         }
         let travel = ui.slider(
@@ -1151,7 +1281,7 @@ impl RetargetEditor {
             unit,
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_body("Body movement", |b| b.travel = v);
+                    m.edit_body("SkeletalEditor.Retarget.BodyMovement", |b| b.travel = v);
                     Ok(())
                 });
             },
@@ -1163,14 +1293,14 @@ impl RetargetEditor {
             unit,
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_body("Body turning", |b| b.turn = v);
+                    m.edit_body("SkeletalEditor.Retarget.BodyTurning", |b| b.turn = v);
                     Ok(())
                 });
             },
             cx,
         );
-        rows.push(ui.row("Movement", vec![travel], cx));
-        rows.push(ui.row("Turning", vec![turn], cx));
+        rows.push(ui.row(&t!("SkeletalEditor.Retarget.Movement"), vec![travel], cx));
+        rows.push(ui.row(&t!("SkeletalEditor.Retarget.Turning"), vec![turn], cx));
         if let Some(offset) = body.offset {
             let offset = [0, 1, 2].map(|i| {
                 ui.number(
@@ -1179,7 +1309,7 @@ impl RetargetEditor {
                     NUM.axis(i).step(0.005),
                     move |e, v, w, cx| {
                         edit(e, w, cx, |m| {
-                            m.edit_body("Body offset", |b| {
+                            m.edit_body("SkeletalEditor.Retarget.BodyOffset", |b| {
                                 if let Some(offset) = &mut b.offset {
                                     offset[i] = v;
                                 }
@@ -1190,7 +1320,7 @@ impl RetargetEditor {
                     cx,
                 )
             });
-            rows.push(ui.row("Offset", offset.into(), cx));
+            rows.push(ui.row(&t!("SkeletalEditor.Retarget.Offset"), offset.into(), cx));
         }
         rows
     }
@@ -1200,7 +1330,7 @@ impl RetargetEditor {
         let name = ui.text(
             "retarget-name",
             &title,
-            "Name",
+            &t!("SkeletalEditor.Retarget.Name"),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
                     m.rename(&v);
@@ -1209,7 +1339,7 @@ impl RetargetEditor {
             },
             cx,
         );
-        let mut rows = vec![ui.row("Name", vec![name], cx)];
+        let mut rows = vec![ui.row(&t!("SkeletalEditor.Retarget.Name"), vec![name], cx)];
         for side in SIDES {
             rows.extend(self.character_rows(side, ui, cx));
         }
@@ -1217,43 +1347,63 @@ impl RetargetEditor {
             let limbs = self.model.by_limb();
             let by = ui.choice(
                 "map-by",
-                if limbs { "Limbs" } else { "Bones" },
+                if limbs {
+                    t!("SkeletalEditor.Retarget.Limbs").to_string()
+                } else {
+                    t!("SkeletalEditor.Retarget.Bones").to_string()
+                },
                 move |_, _| {
                     vec![
-                        Item::new("Bones", |e: &mut Self, w, cx| {
-                            if e.model.by_limb() {
-                                edit(e, w, cx, |m| {
-                                    m.map_by(None);
-                                    m.match_by_name();
-                                    Ok(())
-                                });
-                            }
-                        })
-                        .detail("One line per bone")
+                        Item::new(
+                            t!("SkeletalEditor.Retarget.Bones").to_string(),
+                            |e: &mut Self, w, cx| {
+                                if e.model.by_limb() {
+                                    edit(e, w, cx, |m| {
+                                        m.map_by(None);
+                                        m.match_by_name();
+                                        Ok(())
+                                    });
+                                }
+                            },
+                        )
+                        .detail(t!("SkeletalEditor.Retarget.OneLinePerBone").to_string())
                         .checked(!limbs),
-                        Item::new("Limbs", |e: &mut Self, w, cx| {
-                            if !e.model.by_limb() {
-                                e.map_by_limb(w, cx);
-                            }
-                        })
-                        .detail("Uses both IK rigs")
+                        Item::new(
+                            t!("SkeletalEditor.Retarget.Limbs").to_string(),
+                            |e: &mut Self, w, cx| {
+                                if !e.model.by_limb() {
+                                    e.map_by_limb(w, cx);
+                                }
+                            },
+                        )
+                        .detail(t!("SkeletalEditor.Retarget.UsesBothIKRigs").to_string())
                         .checked(limbs),
                     ]
                 },
                 cx,
             );
-            rows.push(ui.row("Map", vec![by], cx));
+            rows.push(ui.row(&t!("SkeletalEditor.Retarget.Map"), vec![by], cx));
         }
         vec![
             ui.heading(
                 IconName::DataTransferBoth,
                 title,
-                "Retargeter",
+                t!("SkeletalEditor.Retarget.Retargeter").to_string(),
                 Vec::new(),
                 cx,
             ),
-            ui.section("Characters", None, rows, cx),
-            ui.section("Body movement", None, self.body_rows(ui, cx), cx),
+            ui.section(
+                t!("SkeletalEditor.Retarget.Characters").to_string(),
+                None,
+                rows,
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.Retarget.BodyMovement").to_string(),
+                None,
+                self.body_rows(ui, cx),
+                cx,
+            ),
             used_by(self, ui, cx),
         ]
     }
@@ -1262,11 +1412,11 @@ impl RetargetEditor {
 impl Studio for RetargetEditor {
     type Model = RetargetModel;
     const KIND: Kind = Kind {
-        title: "Retargeter",
+        title: "SkeletalEditor.Retarget.Retargeter",
         icon: IconName::DataTransferBoth,
-        left: "Clips to retarget",
-        center: "Viewport",
-        bottom: Some(("Mapping", 262.0)),
+        left: "SkeletalEditor.Retarget.ClipsToRetarget",
+        center: "SkeletalEditor.Retarget.Viewport",
+        bottom: Some(("SkeletalEditor.Retarget.Mapping", 262.0)),
         assets: false,
     };
 
@@ -1305,11 +1455,21 @@ impl Studio for RetargetEditor {
                         .child(
                             Button::new("retarget-create")
                                 .icon(IconName::Plus)
-                                .label(format!("Create {what} for {who}"))
+                                .label(
+                                    t!(
+                                        "SkeletalEditor.Retarget.CreateWhatForWho",
+                                        what = what,
+                                        who = who
+                                    )
+                                    .to_string(),
+                                )
                                 .primary()
                                 .small()
                                 .w_full()
-                                .tooltip("Writes a new sequence beside the clip")
+                                .tooltip(
+                                    t!("SkeletalEditor.Retarget.WritesANewSequenceBesideThe")
+                                        .to_string(),
+                                )
                                 .on_click(cx.listener(|e, _, w, cx| e.create(w, cx))),
                         ),
                 )
@@ -1329,14 +1489,17 @@ impl Studio for RetargetEditor {
             "retarget-view",
             vec![
                 choice(
-                    "Side by side",
-                    "Both next to each other",
+                    t!("SkeletalEditor.Retarget.SideBySide").to_string(),
+                    t!("SkeletalEditor.Retarget.BothNextToEachOther").to_string(),
                     !self.overlay,
                     |e: &mut Self, _, cx| e.stand(false, cx),
                 ),
-                choice("Overlay", "Both in one place", self.overlay, |e, _, cx| {
-                    e.stand(true, cx)
-                }),
+                choice(
+                    t!("SkeletalEditor.Retarget.Overlay").to_string(),
+                    t!("SkeletalEditor.Retarget.BothInOnePlace").to_string(),
+                    self.overlay,
+                    |e, _, cx| e.stand(true, cx),
+                ),
             ],
             cx,
         );
@@ -1344,14 +1507,14 @@ impl Studio for RetargetEditor {
             "retarget-mode",
             vec![
                 choice(
-                    "Animate",
-                    "Play the clip on both",
+                    t!("SkeletalEditor.Retarget.Animate").to_string(),
+                    t!("SkeletalEditor.Retarget.PlayTheClipOnBoth").to_string(),
                     !self.matching,
                     |e: &mut Self, _, _| e.line_up(false),
                 ),
                 choice(
-                    "Match pose",
-                    "Turn bones until both rest the same way",
+                    t!("SkeletalEditor.Retarget.MatchPose").to_string(),
+                    t!("SkeletalEditor.Retarget.TurnBonesUntilBothRestThe").to_string(),
                     self.matching,
                     |e, _, _| e.line_up(true),
                 ),
@@ -1410,16 +1573,16 @@ impl Studio for RetargetEditor {
     fn bottom(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let by_name = Button::new("retarget-match")
             .icon(IconName::Link)
-            .label("Match by name")
+            .label(t!("SkeletalEditor.Retarget.MatchByName").to_string())
             .ghost()
             .small()
-            .tooltip("Map everything that follows nothing yet and has a namesake")
+            .tooltip(t!("SkeletalEditor.Retarget.MapEverythingThatFollowsNothingYet").to_string())
             .on_click(cx.listener(|e, _, w, cx| e.match_names(w, cx)))
             .into_any_element();
         let settings = tool(
             "retarget-settings",
             IconName::Settings,
-            "Characters and body movement",
+            t!("SkeletalEditor.Retarget.CharactersAndBodyMovement").to_string(),
             cx,
             |e, _, _| {
                 e.model.selection = AnimSelection::None;
@@ -1456,30 +1619,62 @@ impl Studio for RetargetEditor {
     }
 
     fn menu(&self, menu: PopupMenu, me: WeakEntity<Self>) -> PopupMenu {
-        menu.item(entry(&me, "Match by name", |e, w, cx| e.match_names(w, cx)))
-            .item(entry(&me, "Follow nothing", |e, w, cx| e.delete(w, cx)))
-            .separator()
-            .item(entry(&me, "Create the clip for the target", |e, w, cx| {
-                e.create(w, cx)
-            }))
-            .item(entry(&me, "Characters and body movement", |e, _, _| {
+        menu.item(entry(
+            &me,
+            t!("SkeletalEditor.Retarget.MatchByName").to_string(),
+            |e, w, cx| e.match_names(w, cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Retarget.FollowNothing").to_string(),
+            |e, w, cx| e.delete(w, cx),
+        ))
+        .separator()
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Retarget.CreateTheClipForTheTarget").to_string(),
+            |e, w, cx| e.create(w, cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Retarget.CharactersAndBodyMovement").to_string(),
+            |e, _, _| {
                 e.model.selection = AnimSelection::None;
                 e.pose();
-            }))
+            },
+        ))
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
         if self.matching {
             vec![
-                ("Click a bone", "turn it"),
-                ("Drag a ring", "rotate"),
-                ("Drag", "orbit"),
+                (
+                    "SkeletalEditor.Retarget.ClickABone",
+                    "SkeletalEditor.Retarget.TurnIt",
+                ),
+                (
+                    "SkeletalEditor.Retarget.DragARing",
+                    "SkeletalEditor.Retarget.Rotate",
+                ),
+                (
+                    "SkeletalEditor.Retarget.Drag",
+                    "SkeletalEditor.Retarget.Orbit",
+                ),
             ]
         } else {
             vec![
-                ("Click a line", "show it on both"),
-                ("Space", "play"),
-                ("Drag", "orbit"),
+                (
+                    "SkeletalEditor.Retarget.ClickALine",
+                    "SkeletalEditor.Retarget.ShowItOnBoth",
+                ),
+                (
+                    "SkeletalEditor.Retarget.Space",
+                    "SkeletalEditor.Retarget.Play",
+                ),
+                (
+                    "SkeletalEditor.Retarget.Drag",
+                    "SkeletalEditor.Retarget.Orbit",
+                ),
             ]
         }
     }
@@ -1488,7 +1683,9 @@ impl Studio for RetargetEditor {
         match self.model.selection.clone() {
             AnimSelection::RetargetChain { name } => {
                 edit(self, window, cx, |m| {
-                    m.edit_line(&name, "Follow nothing", |l| l.from = None)
+                    m.edit_line(&name, "SkeletalEditor.Retarget.FollowNothing", |l| {
+                        l.from = None
+                    })
                 });
             }
             AnimSelection::Bone { id } => {

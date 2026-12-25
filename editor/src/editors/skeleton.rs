@@ -33,8 +33,8 @@ use crate::studio::bones::{self, TreeSpec};
 use crate::studio::clock::{choices, play_bar, tool, Choice};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
 use crate::studio::model::EditorModel;
-use crate::studio::rig::{self, bind_world, RigSlot};
 use crate::studio::reading::with_read;
+use crate::studio::rig::{self, bind_world, RigSlot};
 use crate::studio::shell::{edit, entry, links, used_by, Kind, Shell, Studio};
 use crate::studio::stage::{
     move_in_world, rotate_in_world, Actor, Mark, Scene, Stage, StageEv, StageSpec, Tool, World,
@@ -173,10 +173,22 @@ impl SkeletonEditor {
     /// Show the bones in `clip` once it is read.
     fn try_on(&mut self, clip: Option<&str>, cx: &mut Context<Self>) {
         let id = clip.map(str::to_string);
-        let wanted = id.iter().map(|id| (pulsar_reflection::AnimationSequenceAssetKind::KIND, id.clone())).collect();
-        self.reading = with_read(|e| Some(&e.files), self, wanted, cx, move |e, _| {
-            e.wear_clip(id.as_deref())
-        });
+        let wanted = id
+            .iter()
+            .map(|id| {
+                (
+                    pulsar_reflection::AnimationSequenceAssetKind::KIND,
+                    id.clone(),
+                )
+            })
+            .collect();
+        self.reading = with_read(
+            |e| Some(&e.files),
+            self,
+            wanted,
+            cx,
+            move |e, _| e.wear_clip(id.as_deref()),
+        );
     }
 
     fn wear_clip(&mut self, clip: Option<&str>) {
@@ -383,7 +395,9 @@ impl SkeletonEditor {
         f: impl FnOnce(&mut Transform),
     ) {
         edit(self, window, cx, |m| {
-            m.edit_socket(id, "Move socket", |s| f(&mut s.local_transform))
+            m.edit_socket(id, "SkeletalEditor.Skeleton.MoveSocket", |s| {
+                f(&mut s.local_transform)
+            })
         });
     }
 
@@ -402,17 +416,25 @@ impl SkeletonEditor {
         let mut tools = Vec::new();
         if sockets || bones {
             tools.push(
-                tool("k-move", IconName::Drag, "Move", cx, |e, _, _| {
-                    e.turning = false
-                })
+                tool(
+                    "k-move",
+                    IconName::Drag,
+                    t!("SkeletalEditor.Skeleton.Move").to_string(),
+                    cx,
+                    |e, _, _| e.turning = false,
+                )
                 .xsmall()
                 .selected(!self.turning)
                 .into_any_element(),
             );
             tools.push(
-                tool("k-turn", IconName::Refresh, "Rotate", cx, |e, _, _| {
-                    e.turning = true
-                })
+                tool(
+                    "k-turn",
+                    IconName::Refresh,
+                    t!("SkeletalEditor.Skeleton.Rotate").to_string(),
+                    cx,
+                    |e, _, _| e.turning = true,
+                )
                 .xsmall()
                 .selected(self.turning)
                 .into_any_element(),
@@ -423,7 +445,7 @@ impl SkeletonEditor {
                 tool(
                     "k-prop",
                     IconName::Eye,
-                    "Show a placeholder prop in the socket. It is not saved.",
+                    t!("SkeletalEditor.Skeleton.ShowAPlaceholderPropInThe").to_string(),
                     cx,
                     |e, _, _| e.prop ^= true,
                 )
@@ -465,9 +487,13 @@ impl SkeletonEditor {
         };
         let bones = affected.len();
         let sockets = &self.model.asset().sockets;
-        let sockets = sockets.iter().filter(|s| affected.contains(&s.bone_id)).count();
+        let sockets = sockets
+            .iter()
+            .filter(|s| affected.contains(&s.bone_id))
+            .count();
         self.checking = true;
-        self.shell.status = Some("Checking what uses these bones\u{2026}".into());
+        self.shell.status =
+            Some(t!("SkeletalEditor.Skeleton.CheckingWhatUsesTheseBones").to_string());
         let (root, own) = (self.shell.root.clone(), self.model.asset().id.clone());
         let made = self.model.generation();
         let hang = parent.is_some();
@@ -480,8 +506,10 @@ impl SkeletonEditor {
                 e.checking = false;
                 let checked = checked.and_then(|()| {
                     let same = e.model.generation() == made;
-                    same.then_some(())
-                        .ok_or("The skeleton changed meanwhile. Try again.".into())
+                    same.then_some(()).ok_or(
+                        t!("SkeletalEditor.Skeleton.TheSkeletonChangedMeanwhileTryAgain")
+                            .to_string(),
+                    )
                 });
                 match (checked, parent) {
                     (Err(why), _) => e.shell.status = Some(why),
@@ -536,7 +564,13 @@ impl SkeletonEditor {
     fn delete_branch(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let mut gone = 0;
         if edit(self, window, cx, |m| m.delete_branch(id).map(|n| gone = n)) && gone > 1 {
-            self.shell.status = Some(format!("Deleted {gone} bones. Undo brings them back."));
+            self.shell.status = Some(
+                t!(
+                    "SkeletalEditor.Skeleton.DeletedGoneBonesUndoBringsThem",
+                    gone = gone
+                )
+                .to_string(),
+            );
         }
     }
 
@@ -611,19 +645,23 @@ impl SkeletonEditor {
                 let (below, socket, gone) = (bone.clone(), bone.clone(), bone);
                 menu.item(entry(
                     &me,
-                    "Add a bone below",
+                    t!("SkeletalEditor.Skeleton.AddABoneBelow").to_string(),
                     move |e: &mut Self, w, cx| {
                         e.model.selection = AnimSelection::Bone { id: below.clone() };
                         e.add_bone(w, cx);
                     },
                 ))
-                .item(entry(&me, "Add a socket here", move |e, w, cx| {
-                    e.add_socket(Some(socket.clone()), w, cx)
-                }))
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.Skeleton.AddASocketHere").to_string(),
+                    move |e, w, cx| e.add_socket(Some(socket.clone()), w, cx),
+                ))
                 .separator()
-                .item(entry(&me, "Delete with all below it", move |e, w, cx| {
-                    e.restructure(gone.clone(), None, w, cx)
-                }))
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.Skeleton.DeleteWithAllBelowIt").to_string(),
+                    move |e, w, cx| e.restructure(gone.clone(), None, w, cx),
+                ))
             })),
         };
         let rows = bones::rows(&self.skeleton, &self.shut, &query);
@@ -684,7 +722,7 @@ impl SkeletonEditor {
             .children(cards)
             .children(empty.then(|| {
                 ui.note(
-                    "A socket is a place on a bone where a sword, a bag or an effect is attached.",
+                    t!("SkeletalEditor.Skeleton.ASocketIsAPlaceOn").to_string(),
                     cx,
                 )
             }))
@@ -696,7 +734,9 @@ impl SkeletonEditor {
         let now = self
             .model
             .painted()
-            .map_or("No masks yet".to_string(), |m| m.name.clone());
+            .map_or(t!("SkeletalEditor.Skeleton.NoMasksYet").to_string(), |m| {
+                m.name.clone()
+            });
         let pick = ui.choice(
             "mask-pick",
             now,
@@ -737,8 +777,16 @@ impl SkeletonEditor {
     ) -> Vec<AnyElement> {
         type Part = fn(&mut Transform) -> &mut Vec3;
         let parts: [(&str, Part, Num); 2] = [
-            ("Position", |t| &mut t.translation, NUM.step(0.002)),
-            ("Rotation", |t| &mut t.rotation, NUM.step(0.5)),
+            (
+                "SkeletalEditor.Skeleton.Position",
+                |t| &mut t.translation,
+                NUM.step(0.002),
+            ),
+            (
+                "SkeletalEditor.Skeleton.Rotation",
+                |t| &mut t.rotation,
+                NUM.step(0.5),
+            ),
         ];
         parts
             .into_iter()
@@ -759,7 +807,7 @@ impl SkeletonEditor {
                         cx,
                     )
                 });
-                ui.row(label, fields.into(), cx)
+                ui.row(&t!(label), fields.into(), cx)
             })
             .collect()
     }
@@ -773,7 +821,10 @@ impl SkeletonEditor {
         cx: &mut Context<Self>,
         set: impl Fn(&mut Self, Option<String>, &mut Window, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
-        let label = now.map_or(none.unwrap_or("None").to_string(), |b| self.name(b));
+        let label = now.map_or_else(
+            || t!(none.unwrap_or("SkeletalEditor.Skeleton.None")).to_string(),
+            |b| self.name(b),
+        );
         let now = now.map(str::to_string);
         ui.choice(
             key,
@@ -781,8 +832,10 @@ impl SkeletonEditor {
             move |e: &mut Self, _| {
                 let clear = none.map(|label| {
                     let set = set.clone();
-                    Item::new(label, move |e: &mut Self, w, cx| set(e, None, w, cx))
-                        .checked(now.is_none())
+                    Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
+                        set(e, None, w, cx)
+                    })
+                    .checked(now.is_none())
                 });
                 let bones = e.skeleton.bones.iter().map(|b| {
                     let (set, id) = (set.clone(), b.id.clone());
@@ -808,7 +861,7 @@ impl SkeletonEditor {
         let name = ui.text(
             "bone-name",
             &bone.name,
-            "Name",
+            &t!("SkeletalEditor.Skeleton.Name"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| m.rename_bone(&id, v));
             },
@@ -818,7 +871,7 @@ impl SkeletonEditor {
         let parent = self.bone_choice(
             "bone-parent",
             bone.parent.as_deref(),
-            Some("None"),
+            Some("SkeletalEditor.Skeleton.None"),
             ui,
             cx,
             move |e, to, w, cx| e.restructure(id.clone(), Some(to), w, cx),
@@ -828,7 +881,7 @@ impl SkeletonEditor {
             .icon(IconName::Trash)
             .ghost()
             .xsmall()
-            .tooltip("Delete with all below it (Del)")
+            .tooltip(t!("SkeletalEditor.Skeleton.DeleteWithAllBelowItDel").to_string())
             .on_click(cx.listener(move |e, _, w, cx| e.restructure(id.clone(), None, w, cx)))
             .into_any_element();
         let rest = if self.locked() {
@@ -841,9 +894,20 @@ impl SkeletonEditor {
                     .into_any_element()
             };
             vec![
-                ui.row("Position", vec![show(t.translation, 3)], cx),
-                ui.row("Rotation", vec![show(t.rotation, 1)], cx),
-                ui.note("Locked while clips or meshes use this skeleton. Moving a bone here would bend all of them.", cx),
+                ui.row(
+                    &t!("SkeletalEditor.Skeleton.Position"),
+                    vec![show(t.translation, 3)],
+                    cx,
+                ),
+                ui.row(
+                    &t!("SkeletalEditor.Skeleton.Rotation"),
+                    vec![show(t.rotation, 1)],
+                    cx,
+                ),
+                ui.note(
+                    t!("SkeletalEditor.Skeleton.LockedWhileClipsOrMeshesUse").to_string(),
+                    cx,
+                ),
             ]
         } else {
             let id = bone.id.clone();
@@ -856,25 +920,36 @@ impl SkeletonEditor {
             ui.heading(
                 IconName::SelectPoint3d,
                 bone.name.clone(),
-                "Bone",
+                t!("SkeletalEditor.Skeleton.Bone").to_string(),
                 vec![gone],
                 cx,
             ),
             ui.section(
-                "Bone",
+                t!("SkeletalEditor.Skeleton.Bone").to_string(),
                 None,
                 vec![
-                    ui.row("Name", vec![name], cx),
-                    ui.row("Parent", vec![parent], cx),
+                    ui.row(&t!("SkeletalEditor.Skeleton.Name"), vec![name], cx),
+                    ui.row(&t!("SkeletalEditor.Skeleton.Parent"), vec![parent], cx),
                     ui.note(
-                        "Renaming keeps the bone's id, so animations stay linked.",
+                        t!("SkeletalEditor.Skeleton.RenamingKeepsTheBoneSId").to_string(),
                         cx,
                     ),
                 ],
                 cx,
             ),
-            ui.section("Rest pose", None, rest, cx),
-            links("Animated by", "No clip moves this bone.", users, ui, cx),
+            ui.section(
+                t!("SkeletalEditor.Skeleton.RestPose").to_string(),
+                None,
+                rest,
+                cx,
+            ),
+            links(
+                t!("SkeletalEditor.Skeleton.AnimatedBy").to_string(),
+                t!("SkeletalEditor.Skeleton.NoClipMovesThisBone").to_string(),
+                users,
+                ui,
+                cx,
+            ),
         ])
     }
 
@@ -884,10 +959,12 @@ impl SkeletonEditor {
         let name = ui.text(
             "socket-name",
             &socket.name,
-            "Name",
+            &t!("SkeletalEditor.Skeleton.Name"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_socket(&id, "Rename socket", |s| s.name = v.trim().to_string())
+                    m.edit_socket(&id, "SkeletalEditor.Skeleton.RenameSocket", |s| {
+                        s.name = v.trim().to_string()
+                    })
                 });
             },
             cx,
@@ -902,14 +979,16 @@ impl SkeletonEditor {
             move |e, to, w, cx| {
                 if let Some(to) = to {
                     edit(e, w, cx, |m| {
-                        m.edit_socket(&id, "Move to another bone", |s| s.bone_id = to)
+                        m.edit_socket(&id, "SkeletalEditor.Skeleton.MoveToAnotherBone", |s| {
+                            s.bone_id = to
+                        })
                     });
                 }
             },
         );
         let mut rows = vec![
-            ui.row("Name", vec![name], cx),
-            ui.row("On bone", vec![bone], cx),
+            ui.row(&t!("SkeletalEditor.Skeleton.Name"), vec![name], cx),
+            ui.row(&t!("SkeletalEditor.Skeleton.OnBone"), vec![bone], cx),
         ];
         let id = socket.id.clone();
         rows.extend(self.transform_rows(
@@ -927,18 +1006,23 @@ impl SkeletonEditor {
             ui.heading(
                 IconName::MapPin,
                 socket.name.clone(),
-                "Socket",
+                t!("SkeletalEditor.Skeleton.Socket").to_string(),
                 vec![ui.trash(cx)],
                 cx,
             ),
-            ui.section("Socket", None, rows, cx),
             ui.section(
-                "Preview",
+                t!("SkeletalEditor.Skeleton.Socket").to_string(),
+                None,
+                rows,
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.Skeleton.Preview").to_string(),
                 None,
                 vec![
-                    ui.row("Prop", vec![prop], cx),
+                    ui.row(&t!("SkeletalEditor.Skeleton.Prop"), vec![prop], cx),
                     ui.note(
-                        "The stick only shows how a held thing would sit. It is not saved.",
+                        t!("SkeletalEditor.Skeleton.TheStickOnlyShowsHowA").to_string(),
                         cx,
                     ),
                 ],
@@ -950,12 +1034,17 @@ impl SkeletonEditor {
     fn mask_properties(&self, ui: &Ui<Self>, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let mask = self.model.painted()?.clone();
         let reached = self.weights.values().filter(|w| **w > 0.0).count();
-        let kind = format!("Mask, reaches {reached} of {} bones", self.weights.len());
+        let kind = t!(
+            "SkeletalEditor.Skeleton.MaskReachesReachedOfWeightsBones",
+            reached = reached,
+            weights = self.weights.len()
+        )
+        .to_string();
         let gone = Button::new("mask-delete")
             .icon(IconName::Trash)
             .ghost()
             .xsmall()
-            .tooltip("Delete this mask")
+            .tooltip(t!("SkeletalEditor.Skeleton.DeleteThisMask").to_string())
             .on_click(cx.listener(|e, _, w, cx| {
                 edit(e, w, cx, |m| m.delete_mask());
             }))
@@ -975,11 +1064,12 @@ impl SkeletonEditor {
                     },
                     cx,
                 );
-                let mut rows = vec![ui.row("Weight", vec![weight], cx)];
+                let mut rows =
+                    vec![ui.row(&t!("SkeletalEditor.Skeleton.Weight"), vec![weight], cx)];
                 if self.model.own_weight(&bone.id).is_some() {
                     let id = bone.id.clone();
                     let follow = Button::new("mask-follow")
-                        .label("Follow its parent again")
+                        .label(t!("SkeletalEditor.Skeleton.FollowItsParentAgain").to_string())
                         .outline()
                         .xsmall()
                         .on_click(cx.listener(move |e, _, w, cx| {
@@ -988,18 +1078,26 @@ impl SkeletonEditor {
                     rows.push(ui.row("", vec![follow.into_any_element()], cx));
                 } else {
                     rows.push(ui.note(
-                        "Follows its parent. Move the slider to give it a weight of its own.",
+                        t!("SkeletalEditor.Skeleton.FollowsItsParentMoveTheSlider").to_string(),
                         cx,
                     ));
                 }
-                out.push(ui.section(format!("{} and below", bone.name), None, rows, cx));
+                out.push(ui.section(
+                    t!("SkeletalEditor.Skeleton.NameAndBelow", name = bone.name).to_string(),
+                    None,
+                    rows,
+                    cx,
+                ));
             }
-            None => out.push(ui.note("Click a bone to set how much of it the mask takes.", cx)),
+            None => out.push(ui.note(
+                t!("SkeletalEditor.Skeleton.ClickABoneToSetHow").to_string(),
+                cx,
+            )),
         }
         let name = ui.text(
             "mask-name",
             &mask.name,
-            "Name",
+            &t!("SkeletalEditor.Skeleton.Name"),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| m.rename_mask(&v));
             },
@@ -1015,7 +1113,7 @@ impl SkeletonEditor {
             cx,
         );
         let start = |id: &'static str,
-                     label: &'static str,
+                     label: String,
                      run: fn(&mut SkeletonModel) -> Result<(), String>,
                      cx: &mut Context<Self>| {
             Button::new(id)
@@ -1033,29 +1131,34 @@ impl SkeletonEditor {
             .flex_wrap()
             .child(start(
                 "m-whole",
-                "Whole body",
+                t!("SkeletalEditor.Skeleton.WholeBody").to_string(),
                 |m| m.shape(MaskShape::WholeBody),
                 cx,
             ))
             .child(start(
                 "m-upper",
-                "Upper body",
+                t!("SkeletalEditor.Skeleton.UpperBody").to_string(),
                 |m| m.shape(MaskShape::UpperBody),
                 cx,
             ))
-            .child(start("m-invert", "Invert", |m| m.invert(), cx))
+            .child(start(
+                "m-invert",
+                t!("SkeletalEditor.Skeleton.Invert").to_string(),
+                |m| m.invert(),
+                cx,
+            ))
             .child(start(
                 "m-clear",
-                "Clear",
+                t!("SkeletalEditor.Skeleton.Clear").to_string(),
                 |m| m.shape(MaskShape::Nothing),
                 cx,
             ));
         out.push(ui.section(
-            "Mask",
+            t!("SkeletalEditor.Skeleton.Mask").to_string(),
             None,
             vec![
-                ui.row("Name", vec![name], cx),
-                ui.row("Other bones", vec![rest], cx),
+                ui.row(&t!("SkeletalEditor.Skeleton.Name"), vec![name], cx),
+                ui.row(&t!("SkeletalEditor.Skeleton.OtherBones"), vec![rest], cx),
                 shapes.into_any_element(),
             ],
             cx,
@@ -1063,13 +1166,13 @@ impl SkeletonEditor {
         let users = self.users(&format!("mask:{}", mask.name));
         if !users.is_empty() {
             out.push(ui.note(
-                "These find the mask by its name. Renaming it means picking it again there.",
+                t!("SkeletalEditor.Skeleton.TheseFindTheMaskByIts").to_string(),
                 cx,
             ));
         }
         out.push(links(
-            "Used by",
-            "No montage or graph uses this mask yet.",
+            t!("SkeletalEditor.Skeleton.UsedBy").to_string(),
+            t!("SkeletalEditor.Skeleton.NoMontageOrGraphUsesThis").to_string(),
             users,
             ui,
             cx,
@@ -1105,18 +1208,30 @@ impl SkeletonEditor {
             ui.heading(
                 IconName::SelectPoint3d,
                 title.unwrap_or_default(),
-                "Skeleton",
+                t!("SkeletalEditor.Skeleton.Skeleton").to_string(),
                 Vec::new(),
                 cx,
             ),
             ui.section(
-                "Skeleton",
+                t!("SkeletalEditor.Skeleton.Skeleton").to_string(),
                 None,
                 vec![
-                    ui.row("Bones", vec![count(a.bones.len())], cx),
-                    ui.row("Sockets", vec![count(a.sockets.iter().count())], cx),
-                    ui.row("Masks", vec![count(a.masks.len())], cx),
-                    ui.row("Shown with", vec![mesh], cx),
+                    ui.row(
+                        &t!("SkeletalEditor.Skeleton.Bones"),
+                        vec![count(a.bones.len())],
+                        cx,
+                    ),
+                    ui.row(
+                        &t!("SkeletalEditor.Skeleton.Sockets"),
+                        vec![count(a.sockets.iter().count())],
+                        cx,
+                    ),
+                    ui.row(
+                        &t!("SkeletalEditor.Skeleton.Masks"),
+                        vec![count(a.masks.len())],
+                        cx,
+                    ),
+                    ui.row(&t!("SkeletalEditor.Skeleton.ShownWith"), vec![mesh], cx),
                 ],
                 cx,
             ),
@@ -1188,10 +1303,10 @@ fn uses(root: &std::path::Path, own: &str) -> Uses {
 impl Studio for SkeletonEditor {
     type Model = SkeletonModel;
     const KIND: Kind = Kind {
-        title: "Skeleton",
+        title: "SkeletalEditor.Skeleton.Skeleton",
         icon: IconName::SelectPoint3d,
-        left: "Skeleton",
-        center: "Viewport",
+        left: "SkeletalEditor.Skeleton.Skeleton",
+        center: "SkeletalEditor.Skeleton.Viewport",
         bottom: None,
         assets: false,
     };
@@ -1222,20 +1337,20 @@ impl Studio for SkeletonEditor {
             "skeleton-tabs",
             vec![
                 tab(
-                    "Bones",
-                    "The hierarchy and rest pose",
+                    t!("SkeletalEditor.Skeleton.Bones").to_string(),
+                    t!("SkeletalEditor.Skeleton.TheHierarchyAndRestPose").to_string(),
                     Tab::Bones,
                     |e, _, _| e.show(Tab::Bones),
                 ),
                 tab(
-                    "Sockets",
-                    "Where things are attached",
+                    t!("SkeletalEditor.Skeleton.Sockets").to_string(),
+                    t!("SkeletalEditor.Skeleton.WhereThingsAreAttached").to_string(),
                     Tab::Sockets,
                     |e, _, _| e.show(Tab::Sockets),
                 ),
                 tab(
-                    "Masks",
-                    "Which bones a layer moves",
+                    t!("SkeletalEditor.Skeleton.Masks").to_string(),
+                    t!("SkeletalEditor.Skeleton.WhichBonesALayerMoves").to_string(),
                     Tab::Masks,
                     |e, _, _| e.show(Tab::Masks),
                 ),
@@ -1246,21 +1361,21 @@ impl Studio for SkeletonEditor {
             Tab::Bones => tool(
                 "add-bone",
                 IconName::Plus,
-                "Add a bone below the selected one (Insert)",
+                t!("SkeletalEditor.Skeleton.AddABoneBelowTheSelected").to_string(),
                 cx,
                 |e, w, cx| e.add_bone(w, cx),
             ),
             Tab::Sockets => tool(
                 "add-socket",
                 IconName::Plus,
-                "Add a socket (Insert)",
+                t!("SkeletalEditor.Skeleton.AddASocketInsert").to_string(),
                 cx,
                 |e, w, cx| e.add_socket(None, w, cx),
             ),
             Tab::Masks => tool(
                 "add-mask",
                 IconName::Plus,
-                "Add a mask (Insert)",
+                t!("SkeletalEditor.Skeleton.AddAMaskInsert").to_string(),
                 cx,
                 |e, w, cx| {
                     edit(e, w, cx, |m| m.add_mask());
@@ -1333,40 +1448,89 @@ impl Studio for SkeletonEditor {
     }
 
     fn menu(&self, menu: PopupMenu, me: WeakEntity<Self>) -> PopupMenu {
-        menu.item(entry(&me, "Add bone", |e, w, cx| e.add_bone(w, cx)))
-            .item(entry(&me, "Add socket", |e, w, cx| {
+        menu.item(entry(
+            &me,
+            t!("SkeletalEditor.Skeleton.AddBone").to_string(),
+            |e, w, cx| e.add_bone(w, cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Skeleton.AddSocket").to_string(),
+            |e, w, cx| {
                 let bone = e.picked_bone();
                 e.add_socket(bone, w, cx)
-            }))
-            .item(entry(&me, "Add mask", |e, w, cx| {
+            },
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Skeleton.AddMask").to_string(),
+            |e, w, cx| {
                 e.show(Tab::Masks);
                 edit(e, w, cx, |m| m.add_mask());
-            }))
-            .separator()
-            .item(entry(&me, "Skeleton properties", |e, _, _| {
+            },
+        ))
+        .separator()
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Skeleton.SkeletonProperties").to_string(),
+            |e, _, _| {
                 e.tab = Tab::Bones;
                 e.model.selection = AnimSelection::None;
-            }))
+            },
+        ))
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
         match self.tab {
             Tab::Bones => vec![
-                ("Click a bone", "select"),
-                ("Insert", "add a bone"),
-                ("Del", "delete"),
-                ("Space", "play"),
+                (
+                    "SkeletalEditor.Skeleton.ClickABone",
+                    "SkeletalEditor.Skeleton.Select",
+                ),
+                (
+                    "SkeletalEditor.Skeleton.Insert",
+                    "SkeletalEditor.Skeleton.AddABone",
+                ),
+                (
+                    "SkeletalEditor.Skeleton.Del",
+                    "SkeletalEditor.Skeleton.Delete",
+                ),
+                (
+                    "SkeletalEditor.Skeleton.Space",
+                    "SkeletalEditor.Skeleton.Play",
+                ),
             ],
             Tab::Sockets => vec![
-                ("Drag a socket", "place it"),
-                ("Insert", "add a socket"),
-                ("Del", "delete"),
-                ("Space", "play"),
+                (
+                    "SkeletalEditor.Skeleton.DragASocket",
+                    "SkeletalEditor.Skeleton.PlaceIt",
+                ),
+                (
+                    "SkeletalEditor.Skeleton.Insert",
+                    "SkeletalEditor.Skeleton.AddASocket",
+                ),
+                (
+                    "SkeletalEditor.Skeleton.Del",
+                    "SkeletalEditor.Skeleton.Delete",
+                ),
+                (
+                    "SkeletalEditor.Skeleton.Space",
+                    "SkeletalEditor.Skeleton.Play",
+                ),
             ],
             Tab::Masks => vec![
-                ("Click a bone", "set its weight"),
-                ("Del", "follow the parent again"),
-                ("Space", "play"),
+                (
+                    "SkeletalEditor.Skeleton.ClickABone",
+                    "SkeletalEditor.Skeleton.SetItsWeight",
+                ),
+                (
+                    "SkeletalEditor.Skeleton.Del",
+                    "SkeletalEditor.Skeleton.FollowTheParentAgain",
+                ),
+                (
+                    "SkeletalEditor.Skeleton.Space",
+                    "SkeletalEditor.Skeleton.Play",
+                ),
             ],
         }
     }

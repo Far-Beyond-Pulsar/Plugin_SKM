@@ -4,6 +4,7 @@
 //! input. Weights and triangulation come from the runtime's own solver
 //! ([`CompiledBlendSpace::layout`]), so the plot shows exactly what will play.
 
+use rust_i18n::t;
 use std::sync::Arc;
 
 use pulsar_reflection::{AnimationSequenceAssetKind, AssetRef};
@@ -129,7 +130,10 @@ impl BlendSpaceModel {
         }
         let sample = BlendSample::new(sequence, sx, if two_d { sy } else { None });
         let id = sample.id.clone();
-        self.doc.apply("Add sample", |a| a.samples.push(sample));
+        self.doc
+            .apply(&t!("SkeletalEditor.BlendSpaceModel.AddSample"), |a| {
+                a.samples.push(sample)
+            });
         self.selection = AnimSelection::BlendSample { id: id.clone() };
         id
     }
@@ -153,13 +157,17 @@ impl BlendSpaceModel {
             return false;
         }
         let key = format!("move:{id}");
-        self.doc.edit("Move sample", Some(&key), |a| {
-            let s = &mut a.samples[index];
-            let changed = s.x != nx || s.y != ny;
-            s.x = nx;
-            s.y = ny;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.MoveSample"),
+            Some(&key),
+            |a| {
+                let s = &mut a.samples[index];
+                let changed = s.x != nx || s.y != ny;
+                s.x = nx;
+                s.y = ny;
+                (changed, changed)
+            },
+        )
     }
 
     pub fn end_gesture(&mut self) {
@@ -173,14 +181,16 @@ impl BlendSpaceModel {
         x: Option<f32>,
         y: Option<f32>,
     ) -> Result<(), String> {
-        let index = self.sample_index(id).ok_or("no such sample")?;
+        let index = self
+            .sample_index(id)
+            .ok_or(t!("SkeletalEditor.BlendSpaceModel.NoSuchSample").to_string())?;
         let asset = self.asset();
         let (nx, ny) = (
             x.unwrap_or(asset.samples[index].x),
             y.or(asset.samples[index].y),
         );
         if !nx.is_finite() || ny.is_some_and(|v| !v.is_finite()) {
-            return Err("position must be a number".into());
+            return Err(t!("SkeletalEditor.BlendSpaceModel.PositionMustBeANumber").to_string());
         }
         if asset
             .samples
@@ -188,16 +198,22 @@ impl BlendSpaceModel {
             .enumerate()
             .any(|(i, o)| i != index && o.x == nx && o.y == ny)
         {
-            return Err("another sample is already at that position".into());
+            return Err(
+                t!("SkeletalEditor.BlendSpaceModel.AnotherSampleIsAlreadyAtThat").to_string(),
+            );
         }
         let two_d = asset.is_2d();
         let key = format!("pos:{id}");
-        self.doc.edit("Set sample position", Some(&key), |a| {
-            let s = &mut a.samples[index];
-            s.x = nx;
-            s.y = if two_d { ny } else { None };
-            (true, ())
-        });
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.SetSamplePosition"),
+            Some(&key),
+            |a| {
+                let s = &mut a.samples[index];
+                s.x = nx;
+                s.y = if two_d { ny } else { None };
+                (true, ())
+            },
+        );
         Ok(())
     }
 
@@ -209,36 +225,52 @@ impl BlendSpaceModel {
         let Some(index) = self.sample_index(id) else {
             return false;
         };
-        self.doc.edit("Set sample sequence", None, |a| {
-            let changed = a.samples[index].sequence != sequence;
-            a.samples[index].sequence = sequence;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.SetSampleSequence"),
+            None,
+            |a| {
+                let changed = a.samples[index].sequence != sequence;
+                a.samples[index].sequence = sequence;
+                (changed, changed)
+            },
+        )
     }
 
     pub fn set_sample_rate(&mut self, id: &str, rate: f32) -> Result<(), String> {
         if !rate.is_finite() || rate <= 0.0 {
-            return Err("play rate must be positive".into());
+            return Err(t!("SkeletalEditor.BlendSpaceModel.PlayRateMustBePositive").to_string());
         }
-        let index = self.sample_index(id).ok_or("no such sample")?;
+        let index = self
+            .sample_index(id)
+            .ok_or(t!("SkeletalEditor.BlendSpaceModel.NoSuchSample").to_string())?;
         let key = format!("rate:{id}");
-        self.doc.edit("Set play rate", Some(&key), |a| {
-            a.samples[index].play_rate = rate;
-            (true, ())
-        });
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.SetPlayRate"),
+            Some(&key),
+            |a| {
+                a.samples[index].play_rate = rate;
+                (true, ())
+            },
+        );
         Ok(())
     }
 
     pub fn set_sample_phase(&mut self, id: &str, phase: f32) -> Result<(), String> {
         if !phase.is_finite() || !(0.0..1.0).contains(&phase) {
-            return Err("phase offset must be in [0, 1)".into());
+            return Err(t!("SkeletalEditor.BlendSpaceModel.PhaseOffsetMustBeIn0").to_string());
         }
-        let index = self.sample_index(id).ok_or("no such sample")?;
+        let index = self
+            .sample_index(id)
+            .ok_or(t!("SkeletalEditor.BlendSpaceModel.NoSuchSample").to_string())?;
         let key = format!("phase:{id}");
-        self.doc.edit("Set phase offset", Some(&key), |a| {
-            a.samples[index].phase_offset = phase;
-            (true, ())
-        });
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.SetPhaseOffset"),
+            Some(&key),
+            |a| {
+                a.samples[index].phase_offset = phase;
+                (true, ())
+            },
+        );
         Ok(())
     }
 
@@ -246,11 +278,15 @@ impl BlendSpaceModel {
         let Some(index) = self.sample_index(id) else {
             return false;
         };
-        self.doc.edit("Set sample looping", None, |a| {
-            let changed = a.samples[index].looping != looping;
-            a.samples[index].looping = looping;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.SetSampleLooping"),
+            None,
+            |a| {
+                let changed = a.samples[index].looping != looping;
+                a.samples[index].looping = looping;
+                (changed, changed)
+            },
+        )
     }
 
     pub fn set_sample_sync_group(&mut self, id: &str, group: Option<String>) -> bool {
@@ -258,23 +294,28 @@ impl BlendSpaceModel {
             return false;
         };
         let group = group.filter(|g| !g.trim().is_empty());
-        self.doc.edit("Set sync group", None, |a| {
-            let changed = a.samples[index].sync_group != group;
-            a.samples[index].sync_group = group;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.SetSyncGroup"),
+            None,
+            |a| {
+                let changed = a.samples[index].sync_group != group;
+                a.samples[index].sync_group = group;
+                (changed, changed)
+            },
+        )
     }
 
     pub fn delete_sample(&mut self, id: &str) -> bool {
         let Some(index) = self.sample_index(id) else {
             return false;
         };
-        self.doc.apply("Delete sample", |a| {
-            a.samples.remove(index);
-            if a.sync.leader.as_deref() == Some(id) {
-                a.sync.leader = None;
-            }
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.BlendSpaceModel.DeleteSample"), |a| {
+                a.samples.remove(index);
+                if a.sync.leader.as_deref() == Some(id) {
+                    a.sync.leader = None;
+                }
+            });
         if matches!(&self.selection, AnimSelection::BlendSample { id: s } if s == id) {
             self.selection = AnimSelection::None;
         }
@@ -288,7 +329,7 @@ impl BlendSpaceModel {
         edit: impl FnOnce(&mut BlendAxis),
     ) -> Result<(), String> {
         if vertical && !self.asset().is_2d() {
-            return Err("this is a 1D blend space".into());
+            return Err(t!("SkeletalEditor.BlendSpaceModel.ThisIsA1DBlendSpace").to_string());
         }
         let mut candidate = self.asset().clone();
         {
@@ -297,7 +338,7 @@ impl BlendSpaceModel {
             } else {
                 Some(&mut candidate.x_axis)
             };
-            edit(axis.ok_or("no vertical axis")?);
+            edit(axis.ok_or(t!("SkeletalEditor.BlendSpaceModel.NoVerticalAxis").to_string())?);
         }
         candidate.validate_structure().or_else(|e| {
             // Samples left outside a narrowed axis are a diagnostic, not a refusal.
@@ -308,11 +349,15 @@ impl BlendSpaceModel {
             }
         })?;
         let key = format!("axis:{vertical}");
-        self.doc.edit("Edit axis", Some(&key), |a| {
-            a.x_axis = candidate.x_axis;
-            a.y_axis = candidate.y_axis;
-            (true, ())
-        });
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.EditAxis"),
+            Some(&key),
+            |a| {
+                a.x_axis = candidate.x_axis;
+                a.y_axis = candidate.y_axis;
+                (true, ())
+            },
+        );
         Ok(())
     }
 
@@ -323,8 +368,13 @@ impl BlendSpaceModel {
         if self.asset().is_2d() == two_d {
             return false;
         }
-        self.doc
-            .apply(if two_d { "Make 2D" } else { "Make 1D" }, |a| {
+        self.doc.apply(
+            &if two_d {
+                t!("SkeletalEditor.BlendSpaceModel.Make2D").to_string()
+            } else {
+                t!("SkeletalEditor.BlendSpaceModel.Make1D").to_string()
+            },
+            |a| {
                 if two_d {
                     let y = BlendAxis {
                         name: "Direction".into(),
@@ -347,29 +397,38 @@ impl BlendSpaceModel {
                         s.y = None;
                     }
                 }
-            });
+            },
+        );
         true
     }
 
     pub fn set_sync_mode(&mut self, mode: SyncMode) -> bool {
-        self.doc.edit("Set sync mode", None, |a| {
-            let changed = a.sync.mode != mode;
-            a.sync.mode = mode;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.SetSyncMode"),
+            None,
+            |a| {
+                let changed = a.sync.mode != mode;
+                a.sync.mode = mode;
+                (changed, changed)
+            },
+        )
     }
 
     pub fn set_sync_leader(&mut self, leader: Option<String>) -> Result<(), String> {
         if let Some(l) = &leader {
             if self.sample_index(l).is_none() {
-                return Err("the leader must be one of the samples".into());
+                return Err(t!("SkeletalEditor.BlendSpaceModel.TheLeaderMustBeOneOf").to_string());
             }
         }
-        self.doc.edit("Set sync leader", None, |a| {
-            let changed = a.sync.leader != leader;
-            a.sync.leader = leader;
-            (changed, ())
-        });
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.SetSyncLeader"),
+            None,
+            |a| {
+                let changed = a.sync.leader != leader;
+                a.sync.leader = leader;
+                (changed, ())
+            },
+        );
         Ok(())
     }
 
@@ -378,11 +437,15 @@ impl BlendSpaceModel {
         if name.is_empty() {
             return false;
         }
-        self.doc.edit("Rename", Some("rename"), |a| {
-            let changed = a.name != name;
-            a.set_asset_name(name);
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.BlendSpaceModel.Rename"),
+            Some("rename"),
+            |a| {
+                let changed = a.name != name;
+                a.set_asset_name(name);
+                (changed, changed)
+            },
+        )
     }
 
     pub fn set_input(&mut self, x: f32, y: f32) {

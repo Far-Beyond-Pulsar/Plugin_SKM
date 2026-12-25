@@ -2,6 +2,7 @@
 //! a gutter, zoom, pan, snapping, box selection and the playhead.
 
 use gpui::CursorStyle;
+use rust_i18n::t;
 
 use super::surface::{alpha, mix, Align, Ev, HitKey, Painter, Pointer, Rgba4};
 
@@ -114,7 +115,7 @@ impl Default for Lanes {
             pps: 100.0,
             gutter: 200.0,
             snap: true,
-            title: "Frames",
+            title: "SkeletalEditor.Lanes.Frames",
             marquee: None,
             boxes: false,
             fitted: true,
@@ -248,7 +249,7 @@ impl Lanes {
         });
         p.fill(g, 0.0, 1.0, h, look.border);
         p.label(
-            this.title,
+            t!(this.title).to_string(),
             (10.0, 12.0),
             11.0,
             look.dim,
@@ -390,7 +391,7 @@ impl Lanes {
             ) {
                 p.round(g - 26.0, mid - 9.0, 18.0, 18.0, 4.0, look.border);
             }
-            p.tip(tip);
+            p.tip(t!(tip).to_string());
             let c = mix(look.dim, look.fg, 0.5);
             p.line((g - 21.0, mid), (g - 13.0, mid), c, 1.4);
             p.line((g - 17.0, mid - 4.0), (g - 17.0, mid + 4.0), c, 1.4);

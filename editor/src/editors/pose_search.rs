@@ -2,6 +2,7 @@
 //! is on the left, the answer stands in the viewport as a ghost, and every
 //! clip is a lane of cost over time.
 
+use rust_i18n::t;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -176,7 +177,7 @@ impl PoseSearchEditor {
                 matches,
                 legend,
                 state,
-                lanes: Lanes::new("Cost, low is best", 190.0),
+                lanes: Lanes::new("SkeletalEditor.PoseSearch.CostLowIsBest", 190.0),
                 rows: Vec::new(),
                 db: None,
                 indexed: None,
@@ -320,11 +321,17 @@ impl PoseSearchEditor {
         match source {
             PoseSource::Sequence { sequence } => {
                 let clip = self.files.sequence(sequence.as_str());
-                clip.map_or("Missing clip".into(), |c| c.clip.name.clone())
+                clip.map_or(
+                    t!("SkeletalEditor.PoseSearch.MissingClip").to_string(),
+                    |c| c.clip.name.clone(),
+                )
             }
             PoseSource::BlendSpace { blend_space } => {
                 let space = self.files.blend_space(blend_space.as_str());
-                space.map_or("Missing blend space".into(), |s| s.name.clone())
+                space.map_or(
+                    t!("SkeletalEditor.PoseSearch.MissingBlendSpace").to_string(),
+                    |s| s.name.clone(),
+                )
             }
         }
     }
@@ -498,7 +505,7 @@ impl PoseSearchEditor {
             return scene;
         };
         if self.now.is_empty() {
-            scene.message = Some("Pick a clip on the left to ask about.".into());
+            scene.message = Some(t!("SkeletalEditor.PoseSearch.PickAClipOnTheLeft").to_string());
             return scene;
         }
         let actor = |world| {
@@ -568,10 +575,16 @@ impl PoseSearchEditor {
             .rows
             .iter()
             .map(|r| match (best(r), &r.poses) {
-                (Some(cost), _) => format!("best {cost:.2}"),
+                (Some(cost), _) => t!(
+                    "SkeletalEditor.PoseSearch.BestCost",
+                    cost = format!("{:.2}", cost)
+                )
+                .to_string(),
                 (None, Some(_)) => String::new(),
-                (None, None) if self.job.is_some() => "indexing\u{2026}".into(),
-                (None, None) => "not searched".into(),
+                (None, None) if self.job.is_some() => {
+                    t!("SkeletalEditor.PoseSearch.Indexing").to_string()
+                }
+                (None, None) => t!("SkeletalEditor.PoseSearch.NotSearched").to_string(),
             })
             .collect();
         let mut lanes = self.lanes.clone();
@@ -682,7 +695,7 @@ impl PoseSearchEditor {
                     h - 10.0,
                     CursorStyle::ResizeLeftRight,
                 );
-                p.tip("Left out of the search. Drag to change");
+                p.tip(t!("SkeletalEditor.PoseSearch.LeftOutOfTheSearchDrag").to_string());
             }
         }
         for (k, &pose) in self.answer.top.iter().enumerate() {
@@ -717,7 +730,7 @@ impl PoseSearchEditor {
                 18.0,
                 CursorStyle::PointingHand,
             );
-            p.tip(format!("Match {}", k + 1));
+            p.tip(t!("SkeletalEditor.PoseSearch.MatchK", k = k + 1).to_string());
         }
         if let Shown::Pose(pose) = self.shown {
             if poses.contains(&pose) {
@@ -766,7 +779,7 @@ impl PoseSearchEditor {
                 let t = self.lanes.t(e.at.0).clamp(0.0, end);
                 let (j, last) = ((key.b / 2) as usize, key.b % 2 == 1);
                 edit(self, window, cx, |m| {
-                    m.edit_source(&id, "Leave out", |s| {
+                    m.edit_source(&id, "SkeletalEditor.PoseSearch.LeaveOut", |s| {
                         // Kept apart from the next one, or they would join under the pointer.
                         let near = |r: Option<&TimeRange>, f: fn(&TimeRange) -> f32| r.map(f);
                         let low = j
@@ -824,10 +837,10 @@ impl PoseSearchEditor {
             let j = (key.b / 2) as usize;
             return menu.item(entry(
                 &me,
-                "Search this part again",
+                t!("SkeletalEditor.PoseSearch.SearchThisPartAgain").to_string(),
                 move |e: &mut Self, w, cx| {
                     edit(e, w, cx, |m| {
-                        m.edit_source(&id, "Search again", |s| {
+                        m.edit_source(&id, "SkeletalEditor.PoseSearch.SearchAgain", |s| {
                             if j < s.exclusions.len() {
                                 s.exclusions.remove(j);
                             }
@@ -837,19 +850,31 @@ impl PoseSearchEditor {
             ));
         }
         let end = lane.duration;
-        let cut = |label: &'static str, start: f32, end: f32| {
+        let cut = |label: String, start: f32, end: f32| {
             let id = id.clone();
             entry(&me, label, move |e: &mut Self, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_source(&id, "Leave out", |s| {
+                    m.edit_source(&id, "SkeletalEditor.PoseSearch.LeaveOut", |s| {
                         s.exclusions.push(TimeRange { start, end })
                     })
                 });
             })
         };
-        menu.item(cut("Leave out everything before here", 0.0, t))
-            .item(cut("Leave out around here", t - 0.05, t + 0.05))
-            .item(cut("Leave out everything after here", t, end))
+        menu.item(cut(
+            t!("SkeletalEditor.PoseSearch.LeaveOutEverythingBeforeHere").to_string(),
+            0.0,
+            t,
+        ))
+        .item(cut(
+            t!("SkeletalEditor.PoseSearch.LeaveOutAroundHere").to_string(),
+            t - 0.05,
+            t + 0.05,
+        ))
+        .item(cut(
+            t!("SkeletalEditor.PoseSearch.LeaveOutEverythingAfterHere").to_string(),
+            t,
+            end,
+        ))
     }
 
     fn on_drop(
@@ -879,7 +904,10 @@ impl PoseSearchEditor {
     // ---- live parts -------------------------------------------------------
 
     fn who(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut who = vec![(hex(0xb0b0b0), "Now".to_string())];
+        let mut who = vec![(
+            hex(0xb0b0b0),
+            t!("SkeletalEditor.PoseSearch.Now").to_string(),
+        )];
         if let Some(pose) = self.shown_pose() {
             who.push((hex(ORANGE), self.pose_name(pose)));
         }
@@ -895,17 +923,21 @@ impl PoseSearchEditor {
                 (
                     IconName::Refresh,
                     theme.blue,
-                    format!("Indexing {}%", part.min(100)),
+                    t!("SkeletalEditor.PoseSearch.IndexingMin", min = part.min(100)).to_string(),
                 )
             }
             (None, Some(db)) => {
-                let text = format!("{} poses indexed", db.index.entries.len());
+                let text = t!(
+                    "SkeletalEditor.PoseSearch.EntriesPosesIndexed",
+                    entries = db.index.entries.len()
+                )
+                .to_string();
                 (IconName::Check, theme.green, text)
             }
             (None, None) => (
                 IconName::TriangleAlert,
                 theme.yellow,
-                "Nothing indexed".into(),
+                t!("SkeletalEditor.PoseSearch.NothingIndexed").to_string(),
             ),
         };
         h_flex()
@@ -953,7 +985,7 @@ impl PoseSearchEditor {
                     .map(|(color, v)| div().h_full().w(relative(v / most)).bg(to_hsla(color)));
                 let label = match shown {
                     Shown::Match(k) => (k + 1).to_string(),
-                    Shown::Pose(_) => "Picked".into(),
+                    Shown::Pose(_) => t!("SkeletalEditor.PoseSearch.Picked").to_string(),
                 };
                 v_flex()
                     .id(("match", i))
@@ -1014,7 +1046,7 @@ impl PoseSearchEditor {
 
     // ---- side panels ------------------------------------------------------
 
-    fn title(&self, text: &'static str, add: Option<AnyElement>, cx: &App) -> AnyElement {
+    fn title(&self, text: String, add: Option<AnyElement>, cx: &App) -> AnyElement {
         let theme = cx.theme();
         h_flex()
             .w_full()
@@ -1038,12 +1070,18 @@ impl PoseSearchEditor {
                 let on = picked == Some(&s.id);
                 let mut name = self.source_name(&s.source);
                 if s.mirrored {
-                    name.push_str(" + mirrored");
+                    name.push_str(&t!("SkeletalEditor.PoseSearch.Mirrored"));
                 }
                 let (icon, tip) = if s.enabled {
-                    (IconName::Eye, "Leave out of the search")
+                    (
+                        IconName::Eye,
+                        t!("SkeletalEditor.PoseSearch.LeaveOutOfTheSearch").to_string(),
+                    )
                 } else {
-                    (IconName::EyeOff, "Search it")
+                    (
+                        IconName::EyeOff,
+                        t!("SkeletalEditor.PoseSearch.SearchIt").to_string(),
+                    )
                 };
                 h_flex()
                     .id(("source", i))
@@ -1081,7 +1119,11 @@ impl PoseSearchEditor {
                             .on_click(cx.listener(move |e, _, w, cx| {
                                 cx.stop_propagation();
                                 edit(e, w, cx, |m| {
-                                    m.edit_source(&eye, "Search clip", |s| s.enabled ^= true)
+                                    m.edit_source(
+                                        &eye,
+                                        "SkeletalEditor.PoseSearch.SearchClip",
+                                        |s| s.enabled ^= true,
+                                    )
                                 });
                             })),
                     )
@@ -1096,14 +1138,20 @@ impl PoseSearchEditor {
             .icon(IconName::Plus)
             .ghost()
             .xsmall()
-            .tooltip("Search another clip")
+            .tooltip(t!("SkeletalEditor.PoseSearch.SearchAnotherClip").to_string())
             .popup_menu(move |mut menu, _, cx| {
                 let Some(e) = me.upgrade() else { return menu };
                 for (title, kind) in [
-                    ("Clips", AnimationSequenceAssetKind::KIND),
-                    ("Blend spaces", BlendSpaceAssetKind::KIND),
+                    (
+                        "SkeletalEditor.PoseSearch.Clips",
+                        AnimationSequenceAssetKind::KIND,
+                    ),
+                    (
+                        "SkeletalEditor.PoseSearch.BlendSpaces",
+                        BlendSpaceAssetKind::KIND,
+                    ),
                 ] {
-                    menu = menu.label(title);
+                    menu = menu.label(t!(title).to_string());
                     for (id, name) in assets::of_kind(e.read(cx), kind) {
                         menu = menu.item(entry(&me, name, move |e, w, cx| {
                             e.add_clip(kind, &id, w, cx)
@@ -1121,60 +1169,83 @@ impl PoseSearchEditor {
             .icon(IconName::Plus)
             .ghost()
             .xsmall()
-            .tooltip("Compare something else too")
+            .tooltip(t!("SkeletalEditor.PoseSearch.CompareSomethingElseToo").to_string())
             .popup_menu(move |menu, _, _| {
                 type Make = fn(String) -> ChannelKind;
                 let bones: [(&str, &str, Make); 3] = [
-                    ("Where a bone is", "position", |bone| {
-                        ChannelKind::BonePosition { bone }
-                    }),
-                    ("How a bone moves", "movement", |bone| {
-                        ChannelKind::BoneVelocity { bone }
-                    }),
-                    ("How a bone is turned", "rotation", |bone| {
-                        ChannelKind::BoneRotation { bone }
-                    }),
+                    (
+                        "SkeletalEditor.PoseSearch.WhereABoneIs",
+                        "position",
+                        |bone| ChannelKind::BonePosition { bone },
+                    ),
+                    (
+                        "SkeletalEditor.PoseSearch.HowABoneMoves",
+                        "movement",
+                        |bone| ChannelKind::BoneVelocity { bone },
+                    ),
+                    (
+                        "SkeletalEditor.PoseSearch.HowABoneIsTurned",
+                        "rotation",
+                        |bone| ChannelKind::BoneRotation { bone },
+                    ),
                 ];
                 let mut menu = menu;
                 for (label, what, make) in bones {
-                    menu = menu.item(entry(&me, label, move |e: &mut Self, w, cx| {
-                        let bone = e.model.skeleton.as_ref().and_then(|s| {
-                            let foot = s
-                                .bones
-                                .iter()
-                                .find(|b| b.name.to_lowercase().contains("foot"));
-                            foot.or(s.bones.first())
-                        });
-                        let Some((id, name)) = bone.map(|b| (b.id.clone(), b.name.clone())) else {
-                            return;
-                        };
-                        edit(e, w, cx, |m| {
-                            m.add_channel(&format!("{name} {what}"), make(id));
-                            Ok(())
-                        });
-                    }));
+                    menu = menu.item(entry(
+                        &me,
+                        t!(label).to_string(),
+                        move |e: &mut Self, w, cx| {
+                            let bone = e.model.skeleton.as_ref().and_then(|s| {
+                                let foot = s
+                                    .bones
+                                    .iter()
+                                    .find(|b| b.name.to_lowercase().contains("foot"));
+                                foot.or(s.bones.first())
+                            });
+                            let Some((id, name)) = bone.map(|b| (b.id.clone(), b.name.clone()))
+                            else {
+                                return;
+                            };
+                            edit(e, w, cx, |m| {
+                                m.add_channel(&format!("{name} {what}"), make(id));
+                                Ok(())
+                            });
+                        },
+                    ));
                 }
                 let others: [(&str, &str, fn() -> ChannelKind); 3] = [
-                    ("The path ahead", "Path ahead", || ChannelKind::Trajectory {
-                        offsets: vec![0.2, 0.5],
-                        position: true,
-                        facing: true,
-                        velocity: false,
-                    }),
-                    ("Where it is in its cycle", "Cycle position", || {
-                        ChannelKind::Phase
-                    }),
-                    ("A curve", "Curve", || ChannelKind::Curve {
-                        curve: "Speed".into(),
+                    (
+                        "SkeletalEditor.PoseSearch.ThePathAhead",
+                        "Path ahead",
+                        || ChannelKind::Trajectory {
+                            offsets: vec![0.2, 0.5],
+                            position: true,
+                            facing: true,
+                            velocity: false,
+                        },
+                    ),
+                    (
+                        "SkeletalEditor.PoseSearch.WhereItIsInItsCycle",
+                        "Cycle position",
+                        || ChannelKind::Phase,
+                    ),
+                    ("SkeletalEditor.PoseSearch.ACurve", "Curve", || {
+                        ChannelKind::Curve {
+                            curve: "Speed".into(),
+                        }
                     }),
                 ];
                 for (label, name, make) in others {
-                    menu = menu.item(entry(&me, label, move |e: &mut Self, w, cx| {
-                        edit(e, w, cx, |m| {
-                            m.add_channel(name, make());
-                            Ok(())
-                        });
-                    }));
+                    menu = menu.item(entry(
+                        &me,
+                        t!(label).to_string(),
+                        move |e: &mut Self, w, cx| {
+                            edit(e, w, cx, |m| {
+                                m.add_channel(name, make());
+                                Ok(())
+                            });
+                        },
+                    ));
                 }
                 menu
             })
@@ -1197,7 +1268,9 @@ impl PoseSearchEditor {
                     c.weight,
                     Num::range(0.0, 4.0).step(0.02),
                     move |e, v, w, cx| {
-                        edit(e, w, cx, |m| m.edit_channel(i, "Weight", |c| c.weight = v));
+                        edit(e, w, cx, |m| {
+                            m.edit_channel(i, "SkeletalEditor.PoseSearch.Weight", |c| c.weight = v)
+                        });
                     },
                     cx,
                 );
@@ -1252,19 +1325,19 @@ impl PoseSearchEditor {
             PoseSource::Sequence { sequence } => (
                 AnimationSequenceAssetKind::KIND,
                 sequence.as_str().to_string(),
-                "Searched clip",
+                t!("SkeletalEditor.PoseSearch.SearchedClip").to_string(),
             ),
             PoseSource::BlendSpace { blend_space } => (
                 BlendSpaceAssetKind::KIND,
                 blend_space.as_str().to_string(),
-                "Searched blend space",
+                t!("SkeletalEditor.PoseSearch.SearchedBlendSpace").to_string(),
             ),
         };
         let open = Button::new("open-source")
             .icon(IconName::OpenInWindow)
             .ghost()
             .xsmall()
-            .tooltip("Open it")
+            .tooltip(t!("SkeletalEditor.PoseSearch.OpenIt").to_string())
             .on_click(cx.listener(move |e, _, window, cx| {
                 let index = ProjectRefIndex::new(&e.shell.root);
                 if let Some(path) = index.locate_path(kind, &asset) {
@@ -1279,10 +1352,18 @@ impl PoseSearchEditor {
                 edit(e, w, cx, |m| m.edit_source(&id, label, |s| *field(s) = on));
             })
         };
-        let mirrored = flag("source-mirror", s.mirrored, "Mirror clip", |s| {
-            &mut s.mirrored
-        });
-        let looping = flag("source-loop", s.looping, "Loop clip", |s| &mut s.looping);
+        let mirrored = flag(
+            "source-mirror",
+            s.mirrored,
+            "SkeletalEditor.PoseSearch.MirrorClip",
+            |s| &mut s.mirrored,
+        );
+        let looping = flag(
+            "source-loop",
+            s.looping,
+            "SkeletalEditor.PoseSearch.LoopClip",
+            |s| &mut s.looping,
+        );
         let own = id.to_string();
         let avoid = ui.slider(
             "source-bias",
@@ -1290,7 +1371,9 @@ impl PoseSearchEditor {
             Num::range(0.0, 3.0).step(0.01),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_source(&own, "Avoid clip", |s| s.cost_bias = v)
+                    m.edit_source(&own, "SkeletalEditor.PoseSearch.AvoidClip", |s| {
+                        s.cost_bias = v
+                    })
                 });
             },
             cx,
@@ -1298,7 +1381,7 @@ impl PoseSearchEditor {
         let own = id.to_string();
         let mut cut = vec![Button::new("cut-start")
             .icon(IconName::Plus)
-            .label("First 0.1 s")
+            .label(t!("SkeletalEditor.PoseSearch.First01S").to_string())
             .outline()
             .xsmall()
             .on_click(cx.listener(move |e, _, w, cx| {
@@ -1307,7 +1390,9 @@ impl PoseSearchEditor {
                     end: 0.1,
                 };
                 edit(e, w, cx, |m| {
-                    m.edit_source(&own, "Leave out", |s| s.exclusions.push(start))
+                    m.edit_source(&own, "SkeletalEditor.PoseSearch.LeaveOut", |s| {
+                        s.exclusions.push(start)
+                    })
                 });
             }))
             .into_any_element()];
@@ -1315,12 +1400,14 @@ impl PoseSearchEditor {
             let own = id.to_string();
             cut.push(
                 Button::new("cut-clear")
-                    .label("Clear")
+                    .label(t!("SkeletalEditor.PoseSearch.Clear").to_string())
                     .ghost()
                     .xsmall()
                     .on_click(cx.listener(move |e, _, w, cx| {
                         edit(e, w, cx, |m| {
-                            m.edit_source(&own, "Search all of it", |s| s.exclusions.clear())
+                            m.edit_source(&own, "SkeletalEditor.PoseSearch.SearchAllOfIt", |s| {
+                                s.exclusions.clear()
+                            })
                         });
                     }))
                     .into_any_element(),
@@ -1335,14 +1422,21 @@ impl PoseSearchEditor {
                 cx,
             ),
             ui.section(
-                "Clip",
+                t!("SkeletalEditor.PoseSearch.Clip").to_string(),
                 None,
                 vec![
-                    ui.row("Also mirrored", vec![mirrored], cx),
-                    ui.row("Loops", vec![looping], cx),
-                    ui.row("Avoid by", vec![avoid], cx),
-                    ui.row("Left out", cut, cx),
-                    ui.note("Right-click a lane to leave out a part of the clip.", cx),
+                    ui.row(
+                        &t!("SkeletalEditor.PoseSearch.AlsoMirrored"),
+                        vec![mirrored],
+                        cx,
+                    ),
+                    ui.row(&t!("SkeletalEditor.PoseSearch.Loops"), vec![looping], cx),
+                    ui.row(&t!("SkeletalEditor.PoseSearch.AvoidBy"), vec![avoid], cx),
+                    ui.row(&t!("SkeletalEditor.PoseSearch.LeftOut"), cut, cx),
+                    ui.note(
+                        t!("SkeletalEditor.PoseSearch.RightClickALaneToLeave").to_string(),
+                        cx,
+                    ),
                 ],
                 cx,
             ),
@@ -1359,10 +1453,10 @@ impl PoseSearchEditor {
         let name = ui.text(
             "channel-name",
             &c.name,
-            "Name",
+            &t!("SkeletalEditor.PoseSearch.Name"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_channel(index, "Rename", |c| c.name = v)
+                    m.edit_channel(index, "SkeletalEditor.PoseSearch.Rename", |c| c.name = v)
                 });
             },
             cx,
@@ -1373,7 +1467,7 @@ impl PoseSearchEditor {
             Num::range(0.0, 4.0).step(0.02),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_channel(index, "Weight", |c| c.weight = v)
+                    m.edit_channel(index, "SkeletalEditor.PoseSearch.Weight", |c| c.weight = v)
                 });
             },
             cx,
@@ -1388,21 +1482,31 @@ impl PoseSearchEditor {
                     Normalization::None
                 };
                 edit(e, w, cx, |m| {
-                    m.edit_channel(index, "Even out", |c| c.normalization = to)
+                    m.edit_channel(index, "SkeletalEditor.PoseSearch.EvenOut", |c| {
+                        c.normalization = to
+                    })
                 });
             },
         );
         let mut rows = vec![
-            ui.row("Name", vec![name], cx),
-            ui.row("Weight", vec![weight], cx),
+            ui.row(&t!("SkeletalEditor.PoseSearch.Name"), vec![name], cx),
+            ui.row(&t!("SkeletalEditor.PoseSearch.Weight"), vec![weight], cx),
         ];
         let what = match &c.kind {
-            ChannelKind::BonePosition { .. } => "Where a bone is",
-            ChannelKind::BoneVelocity { .. } => "How a bone moves",
-            ChannelKind::BoneRotation { .. } => "How a bone is turned",
-            ChannelKind::Trajectory { .. } => "The path ahead",
-            ChannelKind::Phase => "Where it is in its cycle",
-            ChannelKind::Curve { .. } => "A curve",
+            ChannelKind::BonePosition { .. } => {
+                t!("SkeletalEditor.PoseSearch.WhereABoneIs").to_string()
+            }
+            ChannelKind::BoneVelocity { .. } => {
+                t!("SkeletalEditor.PoseSearch.HowABoneMoves").to_string()
+            }
+            ChannelKind::BoneRotation { .. } => {
+                t!("SkeletalEditor.PoseSearch.HowABoneIsTurned").to_string()
+            }
+            ChannelKind::Trajectory { .. } => {
+                t!("SkeletalEditor.PoseSearch.ThePathAhead").to_string()
+            }
+            ChannelKind::Phase => t!("SkeletalEditor.PoseSearch.WhereItIsInItsCycle").to_string(),
+            ChannelKind::Curve { .. } => t!("SkeletalEditor.PoseSearch.ACurve").to_string(),
         };
         if let Some(now) = bone_of(&c.kind).cloned() {
             let bones = |s: &Skeleton| {
@@ -1426,7 +1530,7 @@ impl PoseSearchEditor {
                             let to = id.clone();
                             Item::new(name.clone(), move |e: &mut Self, w, cx| {
                                 edit(e, w, cx, |m| {
-                                    m.edit_channel(index, "Bone", |c| {
+                                    m.edit_channel(index, "SkeletalEditor.PoseSearch.Bone", |c| {
                                         if let ChannelKind::BonePosition { bone }
                                         | ChannelKind::BoneVelocity { bone }
                                         | ChannelKind::BoneRotation { bone } = &mut c.kind
@@ -1442,21 +1546,23 @@ impl PoseSearchEditor {
                 },
                 cx,
             );
-            rows.push(ui.row("Bone", vec![pick], cx));
+            rows.push(ui.row(&t!("SkeletalEditor.PoseSearch.Bone"), vec![pick], cx));
         }
         if let ChannelKind::Curve { curve } = &c.kind {
             let field = ui.text(
                 "channel-curve",
                 curve,
-                "Curve name",
+                &t!("SkeletalEditor.PoseSearch.CurveName"),
                 move |e, v, w, cx| {
                     edit(e, w, cx, |m| {
-                        m.edit_channel(index, "Curve", |c| c.kind = ChannelKind::Curve { curve: v })
+                        m.edit_channel(index, "SkeletalEditor.PoseSearch.Curve", |c| {
+                            c.kind = ChannelKind::Curve { curve: v }
+                        })
                     });
                 },
                 cx,
             );
-            rows.push(ui.row("Curve", vec![field], cx));
+            rows.push(ui.row(&t!("SkeletalEditor.PoseSearch.Curve"), vec![field], cx));
         }
         if let ChannelKind::Trajectory {
             offsets,
@@ -1478,7 +1584,7 @@ impl PoseSearchEditor {
                     let times: Vec<f32> =
                         v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
                     edit(e, w, cx, |m| {
-                        m.edit_channel(index, "Path", |c| {
+                        m.edit_channel(index, "SkeletalEditor.PoseSearch.Path", |c| {
                             if let ChannelKind::Trajectory { offsets, .. } = &mut c.kind {
                                 *offsets = times;
                             }
@@ -1487,18 +1593,18 @@ impl PoseSearchEditor {
                 },
                 cx,
             );
-            rows.push(ui.row("At seconds", vec![times], cx));
+            rows.push(ui.row(&t!("SkeletalEditor.PoseSearch.AtSeconds"), vec![times], cx));
             type Part = fn(&mut ChannelKind) -> Option<&mut bool>;
             let parts: [(&str, bool, Part); 3] = [
-                ("Place", *position, |k| match k {
+                ("SkeletalEditor.PoseSearch.Place", *position, |k| match k {
                     ChannelKind::Trajectory { position, .. } => Some(position),
                     _ => None,
                 }),
-                ("Facing", *facing, |k| match k {
+                ("SkeletalEditor.PoseSearch.Facing", *facing, |k| match k {
                     ChannelKind::Trajectory { facing, .. } => Some(facing),
                     _ => None,
                 }),
-                ("Speed", *velocity, |k| match k {
+                ("SkeletalEditor.PoseSearch.Speed", *velocity, |k| match k {
                     ChannelKind::Trajectory { velocity, .. } => Some(velocity),
                     _ => None,
                 }),
@@ -1506,19 +1612,19 @@ impl PoseSearchEditor {
             for (label, now, part) in parts {
                 let on = ui.switch(&format!("channel-{label}"), now, move |e, on, w, cx| {
                     edit(e, w, cx, |m| {
-                        m.edit_channel(index, "Path", |c| {
+                        m.edit_channel(index, "SkeletalEditor.PoseSearch.Path", |c| {
                             if let Some(v) = part(&mut c.kind) {
                                 *v = on;
                             }
                         })
                     });
                 });
-                rows.push(ui.row(label, vec![on], cx));
+                rows.push(ui.row(&t!(label), vec![on], cx));
             }
         }
-        rows.push(ui.row("Even out", vec![even], cx));
+        rows.push(ui.row(&t!("SkeletalEditor.PoseSearch.EvenOut"), vec![even], cx));
         rows.push(ui.note(
-            "Evening out makes one unit of weight mean the same for every channel.",
+            t!("SkeletalEditor.PoseSearch.EveningOutMakesOneUnitOf").to_string(),
             cx,
         ));
         Some(vec![
@@ -1529,7 +1635,12 @@ impl PoseSearchEditor {
                 vec![ui.trash(cx)],
                 cx,
             ),
-            ui.section("What is compared", None, rows, cx),
+            ui.section(
+                t!("SkeletalEditor.PoseSearch.WhatIsCompared").to_string(),
+                None,
+                rows,
+                cx,
+            ),
         ])
     }
 
@@ -1538,9 +1649,11 @@ impl PoseSearchEditor {
         let name = ui.text(
             "db-name",
             &a.name,
-            "Name",
+            &t!("SkeletalEditor.PoseSearch.Name"),
             |e, v, w, cx| {
-                edit(e, w, cx, |m| m.edit_settings("Rename", |a| a.name = v));
+                edit(e, w, cx, |m| {
+                    m.edit_settings("SkeletalEditor.PoseSearch.Rename", |a| a.name = v)
+                });
             },
             cx,
         );
@@ -1557,7 +1670,7 @@ impl PoseSearchEditor {
             |e, id, w, cx| {
                 let id = id.as_deref().and_then(AssetRef::parse);
                 edit(e, w, cx, |m| {
-                    m.edit_settings("Skeleton", |a| a.skeleton = id)
+                    m.edit_settings("SkeletalEditor.PoseSearch.Skeleton", |a| a.skeleton = id)
                 });
             },
             cx,
@@ -1568,7 +1681,9 @@ impl PoseSearchEditor {
             Num::range(0.0, 1.0).step(0.005).unit("s"),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_settings("Blend time", |a| a.search.blend_time = v)
+                    m.edit_settings("SkeletalEditor.PoseSearch.BlendTime", |a| {
+                        a.search.blend_time = v
+                    })
                 });
             },
             cx,
@@ -1579,22 +1694,47 @@ impl PoseSearchEditor {
             Num::range(0.0, 3.0).step(0.01),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_settings("Keep going", |a| a.search.continuing_pose_bias = v)
+                    m.edit_settings("SkeletalEditor.PoseSearch.KeepGoing", |a| {
+                        a.search.continuing_pose_bias = v
+                    })
                 });
             },
             cx,
         );
         vec![
-            ui.heading(IconName::Database, a.name.clone(), "Pose database", Vec::new(), cx),
-            ui.section("Database", None, vec![
-                ui.row("Name", vec![name], cx),
-                ui.row("Skeleton", vec![skeleton], cx),
-            ], cx),
-            ui.section("When a match is played", None, vec![
-                ui.row("Blend in", vec![blend], cx),
-                ui.row("Keep going", vec![stay], cx),
-                ui.note("Keep going: how much better another pose must be before the character jumps to it.", cx),
-            ], cx),
+            ui.heading(
+                IconName::Database,
+                a.name.clone(),
+                t!("SkeletalEditor.PoseSearch.PoseDatabase").to_string(),
+                Vec::new(),
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.PoseSearch.Database").to_string(),
+                None,
+                vec![
+                    ui.row(&t!("SkeletalEditor.PoseSearch.Name"), vec![name], cx),
+                    ui.row(
+                        &t!("SkeletalEditor.PoseSearch.Skeleton"),
+                        vec![skeleton],
+                        cx,
+                    ),
+                ],
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.PoseSearch.WhenAMatchIsPlayed").to_string(),
+                None,
+                vec![
+                    ui.row(&t!("SkeletalEditor.PoseSearch.BlendIn"), vec![blend], cx),
+                    ui.row(&t!("SkeletalEditor.PoseSearch.KeepGoing"), vec![stay], cx),
+                    ui.note(
+                        t!("SkeletalEditor.PoseSearch.KeepGoingHowMuchBetterAnother").to_string(),
+                        cx,
+                    ),
+                ],
+                cx,
+            ),
         ]
     }
 
@@ -1612,7 +1752,9 @@ impl PoseSearchEditor {
                     .map(|&(label, v)| {
                         Item::new(label, move |e: &mut Self, w, cx| {
                             edit(e, w, cx, |m| {
-                                m.edit_settings("Sampling", |a| a.sampling.interval = v)
+                                m.edit_settings("SkeletalEditor.PoseSearch.Sampling", |a| {
+                                    a.sampling.interval = v
+                                })
                             });
                         })
                         .checked((v - now).abs() < 1e-4)
@@ -1627,14 +1769,16 @@ impl PoseSearchEditor {
             NUM.step(0.005).unit("s"),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.edit_settings("End margin", |a| a.sampling.end_margin = v)
+                    m.edit_settings("SkeletalEditor.PoseSearch.EndMargin", |a| {
+                        a.sampling.end_margin = v
+                    })
                 });
             },
             cx,
         );
         let again = Button::new("index-again")
             .icon(IconName::Refresh)
-            .label("Read clips again")
+            .label(t!("SkeletalEditor.PoseSearch.ReadClipsAgain").to_string())
             .outline()
             .xsmall()
             .on_click(cx.listener(|e, _, _, cx| {
@@ -1644,13 +1788,20 @@ impl PoseSearchEditor {
             }))
             .into_any_element();
         ui.section(
-            "Index",
+            t!("SkeletalEditor.PoseSearch.Index").to_string(),
             None,
             vec![
-                ui.row("Pose every", vec![every], cx),
-                ui.row("Skip at the end", vec![margin], cx),
+                ui.row(&t!("SkeletalEditor.PoseSearch.PoseEvery"), vec![every], cx),
+                ui.row(
+                    &t!("SkeletalEditor.PoseSearch.SkipAtTheEnd"),
+                    vec![margin],
+                    cx,
+                ),
                 ui.row("", vec![again], cx),
-                ui.note("Rebuilt in the background when a setting changes.", cx),
+                ui.note(
+                    t!("SkeletalEditor.PoseSearch.RebuiltInTheBackgroundWhenA").to_string(),
+                    cx,
+                ),
             ],
             cx,
         )
@@ -1660,11 +1811,11 @@ impl PoseSearchEditor {
 impl Studio for PoseSearchEditor {
     type Model = PoseDbModel;
     const KIND: Kind = Kind {
-        title: "Pose Database",
+        title: "SkeletalEditor.PoseSearch.PoseDatabase2",
         icon: IconName::Database,
-        left: "Question",
-        center: "Viewport",
-        bottom: Some(("Cost over time", 330.0)),
+        left: "SkeletalEditor.PoseSearch.Question",
+        center: "SkeletalEditor.PoseSearch.Viewport",
+        bottom: Some(("SkeletalEditor.PoseSearch.CostOverTime", 330.0)),
         assets: true,
     };
 
@@ -1686,7 +1837,9 @@ impl Studio for PoseSearchEditor {
         let clips = assets::sequences(self);
         let now = self.question.as_ref().map(|q| q.id.clone());
         let label = clips.iter().find(|c| Some(&c.0) == now.as_ref());
-        let label = label.map_or("Pick a clip".to_string(), |c| c.1.clone());
+        let label = label.map_or(t!("SkeletalEditor.PoseSearch.PickAClip").to_string(), |c| {
+            c.1.clone()
+        });
         let clip = ui.choice(
             "ask-clip",
             label,
@@ -1732,14 +1885,14 @@ impl Studio for PoseSearchEditor {
         );
         let (add_clip, add_channel) = (self.add_clip_menu(cx), self.add_channel_menu(cx));
         let (sources, channels) = (self.clip_rows(cx), self.channel_rows(&ui, cx));
-        let hint = |empty: bool, text: &'static str| empty.then(|| ui.note(text, cx));
+        let hint = |empty: bool, text: String| empty.then(|| ui.note(text, cx));
         let no_clips = hint(
             sources.is_empty(),
-            "Add the clips the game may pick poses from.",
+            t!("SkeletalEditor.PoseSearch.AddTheClipsTheGameMay").to_string(),
         );
         let no_channels = hint(
             channels.is_empty(),
-            "Add what makes two poses alike, such as where the feet are.",
+            t!("SkeletalEditor.PoseSearch.AddWhatMakesTwoPosesAlike").to_string(),
         );
         v_flex()
             .id("pose-question")
@@ -1751,13 +1904,25 @@ impl Studio for PoseSearchEditor {
                     .px_3()
                     .py_2()
                     .gap_1p5()
-                    .child(ui.row("Character is in", vec![clip], cx))
-                    .child(ui.row("At time", vec![time], cx))
-                    .child(ui.row("Wants speed", vec![speed], cx)),
+                    .child(ui.row(
+                        &t!("SkeletalEditor.PoseSearch.CharacterIsIn"),
+                        vec![clip],
+                        cx,
+                    ))
+                    .child(ui.row(&t!("SkeletalEditor.PoseSearch.AtTime"), vec![time], cx))
+                    .child(ui.row(&t!("SkeletalEditor.PoseSearch.WantsSpeed"), vec![speed], cx)),
             )
-            .child(self.title("Source clips", Some(add_clip), cx))
+            .child(self.title(
+                t!("SkeletalEditor.PoseSearch.SourceClips").to_string(),
+                Some(add_clip),
+                cx,
+            ))
             .child(v_flex().w_full().p_1().children(sources).children(no_clips))
-            .child(self.title("What matters", Some(add_channel), cx))
+            .child(self.title(
+                t!("SkeletalEditor.PoseSearch.WhatMatters").to_string(),
+                Some(add_channel),
+                cx,
+            ))
             .child(
                 v_flex()
                     .w_full()
@@ -1787,7 +1952,15 @@ impl Studio for PoseSearchEditor {
         let whole = picked.is_none();
         let mut rows = picked.unwrap_or_else(|| self.database_properties(&ui, cx));
         let matches = self.matches.clone().into_any_element();
-        rows.insert(1, ui.section("Best matches", None, vec![matches], cx));
+        rows.insert(
+            1,
+            ui.section(
+                t!("SkeletalEditor.PoseSearch.BestMatches").to_string(),
+                None,
+                vec![matches],
+                cx,
+            ),
+        );
         if whole {
             rows.push(self.index_section(&ui, cx));
             rows.push(used_by(self, &ui, cx));
@@ -1831,22 +2004,40 @@ impl Studio for PoseSearchEditor {
     }
 
     fn menu(&self, menu: PopupMenu, me: WeakEntity<Self>) -> PopupMenu {
-        menu.item(entry(&me, "Database settings", |e, _, _| {
-            e.model.selection = AnimSelection::None
-        }))
+        menu.item(entry(
+            &me,
+            t!("SkeletalEditor.PoseSearch.DatabaseSettings").to_string(),
+            |e, _, _| e.model.selection = AnimSelection::None,
+        ))
         .separator()
-        .item(entry(&me, "Read clips again", |e, _, cx| {
-            e.indexed = None;
-            e.index(cx);
-        }))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.PoseSearch.ReadClipsAgain").to_string(),
+            |e, _, cx| {
+                e.indexed = None;
+                e.index(cx);
+            },
+        ))
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
         vec![
-            ("Drag in a lane", "compare that moment"),
-            ("Click a match", "show it"),
-            ("Right-click a lane", "leave a part out"),
-            ("Space", "play the question"),
+            (
+                "SkeletalEditor.PoseSearch.DragInALane",
+                "SkeletalEditor.PoseSearch.CompareThatMoment",
+            ),
+            (
+                "SkeletalEditor.PoseSearch.ClickAMatch",
+                "SkeletalEditor.PoseSearch.ShowIt",
+            ),
+            (
+                "SkeletalEditor.PoseSearch.RightClickALane",
+                "SkeletalEditor.PoseSearch.LeaveAPartOut",
+            ),
+            (
+                "SkeletalEditor.PoseSearch.Space",
+                "SkeletalEditor.PoseSearch.PlayTheQuestion",
+            ),
         ]
     }
 

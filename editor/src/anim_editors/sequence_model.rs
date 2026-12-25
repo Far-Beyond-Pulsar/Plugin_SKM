@@ -1,6 +1,7 @@
 //! Sequence editor model: bone keys, their interpolation and slopes, value
 //! curves and events of one `.animseq`.
 
+use rust_i18n::t;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -21,15 +22,15 @@ use crate::core::{AnimationClip, BoneTrack, KeyInterpolation, Keyframe, Skeleton
 pub type KeyId = (String, u32);
 
 pub const CHANNELS: [&str; 9] = [
-    "Position X",
-    "Position Y",
-    "Position Z",
-    "Rotation X",
-    "Rotation Y",
-    "Rotation Z",
-    "Scale X",
-    "Scale Y",
-    "Scale Z",
+    "SkeletalEditor.SequenceModel.PositionX",
+    "SkeletalEditor.SequenceModel.PositionY",
+    "SkeletalEditor.SequenceModel.PositionZ",
+    "SkeletalEditor.SequenceModel.RotationX",
+    "SkeletalEditor.SequenceModel.RotationY",
+    "SkeletalEditor.SequenceModel.RotationZ",
+    "SkeletalEditor.SequenceModel.ScaleX",
+    "SkeletalEditor.SequenceModel.ScaleY",
+    "SkeletalEditor.SequenceModel.ScaleZ",
 ];
 
 pub fn channel(t: &Transform, c: usize) -> f32 {
@@ -219,12 +220,16 @@ impl SequenceModel {
         let near = self.near();
         let here = self.key_at(bone, t).map(|k| k.time);
         if here.is_none() && !self.auto_key {
-            return Err("Turn on Auto key, or add a key here first.".into());
+            return Err(t!("SkeletalEditor.SequenceModel.TurnOnAutoKeyOrAdd").to_string());
         }
         let time = here.unwrap_or_else(|| self.on_frame(t));
         let mut pose = self.pose(bone, time);
         change(&mut pose);
-        let label = format!("Pose {}", self.bone_name(bone));
+        let label = t!(
+            "SkeletalEditor.SequenceModel.PoseBone",
+            bone = self.bone_name(bone)
+        )
+        .to_string();
         self.doc.edit(&label, Some(gesture), |a| {
             put_key(&mut a.clip, bone, time, pose, near);
             (true, ())
@@ -240,14 +245,15 @@ impl SequenceModel {
 
     pub fn add_key(&mut self, bone: &str, t: f32) -> Result<(), String> {
         if self.key_at(bone, t).is_some() {
-            return Err("This frame already has a key.".into());
+            return Err(t!("SkeletalEditor.SequenceModel.ThisFrameAlreadyHasAKey").to_string());
         }
         let time = self.on_frame(t);
         let pose = self.pose(bone, time);
         let near = self.near();
-        self.doc.apply("Add key", |a| {
-            put_key(&mut a.clip, bone, time, pose, near);
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.SequenceModel.AddKey"), |a| {
+                put_key(&mut a.clip, bone, time, pose, near);
+            });
         self.keys = BTreeSet::from([(bone.to_string(), time.to_bits())]);
         Ok(())
     }
@@ -257,19 +263,20 @@ impl SequenceModel {
         if keys.is_empty() {
             return false;
         }
-        self.doc.edit("Delete keys", None, |a| {
-            let mut gone = false;
-            for track in &mut a.clip.tracks {
-                let before = track.keyframes.len();
-                let bone = track.bone_id.clone();
-                track
-                    .keyframes
-                    .retain(|k| !keys.contains(&(bone.clone(), k.time.to_bits())));
-                gone |= track.keyframes.len() != before;
-            }
-            a.clip.tracks.retain(|t| !t.keyframes.is_empty());
-            (gone, gone)
-        })
+        self.doc
+            .edit(&t!("SkeletalEditor.SequenceModel.DeleteKeys"), None, |a| {
+                let mut gone = false;
+                for track in &mut a.clip.tracks {
+                    let before = track.keyframes.len();
+                    let bone = track.bone_id.clone();
+                    track
+                        .keyframes
+                        .retain(|k| !keys.contains(&(bone.clone(), k.time.to_bits())));
+                    gone |= track.keyframes.len() != before;
+                }
+                a.clip.tracks.retain(|t| !t.keyframes.is_empty());
+                (gone, gone)
+            })
     }
 
     pub fn select_track(&mut self, bone: &str) {
@@ -322,22 +329,23 @@ impl SequenceModel {
             .filter(|(_, k)| k.time <= length + 1e-4)
             .collect();
         if pasted.is_empty() {
-            return Err("There are no copied keys that fit here.".into());
+            return Err(t!("SkeletalEditor.SequenceModel.ThereAreNoCopiedKeysThat").to_string());
         }
         self.keys = pasted
             .iter()
             .map(|(b, k)| (b.clone(), k.time.to_bits()))
             .collect();
-        self.doc.apply("Paste keys", |a| {
-            for (bone, key) in pasted {
-                let track = track_of(&mut a.clip, &bone);
-                track
-                    .keyframes
-                    .retain(|k| (k.time - key.time).abs() >= near);
-                let at = track.keyframes.partition_point(|k| k.time < key.time);
-                track.keyframes.insert(at, key);
-            }
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.SequenceModel.PasteKeys"), |a| {
+                for (bone, key) in pasted {
+                    let track = track_of(&mut a.clip, &bone);
+                    track
+                        .keyframes
+                        .retain(|k| (k.time - key.time).abs() >= near);
+                    let at = track.keyframes.partition_point(|k| k.time < key.time);
+                    track.keyframes.insert(at, key);
+                }
+            });
         Ok(())
     }
 
@@ -391,14 +399,18 @@ impl SequenceModel {
                 }
             })
             .collect();
-        self.doc.edit("Move keys", Some("keys"), |a| {
-            for track in tracks {
-                if let Some(t) = a.clip.track_mut(&track.bone_id) {
-                    *t = track;
+        self.doc.edit(
+            &t!("SkeletalEditor.SequenceModel.MoveKeys"),
+            Some("keys"),
+            |a| {
+                for track in tracks {
+                    if let Some(t) = a.clip.track_mut(&track.bone_id) {
+                        *t = track;
+                    }
                 }
-            }
-            (true, ())
-        });
+                (true, ())
+            },
+        );
         self.keys = selected;
         self.moving = Some(moving);
     }
@@ -410,18 +422,22 @@ impl SequenceModel {
 
     /// Set a channel of the keys being dragged in the curve view.
     pub fn set_key_value(&mut self, id: &KeyId, c: usize, value: f32) {
-        self.doc.edit("Move keys", Some("keys"), |a| {
-            let key = a
-                .clip
-                .track_mut(&id.0)
-                .and_then(|t| t.keyframes.iter_mut().find(|k| k.time.to_bits() == id.1));
-            if let Some(key) = key {
-                let mut pose = key.transform.clone();
-                set_channel(&mut pose, c, value);
-                key.set_transform(pose);
-            }
-            (true, ())
-        });
+        self.doc.edit(
+            &t!("SkeletalEditor.SequenceModel.MoveKeys"),
+            Some("keys"),
+            |a| {
+                let key = a
+                    .clip
+                    .track_mut(&id.0)
+                    .and_then(|t| t.keyframes.iter_mut().find(|k| k.time.to_bits() == id.1));
+                if let Some(key) = key {
+                    let mut pose = key.transform.clone();
+                    set_channel(&mut pose, c, value);
+                    key.set_transform(pose);
+                }
+                (true, ())
+            },
+        );
         // The next step of the drag starts from the moved tracks.
         if let Some(moving) = &mut self.moving {
             let at = moving.keys.iter().find(|k| k.0 == id.0).cloned();
@@ -455,29 +471,31 @@ impl SequenceModel {
 
     pub fn set_interpolation(&mut self, mode: KeyInterpolation) {
         let keys = self.keys.clone();
-        self.doc.apply("Set interpolation", |a| {
-            for track in &mut a.clip.tracks {
-                let picked: Vec<usize> = (0..track.keyframes.len())
-                    .filter(|i| {
-                        let time = track.keyframes[*i].time.to_bits();
-                        keys.contains(&(track.bone_id.clone(), time))
-                    })
-                    .collect();
-                set_mode(track, &picked, mode);
-            }
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.SequenceModel.SetInterpolation"), |a| {
+                for track in &mut a.clip.tracks {
+                    let picked: Vec<usize> = (0..track.keyframes.len())
+                        .filter(|i| {
+                            let time = track.keyframes[*i].time.to_bits();
+                            keys.contains(&(track.bone_id.clone(), time))
+                        })
+                        .collect();
+                    set_mode(track, &picked, mode);
+                }
+            });
     }
 
     /// Make every key of a bone, or of the whole clip, smooth.
     pub fn smooth(&mut self, bone: Option<&str>) {
-        self.doc.apply("Smooth keys", |a| {
-            for track in &mut a.clip.tracks {
-                if bone.is_none_or(|b| b == track.bone_id) {
-                    let all: Vec<usize> = (0..track.keyframes.len()).collect();
-                    set_mode(track, &all, KeyInterpolation::CubicSpline);
+        self.doc
+            .apply(&t!("SkeletalEditor.SequenceModel.SmoothKeys"), |a| {
+                for track in &mut a.clip.tracks {
+                    if bone.is_none_or(|b| b == track.bone_id) {
+                        let all: Vec<usize> = (0..track.keyframes.len()).collect();
+                        set_mode(track, &all, KeyInterpolation::CubicSpline);
+                    }
                 }
-            }
-        });
+            });
     }
 
     /// The slope of a channel on one side of a key, in units per second.
@@ -502,111 +520,120 @@ impl SequenceModel {
 
     /// Set the slope of a channel through a smooth key.
     pub fn set_slope(&mut self, id: &KeyId, c: usize, slope: f32) {
-        self.doc.edit("Edit slope", Some("slope"), |a| {
-            let key = a
-                .clip
-                .track_mut(&id.0)
-                .and_then(|t| t.keyframes.iter_mut().find(|k| k.time.to_bits() == id.1));
-            let Some(key) = key else {
-                return (false, ());
-            };
-            match c / 3 {
-                0 => {
-                    key.in_tangent.translation[c] = slope;
-                    key.out_tangent.translation[c] = slope;
+        self.doc.edit(
+            &t!("SkeletalEditor.SequenceModel.EditSlope"),
+            Some("slope"),
+            |a| {
+                let key = a
+                    .clip
+                    .track_mut(&id.0)
+                    .and_then(|t| t.keyframes.iter_mut().find(|k| k.time.to_bits() == id.1));
+                let Some(key) = key else {
+                    return (false, ());
+                };
+                match c / 3 {
+                    0 => {
+                        key.in_tangent.translation[c] = slope;
+                        key.out_tangent.translation[c] = slope;
+                    }
+                    1 => {
+                        // Turn the slope of one angle into the quaternion's slope,
+                        // keeping what the other two angles do.
+                        let q0 = quaternion(&key.transform);
+                        let toward = |c: usize| {
+                            let mut t = key.transform.clone();
+                            set_channel(&mut t, c, channel(&key.transform, c) + 0.05);
+                            let mut q = quaternion(&t);
+                            if dot(q, q0) < 0.0 {
+                                q = q.map(|v| -v);
+                            }
+                            let d: [f32; 4] = std::array::from_fn(|i| (q[i] - q0[i]) / 0.05);
+                            d
+                        };
+                        let side = key.rotation_quaternion.map_or(1.0, |q| dot(q, q0).signum());
+                        let axes = [toward(3), toward(4), toward(5)];
+                        let now = key.out_tangent.rotation.map(|v| v * side);
+                        let mut rates = solve(&axes, now);
+                        rates[c - 3] = slope;
+                        let tangent: [f32; 4] = std::array::from_fn(|i| {
+                            side * (0..3).map(|a| axes[a][i] * rates[a]).sum::<f32>()
+                        });
+                        key.in_tangent.rotation = tangent;
+                        key.out_tangent.rotation = tangent;
+                    }
+                    _ => {
+                        key.in_tangent.scale[c - 6] = slope;
+                        key.out_tangent.scale[c - 6] = slope;
+                    }
                 }
-                1 => {
-                    // Turn the slope of one angle into the quaternion's slope,
-                    // keeping what the other two angles do.
-                    let q0 = quaternion(&key.transform);
-                    let toward = |c: usize| {
-                        let mut t = key.transform.clone();
-                        set_channel(&mut t, c, channel(&key.transform, c) + 0.05);
-                        let mut q = quaternion(&t);
-                        if dot(q, q0) < 0.0 {
-                            q = q.map(|v| -v);
-                        }
-                        let d: [f32; 4] = std::array::from_fn(|i| (q[i] - q0[i]) / 0.05);
-                        d
-                    };
-                    let side = key.rotation_quaternion.map_or(1.0, |q| dot(q, q0).signum());
-                    let axes = [toward(3), toward(4), toward(5)];
-                    let now = key.out_tangent.rotation.map(|v| v * side);
-                    let mut rates = solve(&axes, now);
-                    rates[c - 3] = slope;
-                    let tangent: [f32; 4] = std::array::from_fn(|i| {
-                        side * (0..3).map(|a| axes[a][i] * rates[a]).sum::<f32>()
-                    });
-                    key.in_tangent.rotation = tangent;
-                    key.out_tangent.rotation = tangent;
-                }
-                _ => {
-                    key.in_tangent.scale[c - 6] = slope;
-                    key.out_tangent.scale[c - 6] = slope;
-                }
-            }
-            (true, ())
-        });
+                (true, ())
+            },
+        );
     }
 
     /// Swap left and right.
     pub fn mirror(&mut self) {
         let names: Vec<String> = self.skeleton.bones.iter().map(|b| b.id.clone()).collect();
-        self.doc.apply("Mirror clip", |a| {
-            for track in &mut a.clip.tracks {
-                if let Some(other) = other_side(&track.bone_id).filter(|o| names.contains(o)) {
-                    track.bone_id = other;
-                }
-                for key in &mut track.keyframes {
-                    let t = &mut key.transform;
-                    t.translation.x = -t.translation.x;
-                    t.rotation.y = -t.rotation.y;
-                    t.rotation.z = -t.rotation.z;
-                    for q in key
-                        .rotation_quaternion
-                        .iter_mut()
-                        .chain([&mut key.in_tangent.rotation, &mut key.out_tangent.rotation])
-                    {
-                        q[1] = -q[1];
-                        q[2] = -q[2];
+        self.doc
+            .apply(&t!("SkeletalEditor.SequenceModel.MirrorClip"), |a| {
+                for track in &mut a.clip.tracks {
+                    if let Some(other) = other_side(&track.bone_id).filter(|o| names.contains(o)) {
+                        track.bone_id = other;
                     }
-                    key.in_tangent.translation[0] *= -1.0;
-                    key.out_tangent.translation[0] *= -1.0;
+                    for key in &mut track.keyframes {
+                        let t = &mut key.transform;
+                        t.translation.x = -t.translation.x;
+                        t.rotation.y = -t.rotation.y;
+                        t.rotation.z = -t.rotation.z;
+                        for q in key
+                            .rotation_quaternion
+                            .iter_mut()
+                            .chain([&mut key.in_tangent.rotation, &mut key.out_tangent.rotation])
+                        {
+                            q[1] = -q[1];
+                            q[2] = -q[2];
+                        }
+                        key.in_tangent.translation[0] *= -1.0;
+                        key.out_tangent.translation[0] *= -1.0;
+                    }
                 }
-            }
-        });
+            });
         self.keys.clear();
     }
 
     /// Change the clip's length. Keys and events past the end are dropped or
     /// pulled in with it.
     pub fn set_length(&mut self, length: f32) {
-        self.doc.edit("Set length", Some("length"), |a| {
-            let length = length.clamp(0.05, 3600.0);
-            a.clip.duration = length;
-            for t in &mut a.clip.tracks {
-                t.keyframes.retain(|k| k.time <= length + 1e-4);
-            }
-            a.clip.tracks.retain(|t| !t.keyframes.is_empty());
-            for n in &mut a.features.notifies {
-                n.time = n.time.min(length);
-            }
-            for s in &mut a.features.notify_states {
-                s.end = s.end.min(length);
-                s.start = s.start.min((s.end - 0.01).max(0.0));
-            }
-            for curve in &mut a.features.curves {
-                let late: Vec<String> = (0..curve.len())
-                    .filter_map(|i| curve.key(i))
-                    .filter(|k| k.1 > length)
-                    .map(|k| k.0.to_string())
-                    .collect();
-                late.iter().for_each(|id| {
-                    curve.remove_key(id);
-                });
-            }
-            (true, ())
-        });
+        self.doc.edit(
+            &t!("SkeletalEditor.SequenceModel.SetLength"),
+            Some("length"),
+            |a| {
+                let length = length.clamp(0.05, 3600.0);
+                a.clip.duration = length;
+                for t in &mut a.clip.tracks {
+                    t.keyframes.retain(|k| k.time <= length + 1e-4);
+                }
+                a.clip.tracks.retain(|t| !t.keyframes.is_empty());
+                for n in &mut a.features.notifies {
+                    n.time = n.time.min(length);
+                }
+                for s in &mut a.features.notify_states {
+                    s.end = s.end.min(length);
+                    s.start = s.start.min((s.end - 0.01).max(0.0));
+                }
+                for curve in &mut a.features.curves {
+                    let late: Vec<String> = (0..curve.len())
+                        .filter_map(|i| curve.key(i))
+                        .filter(|k| k.1 > length)
+                        .map(|k| k.0.to_string())
+                        .collect();
+                    late.iter().for_each(|id| {
+                        curve.remove_key(id);
+                    });
+                }
+                (true, ())
+            },
+        );
     }
 
     // ---- curves ---------------------------------------------------------
@@ -638,7 +665,9 @@ impl SequenceModel {
                 id: curve.id().to_string(),
             };
             self.doc
-                .apply("Add curve", |a| a.features.curves.push(curve));
+                .apply(&t!("SkeletalEditor.SequenceModel.AddCurve"), |a| {
+                    a.features.curves.push(curve)
+                });
         }
     }
 
@@ -653,21 +682,26 @@ impl SequenceModel {
             let length = a.clip.duration;
             let curve = a.features.curves.iter_mut().find(|c| c.id() == id);
             let result = curve
-                .ok_or_else(|| "The curve is gone.".to_string())
+                .ok_or_else(|| t!("SkeletalEditor.SequenceModel.TheCurveIsGone").to_string())
                 .and_then(|c| edit(c, length));
             (result.is_ok(), result)
         })
     }
 
     pub fn add_curve_key(&mut self, id: &str, t: f32, value: f32) -> Result<(), String> {
-        self.curve_edit(id, "Add curve key", None, |c, length| {
-            let value = match c.is_vector() {
-                true => CurveValue::Vector(crate::core::Vec3::new(value, value, value)),
-                false => CurveValue::Float(value),
-            };
-            let key = uuid::Uuid::new_v4().to_string();
-            c.set_key(key, t, value, CurveInterpolation::Linear, length)
-        })
+        self.curve_edit(
+            id,
+            &t!("SkeletalEditor.SequenceModel.AddCurveKey"),
+            None,
+            |c, length| {
+                let value = match c.is_vector() {
+                    true => CurveValue::Vector(crate::core::Vec3::new(value, value, value)),
+                    false => CurveValue::Float(value),
+                };
+                let key = uuid::Uuid::new_v4().to_string();
+                c.set_key(key, t, value, CurveInterpolation::Linear, length)
+            },
+        )
     }
 
     // ---- events ---------------------------------------------------------
@@ -695,16 +729,21 @@ impl SequenceModel {
         match self.selection.clone() {
             AnimSelection::Notify { id } | AnimSelection::NotifyState { id } => {
                 self.selection = AnimSelection::None;
-                self.notify_edit("Delete event", None, |v, _| {
-                    let gone = v.delete(&id);
-                    (gone, gone)
-                })
+                self.notify_edit(
+                    &t!("SkeletalEditor.SequenceModel.DeleteEvent"),
+                    None,
+                    |v, _| {
+                        let gone = v.delete(&id);
+                        (gone, gone)
+                    },
+                )
             }
             AnimSelection::Curve { id } => {
                 self.selection = AnimSelection::None;
-                self.doc.apply("Delete curve", |a| {
-                    a.features.curves.retain(|c| c.id() != id)
-                });
+                self.doc
+                    .apply(&t!("SkeletalEditor.SequenceModel.DeleteCurve"), |a| {
+                        a.features.curves.retain(|c| c.id() != id)
+                    });
                 true
             }
             _ => self.delete_keys(),
@@ -723,7 +762,11 @@ impl SequenceModel {
         for track in &a.clip.tracks {
             if !self.skeleton.bones.is_empty() && self.skeleton.bone(&track.bone_id).is_none() {
                 let bone = &track.bone_id;
-                let text = format!("The clip moves \"{bone}\", a bone this skeleton does not have");
+                let text = t!(
+                    "SkeletalEditor.SequenceModel.TheClipMovesBoneABone",
+                    bone = bone
+                )
+                .to_string();
                 out.push(Diagnostic::warning("sequence.unknown_bone", text).at(bone.clone()));
             }
         }
