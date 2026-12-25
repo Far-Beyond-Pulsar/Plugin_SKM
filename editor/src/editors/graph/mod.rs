@@ -1,5 +1,6 @@
 //! Animation Graph: the graph runs while it is edited and shows what it does.
 
+use rust_i18n::t;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -277,7 +278,11 @@ impl GraphEditor {
 
     fn scene(&self) -> Scene<'_> {
         let caption = self.trouble.as_ref().map(|t| match self.preview {
-            Some(_) => format!("Playing the last version that worked. {t}"),
+            Some(_) => t!(
+                "SkeletalEditor.GraphMod.PlayingTheLastVersionThatWorked",
+                t = t
+            )
+            .to_string(),
             None => t.clone(),
         });
         let mut scene = Scene {
@@ -352,7 +357,7 @@ impl GraphEditor {
                 };
                 let name = match self.shell.status_of(kind, Some(id), skeleton.as_deref()) {
                     RefStatus::Ok { name } | RefStatus::Incompatible { name, .. } => name,
-                    _ => "Missing asset".into(),
+                    _ => t!("SkeletalEditor.GraphMod.MissingAsset").to_string(),
                 };
                 names.insert(id.to_string(), name);
             }
@@ -432,7 +437,7 @@ impl GraphEditor {
             .window_to_graph(window.mouse_position());
         let id = asset.id.to_string();
         edit(self, window, cx, |m| {
-            m.as_one("Add player", |m| {
+            m.as_one(&t!("SkeletalEditor.GraphMod.AddPlayer"), |m| {
                 let node = m.add_node(ty, (at.x, at.y))?;
                 m.set_property(&node, prop, json!(id))
             })
@@ -507,7 +512,7 @@ impl GraphEditor {
         let asset = self.model.asset();
         let mut rows = vec![GraphRow {
             graph: GraphRef::Main,
-            name: "Main graph".into(),
+            name: t!("SkeletalEditor.GraphMod.MainGraph").to_string(),
             depth: 0,
             icon: IconName::GitBranch,
             state: None,
@@ -589,7 +594,7 @@ impl GraphEditor {
                 })
                 .when(!on, |r| r.hover(|s| s.bg(theme.secondary)))
         };
-        let title = |text: &'static str| {
+        let title = |text: String| {
             h_flex()
                 .w_full()
                 .h(px(30.0))
@@ -636,7 +641,13 @@ impl GraphEditor {
             .enumerate()
             .map(|(i, p)| {
                 let shown = match self.value(&p.name) {
-                    Value::Bool(on) => if on { "on" } else { "off" }.to_string(),
+                    Value::Bool(on) => {
+                        if on {
+                            t!("SkeletalEditor.GraphMod.On").to_string()
+                        } else {
+                            t!("SkeletalEditor.GraphMod.Off").to_string()
+                        }
+                    }
                     Value::Number(n) => {
                         let n = n.as_f64().unwrap_or(0.0);
                         format!("{}", (n * 100.0).round() / 100.0)
@@ -659,15 +670,15 @@ impl GraphEditor {
             .icon(IconName::Plus)
             .ghost()
             .xsmall()
-            .tooltip("Add parameter")
+            .tooltip(t!("SkeletalEditor.GraphMod.AddParameter").to_string())
             .popup_menu(move |mut menu, _, _| {
                 for (label, ty) in [
-                    ("Number", ParamType::Float),
-                    ("On or off", ParamType::Bool),
-                    ("Whole number", ParamType::Int),
-                    ("Vector", ParamType::Vector),
+                    ("SkeletalEditor.GraphMod.Number", ParamType::Float),
+                    ("SkeletalEditor.GraphMod.OnOrOff", ParamType::Bool),
+                    ("SkeletalEditor.GraphMod.WholeNumber", ParamType::Int),
+                    ("SkeletalEditor.GraphMod.Vector", ParamType::Vector),
                 ] {
-                    menu = menu.item(entry(&me, label, move |e, w, cx| {
+                    menu = menu.item(entry(&me, t!(label).to_string(), move |e, w, cx| {
                         edit(e, w, cx, |m| {
                             let taken = |n: &str| m.asset().parameter(n).is_some();
                             let name = (1..).map(|i| format!("Param{i}")).find(|n| !taken(n));
@@ -684,7 +695,7 @@ impl GraphEditor {
             .py_1()
             .children(graphs)
             .child(
-                title("Parameters")
+                title(t!("SkeletalEditor.GraphMod.Parameters").to_string())
                     .mt_2()
                     .border_t_1()
                     .border_color(theme.border)
@@ -697,7 +708,7 @@ impl GraphEditor {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(
-                        "Gameplay sets these every frame. The live preview changes them here only.",
+                        t!("SkeletalEditor.GraphMod.GameplaySetsTheseEveryFrameThe").to_string(),
                     ),
             )
             .into_any_element()
@@ -721,7 +732,7 @@ impl GraphEditor {
             rows.extend(states);
         }
         if rows.is_empty() {
-            let text = "This graph has no state machine.";
+            let text = t!("SkeletalEditor.GraphMod.ThisGraphHasNoStateMachine").to_string();
             return div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
@@ -796,10 +807,14 @@ impl GraphEditor {
             .child(
                 Button::new("graph-add")
                     .icon(IconName::Plus)
-                    .label(if self.in_machine() { "State" } else { "Node" })
+                    .label(if self.in_machine() {
+                        t!("SkeletalEditor.GraphMod.State").to_string()
+                    } else {
+                        t!("SkeletalEditor.GraphMod.Node").to_string()
+                    })
                     .ghost()
                     .small()
-                    .tooltip("Add (Tab)")
+                    .tooltip(t!("SkeletalEditor.GraphMod.AddTab").to_string())
                     .on_click(cx.listener(|e, click: &ClickEvent, w, cx| {
                         e.add(click.position(), w, cx);
                         cx.notify();
@@ -808,7 +823,7 @@ impl GraphEditor {
             .child(tool(
                 "graph-fit",
                 IconName::ScaleFrameEnlarge,
-                "Fit graph (F)",
+                t!("SkeletalEditor.GraphMod.FitGraphF").to_string(),
                 cx,
                 |e, _, cx| e.fit(cx),
             ))
@@ -904,11 +919,15 @@ impl GraphEditor {
                     .border_color(theme.border)
                     .text_xs()
                     .child(Icon::new(IconName::Eye).size(px(14.0)))
-                    .child(div().flex_1().child("Live preview"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(t!("SkeletalEditor.GraphMod.LivePreview").to_string()),
+                    )
                     .child(tool(
                         "card-restart",
                         IconName::Refresh,
-                        "Start over",
+                        t!("SkeletalEditor.GraphMod.StartOver").to_string(),
                         cx,
                         |e, _, _| {
                             (e.preview, e.built) = (None, None);
@@ -921,7 +940,7 @@ impl GraphEditor {
                         } else {
                             IconName::Play
                         },
-                        "Play or pause (Space)",
+                        t!("SkeletalEditor.GraphMod.PlayOrPauseSpace").to_string(),
                         cx,
                         |e, _, _| e.shell.clock.playing ^= true,
                     )),
@@ -1006,10 +1025,10 @@ fn ranges(asset: &AnimationGraphAsset, source: &dyn AssetSource) -> HashMap<Stri
 impl Studio for GraphEditor {
     type Model = AnimGraphModel;
     const KIND: Kind = Kind {
-        title: "Animation Graph",
+        title: "SkeletalEditor.GraphMod.AnimationGraph",
         icon: IconName::GitBranch,
-        left: "Graphs",
-        center: "Graph",
+        left: "SkeletalEditor.GraphMod.Graphs",
+        center: "SkeletalEditor.GraphMod.Graph",
         bottom: None,
         assets: true,
     };
@@ -1089,29 +1108,61 @@ impl Studio for GraphEditor {
     }
 
     fn menu(&self, menu: PopupMenu, me: WeakEntity<Self>) -> PopupMenu {
-        menu.item(entry(&me, "Delete selected", |e, w, cx| e.delete(w, cx)))
-            .separator()
-            .item(entry(&me, "Up one graph", |e, w, cx| {
+        menu.item(entry(
+            &me,
+            t!("SkeletalEditor.GraphMod.DeleteSelected").to_string(),
+            |e, w, cx| e.delete(w, cx),
+        ))
+        .separator()
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.GraphMod.UpOneGraph").to_string(),
+            |e, w, cx| {
                 e.up(w, cx);
-            }))
-            .item(entry(&me, "Fit graph", |e, _, cx| e.fit(cx)))
-            .item(entry(&me, "Graph settings", |e, _, _| {
-                e.model.selection = AnimSelection::None
-            }))
+            },
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.GraphMod.FitGraph").to_string(),
+            |e, _, cx| e.fit(cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.GraphMod.GraphSettings").to_string(),
+            |e, _, _| e.model.selection = AnimSelection::None,
+        ))
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
         let first = match self.in_machine() {
-            true => ("Drag border of a state", "new transition"),
-            false => ("Drag a pin", "connect"),
+            true => (
+                "SkeletalEditor.GraphMod.DragBorderOfAState",
+                "SkeletalEditor.GraphMod.NewTransition",
+            ),
+            false => (
+                "SkeletalEditor.GraphMod.DragAPin",
+                "SkeletalEditor.GraphMod.Connect",
+            ),
         };
         vec![
-            ("Tab", "add"),
-            ("Double-click", "open"),
+            ("SkeletalEditor.GraphMod.Tab", "SkeletalEditor.GraphMod.Add"),
+            (
+                "SkeletalEditor.GraphMod.DoubleClick",
+                "SkeletalEditor.GraphMod.Open",
+            ),
             first,
-            ("Backspace", "up one graph"),
-            ("Middle drag", "pan"),
-            ("Wheel", "zoom"),
+            (
+                "SkeletalEditor.GraphMod.Backspace",
+                "SkeletalEditor.GraphMod.UpOneGraph2",
+            ),
+            (
+                "SkeletalEditor.GraphMod.MiddleDrag",
+                "SkeletalEditor.GraphMod.Pan",
+            ),
+            (
+                "SkeletalEditor.GraphMod.Wheel",
+                "SkeletalEditor.GraphMod.Zoom",
+            ),
         ]
     }
 

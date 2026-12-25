@@ -117,6 +117,12 @@ fn animation_asset_file_type(
     }
 }
 
+/// Registers this crate's `locales/` as the lookup of the text its plugin
+/// registers in English, from the plugin root's `build`.
+pub fn register_translations(p: &mut pulsar_plugins::PluginBuilder) {
+    pulsar_plugins::translations!(p);
+}
+
 /// Whether `editor_id` is one of this plugin's editors.
 pub fn provides_editor(editor_id: &str) -> bool {
     EDITOR_IDS.contains(&editor_id)
@@ -130,12 +136,12 @@ impl EditorPlugin for SkeletalAnimationPlugin {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             id: PluginId::new("com.pulsar.skeletal-animation-editor"),
-            name: "Skeletal Animation Editor".into(),
+            name: "Skeletal Animation Editor".to_string(),
             version: "0.1.0".into(),
             author: "Pulsar Team".into(),
             description:
                 "Editors for skeletons, skeletal meshes and the animation sequences that use them"
-                    .into(),
+                    .to_string(),
         }
     }
 
@@ -222,12 +228,12 @@ impl EditorPlugin for SkeletalAnimationPlugin {
         let mut editors = vec![
             EditorMetadata {
                 id: EditorId::new(SKELETON_EDITOR_ID),
-                display_name: "Skeleton Editor".into(),
+                display_name: "Skeleton Editor".to_string(),
                 supported_file_types: vec![FileTypeId::new(SKELETON_FILE_TYPE)],
             },
             EditorMetadata {
                 id: EditorId::new(ANIM_SEQUENCE_EDITOR_ID),
-                display_name: "Animation Sequence Editor".into(),
+                display_name: "Animation Sequence Editor".to_string(),
                 supported_file_types: vec![
                     FileTypeId::new(ANIM_SEQUENCE_FILE_TYPE),
                     FileTypeId::new(LEGACY_FILE_TYPE),
@@ -235,14 +241,14 @@ impl EditorPlugin for SkeletalAnimationPlugin {
             },
             EditorMetadata {
                 id: EditorId::new(SKELETAL_MESH_EDITOR_ID),
-                display_name: "Skeletal Mesh Editor".into(),
+                display_name: "Skeletal Mesh Editor".to_string(),
                 supported_file_types: vec![FileTypeId::new(SKELETAL_MESH_FILE_TYPE)],
             },
         ];
         editors.extend(
             anim_editors::kinds::AnimationAssetEditorKind::ALL.map(|kind| EditorMetadata {
                 id: EditorId::new(kind.editor_id()),
-                display_name: format!("{} Editor", kind.title()).into(),
+                display_name: format!("{} Editor", kind.title()),
                 supported_file_types: vec![FileTypeId::new(kind.file_type())],
             }),
         );
@@ -453,10 +459,12 @@ mod tests {
             );
             assert!(definition.categories.iter().any(|c| c == "Animation"));
             assert!(provides_editor(kind.editor_id()));
-            assert!(editors.iter().any(|e| e.id.as_str() == kind.editor_id()
-                && e.supported_file_types
-                    .iter()
-                    .any(|t| t.as_str() == kind.file_type())));
+            assert!(editors.iter().any(|e| {
+                e.id.as_str() == kind.editor_id()
+                    && e.supported_file_types
+                        .iter()
+                        .any(|t| t.as_str() == kind.file_type())
+            }));
             // the menu writes this content as the new file; the real codec must accept it
             let text = definition.default_content.to_string();
             let id = kind

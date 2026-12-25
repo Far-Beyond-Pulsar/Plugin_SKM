@@ -17,6 +17,8 @@ builtin = []
 [dependencies]
 # The editor provider (`builtin_provider`; the root crate registers it).
 plugin_manager = { workspace = true }
+# Where the text registered in English gets its translations.
+pulsar_plugins = { workspace = true }
 # The animation editors' settings.
 pulsar_settings = { workspace = true }
 pulsar-config = { workspace = true }

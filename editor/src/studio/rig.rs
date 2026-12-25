@@ -1,5 +1,6 @@
 //! The character an editor poses, read in the background.
 
+use rust_i18n::t;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -69,12 +70,12 @@ impl RigSlot {
         if self.rig.is_some() {
             None
         } else if self.loading {
-            Some("Loading the character\u{2026}".into())
+            Some(t!("SkeletalEditor.Rig.LoadingTheCharacter").to_string())
         } else {
             Some(
                 self.error
                     .clone()
-                    .unwrap_or_else(|| "Pick a skeleton to see it here.".into()),
+                    .unwrap_or_else(|| t!("SkeletalEditor.Rig.PickASkeletonToSeeIt").to_string()),
             )
         }
     }

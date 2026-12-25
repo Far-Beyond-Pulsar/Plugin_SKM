@@ -5,6 +5,7 @@
 //! text input, and only the open list exists. Setters are closures over the
 //! editor, so a row says in one place what it shows and what it changes.
 
+use rust_i18n::t;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -653,15 +654,23 @@ impl<E: Studio> Ui<E> {
     ) -> AnyElement {
         let theme = cx.theme();
         let (text, color) = match status {
-            RefStatus::Unset => ("None".to_string(), Some(theme.muted_foreground)),
+            RefStatus::Unset => (
+                t!("SkeletalEditor.Fields.None").to_string(),
+                Some(theme.muted_foreground),
+            ),
             RefStatus::Ok { name } => (name.clone(), None),
-            RefStatus::Missing => ("Missing asset".to_string(), Some(theme.danger)),
-            RefStatus::Ambiguous { count } => {
-                (format!("{count} files share this id"), Some(theme.danger))
-            }
-            RefStatus::Incompatible { name, .. } => {
-                (format!("{name} (other skeleton)"), Some(theme.warning))
-            }
+            RefStatus::Missing => (
+                t!("SkeletalEditor.Fields.MissingAsset").to_string(),
+                Some(theme.danger),
+            ),
+            RefStatus::Ambiguous { count } => (
+                t!("SkeletalEditor.Fields.CountFilesShareThisId", count = count).to_string(),
+                Some(theme.danger),
+            ),
+            RefStatus::Incompatible { name, .. } => (
+                t!("SkeletalEditor.Fields.NameOtherSkeleton", name = name).to_string(),
+                Some(theme.warning),
+            ),
         };
         let set: Rc<dyn Fn(&mut E, Option<String>, &mut Window, &mut Context<E>)> = Rc::new(set);
         self.choice_colored(
@@ -671,8 +680,11 @@ impl<E: Studio> Ui<E> {
             move |this, _| {
                 let index = ProjectRefIndex::new(&this.shell().root);
                 let clear = set.clone();
-                let mut items = vec![Item::new("None", move |e, w, cx| clear(e, None, w, cx))
-                    .checked(current.is_none())];
+                let mut items = vec![Item::new(
+                    t!("SkeletalEditor.Fields.None").to_string(),
+                    move |e, w, cx| clear(e, None, w, cx),
+                )
+                .checked(current.is_none())];
                 for entry in refs::picker_entries(&index, kind, skeleton.as_deref()) {
                     let id = entry.candidate.id.clone();
                     let checked = current.as_deref() == Some(id.as_str());
@@ -697,7 +709,7 @@ impl<E: Studio> Ui<E> {
             .icon(IconName::Trash)
             .ghost()
             .xsmall()
-            .tooltip("Delete (Del)")
+            .tooltip(t!("SkeletalEditor.Fields.DeleteDel").to_string())
             .on_click(cx.listener(|e, _, w, cx| {
                 e.delete(w, cx);
                 cx.notify();
@@ -732,7 +744,7 @@ impl<E: Studio> Ui<E> {
             .into_any_element()
     }
 
-    /// Rows under a title that folds.
+    /// Rows under a title that folds. The fold is kept by the title.
     pub fn section(
         &self,
         title: impl Into<SharedString>,
@@ -740,16 +752,31 @@ impl<E: Studio> Ui<E> {
         rows: Vec<AnyElement>,
         cx: &App,
     ) -> AnyElement {
+        let title: SharedString = title.into();
+        self.section_as(title.clone(), title, trail, rows, cx)
+    }
+
+    /// A [`section`](Self::section) whose fold is kept by `key`, for a title
+    /// that a translation may give to another section too.
+    pub fn section_as(
+        &self,
+        key: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        trail: Option<AnyElement>,
+        rows: Vec<AnyElement>,
+        cx: &App,
+    ) -> AnyElement {
         let theme = cx.theme();
         let title: SharedString = title.into();
-        let shut = self.closed.contains(&title);
-        let (me, key) = (self.me.clone(), title.clone());
+        let key: SharedString = key.into();
+        let shut = self.closed.contains(&key);
+        let me = self.me.clone();
         *self.sections.borrow_mut() += 1;
         v_flex()
             .w_full()
             .child(
                 h_flex()
-                    .id(SharedString::from(format!("sec-{title}")))
+                    .id(SharedString::from(format!("sec-{key}")))
                     .w_full()
                     .h(px(30.0))
                     .px_2p5()
@@ -851,7 +878,9 @@ pub fn open<E: Studio>(
     window: &mut Window,
     cx: &mut Context<E>,
 ) {
-    let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+    let search = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(t!("SkeletalEditor.Fields.Search").to_string())
+    });
     let searchable = items.len() > 7;
     let focus = cx.focus_handle();
     if searchable {
@@ -979,7 +1008,7 @@ pub fn overlay<E: Studio>(this: &E, cx: &mut Context<E>) -> Option<AnyElement> {
                     .p_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Nothing matches."),
+                    .child(t!("SkeletalEditor.Fields.NothingMatches").to_string()),
             )
         });
     let count = shown.len();

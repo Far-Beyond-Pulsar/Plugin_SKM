@@ -8,6 +8,7 @@
 //! skeleton so a mask that names a bone the skeleton does not have is refused
 //! at the edit rather than at compile time.
 
+use rust_i18n::t;
 use serde_json::Value;
 use skeletal_assets::bone_mask::{BoneMaskSpec, MaskBranch, NamedBoneMask};
 use skeletal_assets::skeleton::Skeleton;
@@ -44,19 +45,40 @@ pub fn validate(
     }
     let array = value
         .as_array()
-        .ok_or("masks must be a list with one mask per layer")?;
+        .ok_or(t!("SkeletalEditor.BoneMaskEdit.MasksMustBeAListWith").to_string())?;
     for (layer, spec) in array.iter().enumerate() {
-        let spec: BoneMaskSpec =
-            serde_json::from_value(spec.clone()).map_err(|e| format!("Layer {layer}: {e}"))?;
-        spec.validate().map_err(|e| format!("Layer {layer}: {e}"))?;
+        let spec: BoneMaskSpec = serde_json::from_value(spec.clone()).map_err(|e| {
+            t!(
+                "SkeletalEditor.BoneMaskEdit.LayerLayerE",
+                layer = layer,
+                e = e
+            )
+            .to_string()
+        })?;
+        spec.validate().map_err(|e| {
+            t!(
+                "SkeletalEditor.BoneMaskEdit.LayerLayerE",
+                layer = layer,
+                e = e
+            )
+            .to_string()
+        })?;
         if let Some(skeleton) = skeleton {
-            let missing = spec
-                .missing_bones_in(skeleton, library)
-                .map_err(|e| format!("Layer {layer}: {e}"))?;
+            let missing = spec.missing_bones_in(skeleton, library).map_err(|e| {
+                t!(
+                    "SkeletalEditor.BoneMaskEdit.LayerLayerE",
+                    layer = layer,
+                    e = e
+                )
+                .to_string()
+            })?;
             if let Some(missing) = missing.first() {
-                return Err(format!(
-                    "Layer {layer} names bone `{missing}`, which the skeleton does not have"
-                ));
+                return Err(t!(
+                    "SkeletalEditor.BoneMaskEdit.LayerLayerNamesBoneMissingWhich",
+                    layer = layer,
+                    missing = missing
+                )
+                .to_string());
             }
         }
     }
@@ -134,12 +156,15 @@ pub enum BranchField {
 }
 
 pub fn set_branch(spec: &mut BoneMaskSpec, index: usize, field: BranchField) -> Result<(), String> {
-    let branch = spec.branches.get_mut(index).ok_or("no such branch")?;
+    let branch = spec
+        .branches
+        .get_mut(index)
+        .ok_or(t!("SkeletalEditor.BoneMaskEdit.NoSuchBranch").to_string())?;
     match field {
         BranchField::Depth(depth) => branch.depth = depth,
         BranchField::Weight(w) => {
             if !w.is_finite() || !(0.0..=1.0).contains(&w) {
-                return Err("a weight is between 0 and 1".into());
+                return Err(t!("SkeletalEditor.BoneMaskEdit.AWeightIsBetween0And").to_string());
             }
             branch.weight = w;
         }
@@ -149,7 +174,7 @@ pub fn set_branch(spec: &mut BoneMaskSpec, index: usize, field: BranchField) -> 
 
 pub fn set_default_weight(spec: &mut BoneMaskSpec, weight: f32) -> Result<(), String> {
     if !weight.is_finite() || !(0.0..=1.0).contains(&weight) {
-        return Err("a weight is between 0 and 1".into());
+        return Err(t!("SkeletalEditor.BoneMaskEdit.AWeightIsBetween0And").to_string());
     }
     spec.default_weight = weight;
     Ok(())

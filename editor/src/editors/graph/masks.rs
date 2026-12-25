@@ -2,6 +2,7 @@
 
 use gpui::*;
 use graphy_blueprint::NodeInstance;
+use rust_i18n::t;
 use serde_json::Value;
 use skeletal_assets::bone_mask::BoneMaskSpec;
 use ui::button::{Button, ButtonVariants};
@@ -14,11 +15,11 @@ use crate::studio::fields::{Item, Num, Ui};
 use crate::studio::shell::{edit, Studio};
 
 const DEPTHS: [(&str, Option<u32>); 5] = [
-    ("All below", None),
-    ("Only it", Some(0)),
-    ("1 level", Some(1)),
-    ("2 levels", Some(2)),
-    ("3 levels", Some(3)),
+    ("SkeletalEditor.GraphMasks.AllBelow", None),
+    ("SkeletalEditor.GraphMasks.OnlyIt", Some(0)),
+    ("SkeletalEditor.GraphMasks.1Level", Some(1)),
+    ("SkeletalEditor.GraphMasks.2Levels", Some(2)),
+    ("SkeletalEditor.GraphMasks.3Levels", Some(3)),
 ];
 
 impl GraphEditor {
@@ -107,19 +108,24 @@ impl GraphEditor {
         let key = |what: &str| format!("mask-{layer}-{what}");
         let id = node.to_string();
         let current = spec.profile.clone();
-        let label = current.clone().unwrap_or_else(|| "Only here".into());
+        let label = current
+            .clone()
+            .unwrap_or_else(|| t!("SkeletalEditor.GraphMasks.OnlyHere").to_string());
         let source = ui.choice(
             &key("source"),
             label,
             move |e: &mut Self, _| {
                 let own = id.clone();
-                let mut items = vec![Item::new("Only here", move |e: &mut Self, w, cx| {
-                    let library = e.library.clone();
-                    e.edit_mask(&own, layer, w, cx, |s| match s.profile {
-                        Some(_) => masks::detach(s, &library),
-                        None => Ok(()),
-                    });
-                })
+                let mut items = vec![Item::new(
+                    t!("SkeletalEditor.GraphMasks.OnlyHere").to_string(),
+                    move |e: &mut Self, w, cx| {
+                        let library = e.library.clone();
+                        e.edit_mask(&own, layer, w, cx, |s| match s.profile {
+                            Some(_) => masks::detach(s, &library),
+                            None => Ok(()),
+                        });
+                    },
+                )
                 .checked(current.is_none())];
                 for mask in &e.library {
                     let (id, name) = (id.clone(), mask.name.clone());
@@ -138,10 +144,20 @@ impl GraphEditor {
             },
             cx,
         );
-        let mut rows = vec![ui.row("Mask", vec![source], cx)];
+        let mut rows = vec![ui.row(&t!("SkeletalEditor.GraphMasks.Mask"), vec![source], cx)];
         if let Some(rig) = &self.rig.rig {
             let (some, all) = masks::coverage(spec, &rig.skeleton, &self.library);
-            rows.push(ui.note(format!("Reaches {some} of {all} bones."), cx));
+            rows.push(
+                ui.note(
+                    t!(
+                        "SkeletalEditor.GraphMasks.ReachesSomeOfAllBones",
+                        some = some,
+                        all = all
+                    )
+                    .to_string(),
+                    cx,
+                ),
+            );
         }
         if spec.profile.is_none() {
             for (n, branch) in spec.branches.iter().enumerate() {
@@ -157,11 +173,11 @@ impl GraphEditor {
                 },
                 cx,
             );
-            rows.push(ui.row("Other bones", vec![rest], cx));
+            rows.push(ui.row(&t!("SkeletalEditor.GraphMasks.OtherBones"), vec![rest], cx));
             let (id, start) = (node.to_string(), spec.branches.is_empty());
             let add = ui.choice(
                 &key("add"),
-                "Add bone",
+                t!("SkeletalEditor.GraphMasks.AddBone").to_string(),
                 move |e: &mut Self, _| {
                     e.bones()
                         .into_iter()
@@ -185,17 +201,22 @@ impl GraphEditor {
             );
             let (id, rule) = (node.to_string(), spec.clone());
             let share = Button::new(SharedString::from(key("share")))
-                .label("Share")
+                .label(t!("SkeletalEditor.GraphMasks.Share").to_string())
                 .ghost()
                 .xsmall()
-                .tooltip("Keep this mask on the skeleton, for other layers and montages")
+                .tooltip(t!("SkeletalEditor.GraphMasks.KeepThisMaskOnTheSkeleton").to_string())
                 .on_click(
                     cx.listener(move |e, _, w, cx| e.share_mask(&id, layer, rule.clone(), w, cx)),
                 )
                 .into_any_element();
             rows.push(ui.row("", vec![add, share], cx));
         }
-        ui.section(format!("Layer {}", layer + 1), None, rows, cx)
+        ui.section(
+            t!("SkeletalEditor.GraphMasks.LayerLayer", layer = layer + 1).to_string(),
+            None,
+            rows,
+            cx,
+        )
     }
 
     fn branch_row(
@@ -211,7 +232,10 @@ impl GraphEditor {
         let name = self.bones().into_iter().find(|b| b.0 == branch.bone);
         let name = name.map_or(branch.bone.clone(), |b| b.1);
         let (id, depth) = (node.to_string(), branch.depth);
-        let label = DEPTHS.iter().find(|d| d.1 == depth).map_or("Some", |d| d.0);
+        let label = DEPTHS.iter().find(|d| d.1 == depth).map_or_else(
+            || t!("SkeletalEditor.GraphMasks.Some").to_string(),
+            |d| t!(d.0).to_string(),
+        );
         let reach = ui.choice(
             &key("depth"),
             label,
@@ -220,7 +244,7 @@ impl GraphEditor {
                     .iter()
                     .map(|&(label, value)| {
                         let id = id.clone();
-                        Item::new(label, move |e: &mut Self, w, cx| {
+                        Item::new(t!(label).to_string(), move |e: &mut Self, w, cx| {
                             e.edit_mask(&id, layer, w, cx, |s| {
                                 masks::set_branch(s, n, BranchField::Depth(value))
                             });
@@ -248,7 +272,7 @@ impl GraphEditor {
             .icon(IconName::Close)
             .ghost()
             .xsmall()
-            .tooltip("Remove")
+            .tooltip(t!("SkeletalEditor.GraphMasks.Remove").to_string())
             .on_click(cx.listener(move |e, _, w, cx| {
                 e.edit_mask(&id, layer, w, cx, |s| {
                     masks::remove_branch(s, n);

@@ -2,6 +2,7 @@
 //! when poses are compared. The index built from them is derived data
 //! (`compile_pose_db`), never part of the file.
 
+use rust_i18n::t;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -51,7 +52,9 @@ fn tidy(ranges: &mut Vec<TimeRange>) {
 
 impl PoseDbModel {
     pub fn open(store: Arc<dyn DocStore>, path: &Path) -> Result<Self, String> {
-        let name = path.file_stem().map_or("Poses".into(), |n| n.to_string_lossy());
+        let name = path
+            .file_stem()
+            .map_or("Poses".into(), |n| n.to_string_lossy());
         let text = PoseDbAsset::new(name, None).to_text().unwrap_or_default();
         Ok(Self {
             doc: AnimDocument::open(store, path, &text)?,
@@ -72,34 +75,45 @@ impl PoseDbModel {
     /// Search another clip too. A clip is listed once.
     pub fn add_source(&mut self, source: PoseSource) -> Result<(), String> {
         if self.asset().sources.iter().any(|s| s.source == source) {
-            return Err("That clip is already searched".into());
+            return Err(t!("SkeletalEditor.PoseDbModel.ThatClipIsAlreadySearched").to_string());
         }
         let id = uuid::Uuid::new_v4().to_string();
         self.selection = AnimSelection::PoseSource { id: id.clone() };
-        self.doc.apply("Add clip", |a| {
-            a.sources.push(PoseDbSource {
-                id,
-                source,
-                enabled: true,
-                mirrored: false,
-                looping: false,
-                exclusions: Vec::new(),
-                cost_bias: 0.0,
-            })
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.PoseDbModel.AddClip"), |a| {
+                a.sources.push(PoseDbSource {
+                    id,
+                    source,
+                    enabled: true,
+                    mirrored: false,
+                    looping: false,
+                    exclusions: Vec::new(),
+                    cost_bias: 0.0,
+                })
+            });
         Ok(())
     }
 
-    pub fn edit_source(&mut self, id: &str, label: &str, f: impl FnOnce(&mut PoseDbSource)) -> Result<(), String> {
-        let old = self.source(id).cloned().ok_or("That clip is no longer listed")?;
+    /// `label` is a translation key: it names the undo step and keys the merge.
+    pub fn edit_source(
+        &mut self,
+        id: &str,
+        label: &str,
+        f: impl FnOnce(&mut PoseDbSource),
+    ) -> Result<(), String> {
+        let shown = t!(label);
+        let old = self
+            .source(id)
+            .cloned()
+            .ok_or(t!("SkeletalEditor.PoseDbModel.ThatClipIsNoLongerListed").to_string())?;
         let mut new = old.clone();
         f(&mut new);
         if !new.cost_bias.is_finite() {
-            return Err("That is not a number".into());
+            return Err(t!("SkeletalEditor.PoseDbModel.ThatIsNotANumber").to_string());
         }
         tidy(&mut new.exclusions);
         if new != old {
-            self.doc.edit(label, Some(&format!("{label}:{id}")), |a| {
+            self.doc.edit(&shown, Some(&format!("{label}:{id}")), |a| {
                 if let Some(s) = a.sources.iter_mut().find(|s| s.id == id) {
                     *s = new;
                 }
@@ -120,45 +134,67 @@ impl PoseDbModel {
         self.selection = AnimSelection::PoseChannel {
             index: self.asset().channels.len(),
         };
-        self.doc.apply("Add what matters", |a| {
-            a.channels.push(FeatureChannel {
-                id: uuid::Uuid::new_v4().to_string(),
-                name,
-                weight: 1.0,
-                normalization: Normalization::default(),
-                kind,
-            })
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.PoseDbModel.AddWhatMatters"), |a| {
+                a.channels.push(FeatureChannel {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    name,
+                    weight: 1.0,
+                    normalization: Normalization::default(),
+                    kind,
+                })
+            });
     }
 
-    pub fn edit_channel(&mut self, index: usize, label: &str, f: impl FnOnce(&mut FeatureChannel)) -> Result<(), String> {
-        let old = self.asset().channels.get(index).cloned().ok_or("That is gone")?;
+    /// `label` is a translation key: it names the undo step and keys the merge.
+    pub fn edit_channel(
+        &mut self,
+        index: usize,
+        label: &str,
+        f: impl FnOnce(&mut FeatureChannel),
+    ) -> Result<(), String> {
+        let shown = t!(label);
+        let old = self
+            .asset()
+            .channels
+            .get(index)
+            .cloned()
+            .ok_or(t!("SkeletalEditor.PoseDbModel.ThatIsGone").to_string())?;
         let mut new = old.clone();
         f(&mut new);
         new.name = new.name.trim().to_string();
         let mut others = self.asset().channels.iter().enumerate();
         if new.name.is_empty() || others.any(|(i, c)| i != index && c.name == new.name) {
-            return Err("It needs a name of its own".into());
+            return Err(t!("SkeletalEditor.PoseDbModel.ItNeedsANameOfIts").to_string());
         }
         if !new.weight.is_finite() || new.weight < 0.0 {
-            return Err("A weight is 0 or more".into());
+            return Err(t!("SkeletalEditor.PoseDbModel.AWeightIs0OrMore").to_string());
         }
-        if let ChannelKind::Trajectory { offsets, position, facing, velocity } = &mut new.kind {
+        if let ChannelKind::Trajectory {
+            offsets,
+            position,
+            facing,
+            velocity,
+        } = &mut new.kind
+        {
             offsets.retain(|o| o.is_finite() && o.abs() > 1e-4);
             offsets.sort_by(f32::total_cmp);
             offsets.dedup();
             if offsets.is_empty() {
-                return Err("The path needs at least one time to look at".into());
+                return Err(t!("SkeletalEditor.PoseDbModel.ThePathNeedsAtLeastOne").to_string());
             }
             if !(*position || *facing || *velocity) {
-                return Err("The path has to compare something".into());
+                return Err(
+                    t!("SkeletalEditor.PoseDbModel.ThePathHasToCompareSomething").to_string(),
+                );
             }
         }
         if new != old {
-            self.doc.edit(label, Some(&format!("{label}:{index}")), |a| {
-                a.channels[index] = new;
-                (true, ())
-            });
+            self.doc
+                .edit(&shown, Some(&format!("{label}:{index}")), |a| {
+                    a.channels[index] = new;
+                    (true, ())
+                });
         }
         Ok(())
     }
@@ -166,19 +202,29 @@ impl PoseDbModel {
     pub fn delete_selected(&mut self) {
         match std::mem::replace(&mut self.selection, AnimSelection::None) {
             AnimSelection::PoseSource { id } => {
-                self.doc.apply("Remove clip", |a| a.sources.retain(|s| s.id != id));
+                self.doc
+                    .apply(&t!("SkeletalEditor.PoseDbModel.RemoveClip"), |a| {
+                        a.sources.retain(|s| s.id != id)
+                    });
             }
             AnimSelection::PoseChannel { index } if index < self.asset().channels.len() => {
-                self.doc.apply("Remove what matters", |a| {
-                    a.channels.remove(index);
-                });
+                self.doc
+                    .apply(&t!("SkeletalEditor.PoseDbModel.RemoveWhatMatters"), |a| {
+                        a.channels.remove(index);
+                    });
             }
             _ => {}
         }
     }
 
     /// Change the name, how poses are sampled, or how matches are played.
-    pub fn edit_settings(&mut self, label: &str, f: impl FnOnce(&mut PoseDbAsset)) -> Result<(), String> {
+    /// `label` is a translation key: it names the undo step and keys the merge.
+    pub fn edit_settings(
+        &mut self,
+        label: &str,
+        f: impl FnOnce(&mut PoseDbAsset),
+    ) -> Result<(), String> {
+        let shown = t!(label);
         let mut new = self.asset().clone();
         f(&mut new);
         new.name = new.name.trim().to_string();
@@ -188,9 +234,9 @@ impl PoseDbModel {
         new.search.continuing_pose_bias = new.search.continuing_pose_bias.max(0.0);
         new.validate_structure()?;
         if new.name.is_empty() {
-            return Err("It needs a name".into());
+            return Err(t!("SkeletalEditor.PoseDbModel.ItNeedsAName").to_string());
         }
-        self.doc.edit(label, Some(label), |a| {
+        self.doc.edit(&shown, Some(label), |a| {
             *a = new;
             (true, ())
         });
@@ -208,7 +254,10 @@ impl PoseDbModel {
         }
         // Building says some of the same things.
         for d in &self.found {
-            if !out.iter().any(|o| o.code == d.code && o.location == d.location) {
+            if !out
+                .iter()
+                .any(|o| o.code == d.code && o.location == d.location)
+            {
                 out.push(d.clone());
             }
         }
@@ -216,7 +265,10 @@ impl PoseDbModel {
     }
 }
 
-crate::editor_model!(PoseDbModel, <pulsar_reflection::PoseDatabaseAssetKind as pulsar_reflection::AssetKind>::KIND);
+crate::editor_model!(
+    PoseDbModel,
+    <pulsar_reflection::PoseDatabaseAssetKind as pulsar_reflection::AssetKind>::KIND
+);
 
 #[cfg(test)]
 mod tests {
@@ -231,17 +283,29 @@ mod tests {
     #[test]
     fn a_clip_is_listed_once_and_its_cut_out_parts_stay_tidy() {
         let mut m = model();
-        let walk = PoseSource::Sequence { sequence: AssetRef::new() };
+        let walk = PoseSource::Sequence {
+            sequence: AssetRef::new(),
+        };
         m.add_source(walk.clone()).unwrap();
         assert!(m.add_source(walk).is_err());
         let id = m.asset().sources[0].id.clone();
         let range = |start, end| TimeRange { start, end };
         m.edit_source(&id, "Leave out", |s| {
-            s.exclusions = vec![range(0.5, 0.7), range(-1.0, 0.1), range(0.6, 0.9), range(0.3, 0.3)];
+            s.exclusions = vec![
+                range(0.5, 0.7),
+                range(-1.0, 0.1),
+                range(0.6, 0.9),
+                range(0.3, 0.3),
+            ];
         })
         .unwrap();
-        assert_eq!(m.source(&id).unwrap().exclusions, [range(0.0, 0.1), range(0.5, 0.9)]);
-        assert!(m.edit_source(&id, "Avoid", |s| s.cost_bias = f32::NAN).is_err());
+        assert_eq!(
+            m.source(&id).unwrap().exclusions,
+            [range(0.0, 0.1), range(0.5, 0.9)]
+        );
+        assert!(m
+            .edit_source(&id, "Avoid", |s| s.cost_bias = f32::NAN)
+            .is_err());
         m.delete_selected();
         assert!(m.asset().sources.is_empty());
         m.asset().validate_structure().unwrap();
@@ -253,7 +317,9 @@ mod tests {
         m.add_channel("Cycle", ChannelKind::Phase);
         m.add_channel("Cycle", ChannelKind::Phase);
         assert_eq!(m.asset().channels[1].name, "Cycle 2");
-        assert!(m.edit_channel(1, "Rename", |c| c.name = "Cycle".into()).is_err());
+        assert!(m
+            .edit_channel(1, "Rename", |c| c.name = "Cycle".into())
+            .is_err());
         assert!(m.edit_channel(1, "Weight", |c| c.weight = -1.0).is_err());
         let path = |offsets: &[f32], position| ChannelKind::Trajectory {
             offsets: offsets.to_vec(),
@@ -261,16 +327,20 @@ mod tests {
             facing: false,
             velocity: false,
         };
-        m.edit_channel(1, "Path", |c| c.kind = path(&[0.4, 0.0, 0.2, 0.4], true)).unwrap();
+        m.edit_channel(1, "Path", |c| c.kind = path(&[0.4, 0.0, 0.2, 0.4], true))
+            .unwrap();
         assert_eq!(m.asset().channels[1].kind, path(&[0.2, 0.4], true));
-        assert!(m.edit_channel(1, "Path", |c| c.kind = path(&[0.4], false)).is_err());
+        assert!(m
+            .edit_channel(1, "Path", |c| c.kind = path(&[0.4], false))
+            .is_err());
         m.asset().validate_structure().unwrap();
     }
 
     #[test]
     fn settings_are_kept_in_range() {
         let mut m = model();
-        m.edit_settings("Sampling", |a| a.sampling.interval = 0.0).unwrap();
+        m.edit_settings("Sampling", |a| a.sampling.interval = 0.0)
+            .unwrap();
         assert!(m.asset().sampling.interval > 0.0);
         assert!(m.edit_settings("Rename", |a| a.name = " ".into()).is_err());
     }

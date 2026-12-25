@@ -9,6 +9,7 @@
 //! skeleton file, not of the open document, so they are not on the document's
 //! undo stack.
 
+use rust_i18n::t;
 use std::path::{Path, PathBuf};
 
 use pulsar_reflection::{AssetKind, SkeletonAssetKind};
@@ -47,8 +48,8 @@ pub fn skeleton_path(root: &Path, id: &str) -> Option<PathBuf> {
 }
 
 pub fn load(root: &Path, id: &str) -> Result<SkeletonAsset, String> {
-    let path =
-        skeleton_path(root, id).ok_or("the skeleton asset could not be found in the project")?;
+    let path = skeleton_path(root, id)
+        .ok_or(t!("SkeletalEditor.SkeletonMasks.TheSkeletonAssetCouldNotBe").to_string())?;
     let bytes = engine_fs::virtual_fs::read_file(&path).map_err(|e| e.to_string())?;
     SkeletonAsset::parse(&String::from_utf8(bytes).map_err(|e| e.to_string())?)
 }
@@ -64,8 +65,8 @@ pub fn update(
     id: &str,
     change: impl FnOnce(&mut SkeletonAsset) -> Result<(), String>,
 ) -> Result<SkeletonAsset, String> {
-    let path =
-        skeleton_path(root, id).ok_or("the skeleton asset could not be found in the project")?;
+    let path = skeleton_path(root, id)
+        .ok_or(t!("SkeletalEditor.SkeletonMasks.TheSkeletonAssetCouldNotBe").to_string())?;
     let mut asset = load(root, id)?;
     change(&mut asset)?;
     save_skeleton_asset(&path, &asset).map_err(|e| e.to_string())?;

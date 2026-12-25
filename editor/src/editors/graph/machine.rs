@@ -3,6 +3,7 @@
 
 use gpui::*;
 use pulsar_reflection::{AnimationSequenceAssetKind, AssetKind, BlendSpaceAssetKind};
+use rust_i18n::t;
 use skeletal_assets::anim_graph::rule::{is_empty, SimpleRule};
 use skeletal_assets::runtime::graph::machine::LiveState;
 use ui::menu::{PopupMenu, PopupMenuItem};
@@ -179,9 +180,12 @@ impl GraphEditor {
     /// A transition's rule in words.
     pub(super) fn rule_text(&self, transition: &str) -> String {
         match self.model.rule_graph(transition) {
-            None => "No rule".into(),
-            Some(g) if is_empty(g) => "No rule".into(),
-            Some(g) => SimpleRule::read(g).map_or("Rule graph".into(), |r| r.text()),
+            None => t!("SkeletalEditor.GraphMachine.NoRule").to_string(),
+            Some(g) if is_empty(g) => t!("SkeletalEditor.GraphMachine.NoRule").to_string(),
+            Some(g) => SimpleRule::read(g).map_or(
+                t!("SkeletalEditor.GraphMachine.RuleGraph").to_string(),
+                |r| r.text(),
+            ),
         }
     }
 
@@ -268,7 +272,7 @@ impl GraphEditor {
                 1.0,
             );
             p.label(
-                "Entry",
+                t!("SkeletalEditor.GraphMachine.Entry").to_string(),
                 (x + 31.0 * z, y),
                 12.0 * z,
                 hex(0xfde68a),
@@ -340,7 +344,7 @@ impl GraphEditor {
                 h + 14.0,
                 CursorStyle::Crosshair,
             );
-            p.tip("Drag to another state to add a transition");
+            p.tip(t!("SkeletalEditor.GraphMachine.DragToAnotherStateToAdd").to_string());
             let hot = p.hit(
                 HitKey::new("state", i as u32, 0),
                 x + 5.0,
@@ -598,22 +602,34 @@ impl GraphEditor {
         if let Some(arrow) = self.arrow_at(key) {
             self.model.select_node(&arrow);
             return menu
-                .item(entry(&me, "Open the rule as a graph", move |e, w, cx| {
-                    e.enter(&arrow, w, cx)
-                }))
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.GraphMachine.OpenTheRuleAsAGraph").to_string(),
+                    move |e, w, cx| e.enter(&arrow, w, cx),
+                ))
                 .separator()
-                .item(entry(&me, "Delete transition", |e, w, cx| e.delete(w, cx)));
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.GraphMachine.DeleteTransition").to_string(),
+                    |e, w, cx| e.delete(w, cx),
+                ));
         }
         if let Some(state) = self.state_at(key) {
             self.model.select_node(&state);
             let (open, first) = (state.clone(), state.clone());
             menu = menu
-                .item(entry(&me, "Open the pose graph", move |e, w, cx| {
-                    e.enter(&open, w, cx)
-                }))
-                .item(entry(&me, "Start here", move |e, w, cx| {
-                    edit(e, w, cx, |m| m.set_default_state(&first));
-                }))
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.GraphMachine.OpenThePoseGraph").to_string(),
+                    move |e, w, cx| e.enter(&open, w, cx),
+                ))
+                .item(entry(
+                    &me,
+                    t!("SkeletalEditor.GraphMachine.StartHere").to_string(),
+                    move |e, w, cx| {
+                        edit(e, w, cx, |m| m.set_default_state(&first));
+                    },
+                ))
                 .separator();
             for c in self
                 .picture
@@ -624,15 +640,21 @@ impl GraphEditor {
                 let (from, to) = (state.clone(), c.id.clone());
                 menu = menu.item(entry(
                     &me,
-                    format!("Add transition to {}", c.name),
+                    t!(
+                        "SkeletalEditor.GraphMachine.AddTransitionToName",
+                        name = c.name
+                    )
+                    .to_string(),
                     move |e, w, cx| {
                         edit(e, w, cx, |m| m.add_transition(&from, &to).map(|_| ()));
                     },
                 ));
             }
-            return menu
-                .separator()
-                .item(entry(&me, "Delete state", |e, w, cx| e.delete(w, cx)));
+            return menu.separator().item(entry(
+                &me,
+                t!("SkeletalEditor.GraphMachine.DeleteState").to_string(),
+                |e, w, cx| e.delete(w, cx),
+            ));
         }
         let size = self.machine.read(cx).size();
         let at = self.view(size).graph(e.at);
@@ -648,10 +670,20 @@ impl GraphEditor {
     /// What a new state can play: label, and asset kind, id and name.
     fn state_choices(&self) -> Vec<(String, Option<(&'static str, String, String)>)> {
         use crate::studio::assets::of_kind;
-        let mut out = vec![("New empty state".to_string(), None)];
+        let mut out = vec![(
+            t!("SkeletalEditor.GraphMachine.NewEmptyState").to_string(),
+            None,
+        )];
         for kind in [BlendSpaceAssetKind::KIND, AnimationSequenceAssetKind::KIND] {
             for (id, name) in of_kind(self, kind) {
-                out.push((format!("New state playing {name}"), Some((kind, id, name))));
+                out.push((
+                    t!(
+                        "SkeletalEditor.GraphMachine.NewStatePlayingName",
+                        name = name
+                    )
+                    .to_string(),
+                    Some((kind, id, name)),
+                ));
             }
         }
         out
@@ -698,9 +730,12 @@ impl GraphEditor {
     ) {
         let at = ((at.0 - W / 2.0).round(), (at.1 - H / 2.0).round());
         edit(self, window, cx, |m| {
-            m.as_one("Add state", |m| {
-                let name = plays.as_ref().map_or("State", |p| p.2.as_str());
-                let id = m.add_state(name, at)?;
+            m.as_one(&t!("SkeletalEditor.GraphMachine.AddState"), |m| {
+                let name = plays.as_ref().map_or_else(
+                    || t!("SkeletalEditor.GraphMachine.State").to_string(),
+                    |p| p.2.clone(),
+                );
+                let id = m.add_state(&name, at)?;
                 if let Some((kind, asset, _)) = &plays {
                     m.set_plays(&id, kind, asset)?;
                 }

@@ -1,6 +1,7 @@
 //! The Skeleton editor's document: bones, sockets and named bone masks. Every
 //! edit leaves a skeleton that is valid, or changes nothing.
 
+use rust_i18n::t;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -96,21 +97,36 @@ impl SkeletonModel {
             .find(|n| !taken.contains(n.as_str()))
             .unwrap_or_default();
         let id = uuid::Uuid::new_v4().to_string();
-        let bone = Bone { id: id.clone(), name, parent, bind_transform: Transform::IDENTITY };
-        self.change("Add bone", None, |_, s| s.add_bone(bone).map_err(|e| e.to_string()))?;
+        let bone = Bone {
+            id: id.clone(),
+            name,
+            parent,
+            bind_transform: Transform::IDENTITY,
+        };
+        self.change(&t!("SkeletalEditor.SkeletonModel.AddBone"), None, |_, s| {
+            s.add_bone(bone).map_err(|e| e.to_string())
+        })?;
         self.selection = AnimSelection::Bone { id };
         Ok(())
     }
 
     pub fn rename_bone(&mut self, id: &str, name: String) -> Result<(), String> {
-        self.change("Rename bone", None, |_, s| {
-            s.rename_bone(id, name.trim().to_string()).map_err(|e| e.to_string())
-        })
+        self.change(
+            &t!("SkeletalEditor.SkeletonModel.RenameBone"),
+            None,
+            |_, s| {
+                s.rename_bone(id, name.trim().to_string())
+                    .map_err(|e| e.to_string())
+            },
+        )
     }
 
     /// A bone and all below it.
     pub fn branch(&self, id: &str) -> Result<HashSet<String>, String> {
-        self.asset().skeleton().subtree_ids(id).map_err(|e| e.to_string())
+        self.asset()
+            .skeleton()
+            .subtree_ids(id)
+            .map_err(|e| e.to_string())
     }
 
     /// Whether `parent` may carry `id`: a bone cannot hang from its own branch.
@@ -123,32 +139,45 @@ impl SkeletonModel {
     /// What other assets hold on them is the caller's to check.
     pub fn delete_branch(&mut self, id: &str) -> Result<usize, String> {
         let gone = self.branch(id)?;
-        let parent = self.asset().bones.iter().find(|b| b.id == id).and_then(|b| b.parent.clone());
+        let parent = self
+            .asset()
+            .bones
+            .iter()
+            .find(|b| b.id == id)
+            .and_then(|b| b.parent.clone());
         if gone.len() == self.asset().bones.len() {
-            return Err("A skeleton needs at least one bone".into());
+            return Err(t!("SkeletalEditor.SkeletonModel.ASkeletonNeedsAtLeastOne").to_string());
         }
-        self.change("Delete bone", None, |a, s| {
-            s.remove_subtree(id).map_err(|e| e.to_string())?;
-            a.sockets.remove_for_bones(&gone);
-            for mask in &mut a.masks {
-                mask.spec.branches.retain(|b| !gone.contains(&b.bone));
-            }
-            Ok(())
-        })?;
+        self.change(
+            &t!("SkeletalEditor.SkeletonModel.DeleteBone"),
+            None,
+            |a, s| {
+                s.remove_subtree(id).map_err(|e| e.to_string())?;
+                a.sockets.remove_for_bones(&gone);
+                for mask in &mut a.masks {
+                    mask.spec.branches.retain(|b| !gone.contains(&b.bone));
+                }
+                Ok(())
+            },
+        )?;
         self.selection = parent.map_or(AnimSelection::None, |id| AnimSelection::Bone { id });
         Ok(gone.len())
     }
 
     pub fn reparent(&mut self, id: &str, parent: Option<&str>) -> Result<(), String> {
-        self.change("Change parent", None, |_, s| {
-            s.reparent_bone(id, parent).map_err(|e| e.to_string())
-        })
+        self.change(
+            &t!("SkeletalEditor.SkeletonModel.ChangeParent"),
+            None,
+            |_, s| s.reparent_bone(id, parent).map_err(|e| e.to_string()),
+        )
     }
 
     pub fn set_rest(&mut self, id: &str, to: Transform) -> Result<(), String> {
-        self.change("Move bone", Some(&format!("rest:{id}")), |_, s| {
-            s.set_bind_transform(id, to).map_err(|e| e.to_string())
-        })
+        self.change(
+            &t!("SkeletalEditor.SkeletonModel.MoveBone"),
+            Some(&format!("rest:{id}")),
+            |_, s| s.set_bind_transform(id, to).map_err(|e| e.to_string()),
+        )
     }
 
     // ---- sockets ----------------------------------------------------------
@@ -162,7 +191,10 @@ impl SkeletonModel {
 
     pub fn add_socket(&mut self, bone: String) -> Result<(), String> {
         let taken = |n: &str| self.asset().sockets.iter().any(|s| s.name == n);
-        let name = (1..).map(|i| format!("Socket {i}")).find(|n| !taken(n)).unwrap_or_default();
+        let name = (1..)
+            .map(|i| format!("Socket {i}"))
+            .find(|n| !taken(n))
+            .unwrap_or_default();
         let id = uuid::Uuid::new_v4().to_string();
         let socket = Socket {
             id: id.clone(),
@@ -170,27 +202,45 @@ impl SkeletonModel {
             bone_id: bone,
             local_transform: Transform::IDENTITY,
         };
-        self.change("Add socket", None, |a, s| a.sockets.add(s, socket).map_err(|e| e.to_string()))?;
+        self.change(
+            &t!("SkeletalEditor.SkeletonModel.AddSocket"),
+            None,
+            |a, s| a.sockets.add(s, socket).map_err(|e| e.to_string()),
+        )?;
         self.selection = AnimSelection::Socket { id };
         Ok(())
     }
 
-    pub fn edit_socket(&mut self, id: &str, label: &str, f: impl FnOnce(&mut Socket)) -> Result<(), String> {
-        let mut socket = self.asset().sockets.get(id).cloned().ok_or("That socket is gone")?;
+    /// `label` is a translation key: it names the undo step and keys the merge.
+    pub fn edit_socket(
+        &mut self,
+        id: &str,
+        label: &str,
+        f: impl FnOnce(&mut Socket),
+    ) -> Result<(), String> {
+        let shown = t!(label);
+        let mut socket = self
+            .asset()
+            .sockets
+            .get(id)
+            .cloned()
+            .ok_or(t!("SkeletalEditor.SkeletonModel.ThatSocketIsGone").to_string())?;
         let old = socket.clone();
         f(&mut socket);
         if socket == old {
             return Ok(());
         }
-        self.change(label, Some(&format!("{label}:{id}")), |a, s| {
+        self.change(&shown, Some(&format!("{label}:{id}")), |a, s| {
             a.sockets.set(s, socket).map_err(|e| e.to_string())
         })
     }
 
     pub fn delete_socket(&mut self, id: &str) -> Result<(), String> {
-        self.change("Delete socket", None, |a, _| {
-            a.sockets.remove(id).map(|_| ()).map_err(|e| e.to_string())
-        })?;
+        self.change(
+            &t!("SkeletalEditor.SkeletonModel.DeleteSocket"),
+            None,
+            |a, _| a.sockets.remove(id).map(|_| ()).map_err(|e| e.to_string()),
+        )?;
         self.selection = AnimSelection::None;
         Ok(())
     }
@@ -217,7 +267,7 @@ impl SkeletonModel {
     pub fn add_mask(&mut self) -> Result<(), String> {
         let name = unique_name(&self.asset().masks, "Mask");
         let spec = BoneMaskSpec::default();
-        self.change("Add mask", None, |a, _| {
+        self.change(&t!("SkeletalEditor.SkeletonModel.AddMask"), None, |a, _| {
             a.masks.push(NamedBoneMask { name, spec });
             Ok(())
         })?;
@@ -225,10 +275,17 @@ impl SkeletonModel {
         Ok(())
     }
 
-    fn edit_mask(&mut self, label: &str, key: Option<&str>, f: impl FnOnce(&mut NamedBoneMask)) -> Result<(), String> {
+    fn edit_mask(
+        &mut self,
+        label: &str,
+        key: Option<&str>,
+        f: impl FnOnce(&mut NamedBoneMask),
+    ) -> Result<(), String> {
         let at = self.mask.min(self.asset().masks.len().saturating_sub(1));
         self.change(label, key, |a, _| {
-            f(a.masks.get_mut(at).ok_or("Add a mask first")?);
+            f(a.masks
+                .get_mut(at)
+                .ok_or(t!("SkeletalEditor.SkeletonModel.AddAMaskFirst").to_string())?);
             Ok(())
         })
     }
@@ -236,44 +293,68 @@ impl SkeletonModel {
     pub fn rename_mask(&mut self, name: &str) -> Result<(), String> {
         let name = name.trim().to_string();
         if name.is_empty() {
-            return Err("A mask needs a name".into());
+            return Err(t!("SkeletalEditor.SkeletonModel.AMaskNeedsAName").to_string());
         }
         let own = self.painted().map(|m| m.name.clone());
         if own.as_ref() != Some(&name) && self.asset().masks.iter().any(|m| m.name == name) {
-            return Err(format!("There already is a mask named {name}"));
+            return Err(t!(
+                "SkeletalEditor.SkeletonModel.ThereAlreadyIsAMaskNamed",
+                name = name
+            )
+            .to_string());
         }
-        self.edit_mask("Rename mask", None, |m| m.name = name)
+        self.edit_mask(&t!("SkeletalEditor.SkeletonModel.RenameMask"), None, |m| {
+            m.name = name
+        })
     }
 
     /// Give a bone, and what follows it, a weight.
     pub fn paint(&mut self, bone: &str, weight: f32) -> Result<(), String> {
         // Later branches win, so a child's own weight must come after its parent's.
         let order = self.asset().skeleton();
-        let order: Vec<String> = order.depth_first().iter().map(|(b, _)| b.id.clone()).collect();
+        let order: Vec<String> = order
+            .depth_first()
+            .iter()
+            .map(|(b, _)| b.id.clone())
+            .collect();
         let weight = weight.clamp(0.0, 1.0);
-        self.edit_mask("Paint mask", Some(&format!("paint:{bone}")), |m| {
-            let branches = &mut m.spec.branches;
-            match branches.iter_mut().find(|b| b.bone == bone) {
-                Some(b) => b.weight = weight,
-                None => {
-                    branches.push(MaskBranch { bone: bone.to_string(), depth: None, weight });
-                    branches.sort_by_key(|b| order.iter().position(|id| *id == b.bone));
+        self.edit_mask(
+            &t!("SkeletalEditor.SkeletonModel.PaintMask"),
+            Some(&format!("paint:{bone}")),
+            |m| {
+                let branches = &mut m.spec.branches;
+                match branches.iter_mut().find(|b| b.bone == bone) {
+                    Some(b) => b.weight = weight,
+                    None => {
+                        branches.push(MaskBranch {
+                            bone: bone.to_string(),
+                            depth: None,
+                            weight,
+                        });
+                        branches.sort_by_key(|b| order.iter().position(|id| *id == b.bone));
+                    }
                 }
-            }
-        })
+            },
+        )
     }
 
     /// Let a bone take its parent's weight again.
     pub fn unpaint(&mut self, bone: &str) -> Result<(), String> {
-        self.edit_mask("Clear weight", None, |m| m.spec.branches.retain(|b| b.bone != bone))
+        self.edit_mask(&t!("SkeletalEditor.SkeletonModel.ClearWeight"), None, |m| {
+            m.spec.branches.retain(|b| b.bone != bone)
+        })
     }
 
     pub fn set_other_bones(&mut self, weight: f32) -> Result<(), String> {
-        self.edit_mask("Other bones", Some("other bones"), |m| m.spec.default_weight = weight.clamp(0.0, 1.0))
+        self.edit_mask(
+            &t!("SkeletalEditor.SkeletonModel.OtherBones"),
+            Some("other bones"),
+            |m| m.spec.default_weight = weight.clamp(0.0, 1.0),
+        )
     }
 
     pub fn invert(&mut self) -> Result<(), String> {
-        self.edit_mask("Invert mask", None, |m| {
+        self.edit_mask(&t!("SkeletalEditor.SkeletonModel.InvertMask"), None, |m| {
             m.spec.default_weight = 1.0 - m.spec.default_weight;
             for b in &mut m.spec.branches {
                 b.weight = 1.0 - b.weight;
@@ -284,39 +365,55 @@ impl SkeletonModel {
     pub fn shape(&mut self, shape: MaskShape) -> Result<(), String> {
         let skeleton = self.asset().skeleton();
         let order = skeleton.depth_first();
-        let spine = order.iter().find(|(b, _)| b.name.to_lowercase().contains("spine"));
+        let spine = order
+            .iter()
+            .find(|(b, _)| b.name.to_lowercase().contains("spine"));
         let (rest, from) = match shape {
             MaskShape::WholeBody => (1.0, None),
             MaskShape::Nothing => (0.0, None),
             MaskShape::UpperBody => {
-                let spine = spine.ok_or("No bone is named spine. Click the bone to start from.")?;
+                let spine = spine.ok_or(
+                    t!("SkeletalEditor.SkeletonModel.NoBoneIsNamedSpineClick").to_string(),
+                )?;
                 (0.0, Some(spine.0.id.clone()))
             }
         };
-        self.edit_mask("Start mask over", None, |m| {
-            m.spec.default_weight = rest;
-            m.spec.branches = from
-                .map(|bone| MaskBranch { bone, depth: None, weight: 1.0 })
-                .into_iter()
-                .collect();
-        })
+        self.edit_mask(
+            &t!("SkeletalEditor.SkeletonModel.StartMaskOver"),
+            None,
+            |m| {
+                m.spec.default_weight = rest;
+                m.spec.branches = from
+                    .map(|bone| MaskBranch {
+                        bone,
+                        depth: None,
+                        weight: 1.0,
+                    })
+                    .into_iter()
+                    .collect();
+            },
+        )
     }
 
     pub fn delete_mask(&mut self) -> Result<(), String> {
         let at = self.mask.min(self.asset().masks.len().saturating_sub(1));
-        self.change("Delete mask", None, |a, _| {
-            if at < a.masks.len() {
-                a.masks.remove(at);
-            }
-            Ok(())
-        })?;
+        self.change(
+            &t!("SkeletalEditor.SkeletonModel.DeleteMask"),
+            None,
+            |a, _| {
+                if at < a.masks.len() {
+                    a.masks.remove(at);
+                }
+                Ok(())
+            },
+        )?;
         self.mask = at.saturating_sub(1);
         Ok(())
     }
 
     pub fn set_preview(&mut self, mesh: Option<String>) -> Result<(), String> {
         let mesh = mesh.as_deref().and_then(crate::core::SkeletalMeshId::parse);
-        self.change("Mesh", None, |a, _| {
+        self.change(&t!("SkeletalEditor.SkeletonModel.Mesh"), None, |a, _| {
             a.preview_mesh = mesh;
             Ok(())
         })
@@ -343,7 +440,10 @@ mod tests {
             bone("leg", Some("hips")),
         ];
         let store = MemStore::default();
-        store.put("a.skeleton", &SkeletonAsset::new(Skeleton { bones }).to_text());
+        store.put(
+            "a.skeleton",
+            &SkeletonAsset::new(Skeleton { bones }).to_text(),
+        );
         SkeletonModel::open(Arc::new(store), Path::new("a.skeleton")).unwrap()
     }
 
@@ -393,9 +493,13 @@ mod tests {
         m.add_socket("leg".into()).unwrap();
         let id = m.socket().unwrap().id.clone();
         let made = m.generation();
-        assert!(m.edit_socket(&id, "Rename", |s| s.name = "Socket 1".into()).is_err());
+        assert!(m
+            .edit_socket(&id, "Rename", |s| s.name = "Socket 1".into())
+            .is_err());
         assert!(m.reparent("spine", Some("arm")).is_err());
-        assert!(m.can_hang("spine", Some("arm")).is_err() && m.can_hang("arm", Some("leg")).is_ok());
+        assert!(
+            m.can_hang("spine", Some("arm")).is_err() && m.can_hang("arm", Some("leg")).is_ok()
+        );
         assert_eq!(m.generation(), made);
         assert_eq!(m.asset().sockets.get(&id).unwrap().name, "Socket 2");
     }

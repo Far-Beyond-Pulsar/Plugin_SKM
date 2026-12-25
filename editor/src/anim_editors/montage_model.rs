@@ -5,6 +5,7 @@
 //! `.animseq` files by the view) and are held in [`MontageModel::durations`],
 //! never in the montage file.
 
+use rust_i18n::t;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -141,7 +142,7 @@ impl MontageModel {
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
         };
         if !plain(slot) || !plain(group) {
-            return Err("slot and group names use letters, digits, spaces and underscores".into());
+            return Err(t!("SkeletalEditor.MontageModel.SlotAndGroupNamesUseLetters").to_string());
         }
         if self
             .asset()
@@ -149,19 +150,27 @@ impl MontageModel {
             .iter()
             .any(|t| t.slot == slot && t.group == group)
         {
-            return Err(format!(
-                "slot `{slot}` in group `{group}` already has a track"
-            ));
+            return Err(t!(
+                "SkeletalEditor.MontageModel.SlotSlotInGroupGroupAlready",
+                slot = slot,
+                group = group
+            )
+            .to_string());
         }
         let track = SlotTrack::new(slot, group);
         let id = track.id.clone();
-        self.doc.apply("Add slot track", |a| a.tracks.push(track));
+        self.doc
+            .apply(&t!("SkeletalEditor.MontageModel.AddSlotTrack"), |a| {
+                a.tracks.push(track)
+            });
         self.selection = AnimSelection::MontageSlot { track: id.clone() };
         Ok(id)
     }
 
     pub fn rename_track(&mut self, track: &str, slot: &str, group: &str) -> Result<(), String> {
-        let index = self.track_index(track).ok_or("no such track")?;
+        let index = self
+            .track_index(track)
+            .ok_or(t!("SkeletalEditor.MontageModel.NoSuchTrack").to_string())?;
         let (slot, group) = (slot.trim(), group.trim());
         let plain = |s: &str| {
             !s.is_empty()
@@ -169,7 +178,7 @@ impl MontageModel {
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
         };
         if !plain(slot) || !plain(group) {
-            return Err("slot and group names use letters, digits, spaces and underscores".into());
+            return Err(t!("SkeletalEditor.MontageModel.SlotAndGroupNamesUseLetters").to_string());
         }
         if self
             .asset()
@@ -178,17 +187,23 @@ impl MontageModel {
             .enumerate()
             .any(|(i, t)| i != index && t.slot == slot && t.group == group)
         {
-            return Err(format!(
-                "slot `{slot}` in group `{group}` already has a track"
-            ));
+            return Err(t!(
+                "SkeletalEditor.MontageModel.SlotSlotInGroupGroupAlready",
+                slot = slot,
+                group = group
+            )
+            .to_string());
         }
         let (slot, group) = (slot.to_string(), group.to_string());
-        self.doc
-            .edit("Rename slot", Some(&format!("slot:{track}")), |a| {
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.RenameSlot"),
+            Some(&format!("slot:{track}")),
+            |a| {
                 a.tracks[index].slot = slot;
                 a.tracks[index].group = group;
                 (true, ())
-            });
+            },
+        );
         Ok(())
     }
 
@@ -200,11 +215,17 @@ impl MontageModel {
         name: Option<&str>,
         library: &[skeletal_assets::bone_mask::NamedBoneMask],
     ) -> Result<(), String> {
-        let index = self.track_index(track).ok_or("no such track")?;
+        let index = self
+            .track_index(track)
+            .ok_or(t!("SkeletalEditor.MontageModel.NoSuchTrack").to_string())?;
         let mask = match name {
             Some(name) => {
                 if !library.iter().any(|m| m.name == name) {
-                    return Err(format!("the skeleton has no mask named `{name}`"));
+                    return Err(t!(
+                        "SkeletalEditor.MontageModel.TheSkeletonHasNoMaskNamed",
+                        name = name
+                    )
+                    .to_string());
                 }
                 Some(skeletal_assets::bone_mask::BoneMaskSpec::named(name))
             }
@@ -213,11 +234,14 @@ impl MontageModel {
         if self.asset().tracks[index].mask == mask {
             return Err("unchanged".into());
         }
-        self.doc
-            .edit("Slot mask", Some(&format!("slotmask:{track}")), |a| {
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.SlotMask"),
+            Some(&format!("slotmask:{track}")),
+            |a| {
                 a.tracks[index].mask = mask;
                 (true, ())
-            });
+            },
+        );
         Ok(())
     }
 
@@ -225,9 +249,10 @@ impl MontageModel {
         let Some(index) = self.track_index(track) else {
             return false;
         };
-        self.doc.apply("Delete slot track", |a| {
-            a.tracks.remove(index);
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.MontageModel.DeleteSlotTrack"), |a| {
+                a.tracks.remove(index);
+            });
         if matches!(&self.selection, AnimSelection::MontageSlot { track: t } | AnimSelection::MontageSegment { track: t, .. } if t == track)
         {
             self.selection = AnimSelection::None;
@@ -264,11 +289,15 @@ impl MontageModel {
         sequence: Option<AssetRef<AnimationSequenceAssetKind>>,
         start: f32,
     ) -> Result<String, String> {
-        let index = self.track_index(track).ok_or("no such track")?;
+        let index = self
+            .track_index(track)
+            .ok_or(t!("SkeletalEditor.MontageModel.NoSuchTrack").to_string())?;
         let segment = MontageSegment::new(sequence, start.max(0.0));
         let id = segment.id.clone();
         self.doc
-            .apply("Add segment", |a| a.tracks[index].segments.push(segment));
+            .apply(&t!("SkeletalEditor.MontageModel.AddSegment"), |a| {
+                a.tracks[index].segments.push(segment)
+            });
         self.selection = AnimSelection::MontageSegment {
             track: track.into(),
             id: id.clone(),
@@ -344,17 +373,21 @@ impl MontageModel {
         };
         let key = format!("move:{segment}");
         let id = segment.to_string();
-        let moved = self.doc.edit("Move segment", Some(&key), |a| {
-            let mut seg = a.tracks[t].segments.remove(s);
-            let changed = seg.start != start || dest != t;
-            seg.start = start;
-            if dest == t {
-                a.tracks[t].segments.insert(s, seg);
-            } else {
-                a.tracks[dest].segments.push(seg);
-            }
-            (changed, changed)
-        });
+        let moved = self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.MoveSegment"),
+            Some(&key),
+            |a| {
+                let mut seg = a.tracks[t].segments.remove(s);
+                let changed = seg.start != start || dest != t;
+                seg.start = start;
+                if dest == t {
+                    a.tracks[t].segments.insert(s, seg);
+                } else {
+                    a.tracks[dest].segments.push(seg);
+                }
+                (changed, changed)
+            },
+        );
         if moved {
             if let Some(dest_track) = self.asset().tracks.get(dest).map(|t| t.id.clone()) {
                 self.selection = AnimSelection::MontageSegment {
@@ -378,13 +411,15 @@ impl MontageModel {
         clip_start: f32,
         clip_end: Option<f32>,
     ) -> Result<(), String> {
-        let (t, s) = self.locate_segment(segment).ok_or("no such segment")?;
+        let (t, s) = self
+            .locate_segment(segment)
+            .ok_or(t!("SkeletalEditor.MontageModel.NoSuchSegment").to_string())?;
         if !clip_start.is_finite() || clip_start < 0.0 {
-            return Err("trim start must be >= 0".into());
+            return Err(t!("SkeletalEditor.MontageModel.TrimStartMustBe0").to_string());
         }
         if let Some(end) = clip_end {
             if !end.is_finite() || end <= clip_start {
-                return Err("trim end must be after the trim start".into());
+                return Err(t!("SkeletalEditor.MontageModel.TrimEndMustBeAfterThe").to_string());
             }
         }
         if let Some(d) = self.asset().tracks[t].segments[s]
@@ -393,7 +428,11 @@ impl MontageModel {
             .and_then(|q| self.duration_of(q))
         {
             if clip_start >= d {
-                return Err(format!("trim start is past the clip end ({d:.3} s)"));
+                return Err(t!(
+                    "SkeletalEditor.MontageModel.TrimStartIsPastTheClip",
+                    d = format!("{:.3}", d)
+                )
+                .to_string());
             }
         }
         let clip_end = match (
@@ -406,36 +445,46 @@ impl MontageModel {
             (Some(e), Some(d)) if e >= d => None,
             (e, _) => e,
         };
-        self.doc
-            .edit("Trim segment", Some(&format!("trim:{segment}")), |a| {
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.TrimSegment"),
+            Some(&format!("trim:{segment}")),
+            |a| {
                 let seg = &mut a.tracks[t].segments[s];
                 seg.clip_start = clip_start;
                 seg.clip_end = clip_end;
                 (true, ())
-            });
+            },
+        );
         Ok(())
     }
 
     pub fn set_segment_rate(&mut self, segment: &str, rate: f32) -> Result<(), String> {
-        let (t, s) = self.locate_segment(segment).ok_or("no such segment")?;
+        let (t, s) = self
+            .locate_segment(segment)
+            .ok_or(t!("SkeletalEditor.MontageModel.NoSuchSegment").to_string())?;
         if !rate.is_finite() || rate <= 0.0 {
-            return Err("play rate must be positive".into());
+            return Err(t!("SkeletalEditor.MontageModel.PlayRateMustBePositive").to_string());
         }
-        self.doc
-            .edit("Set segment rate", Some(&format!("rate:{segment}")), |a| {
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.SetSegmentRate"),
+            Some(&format!("rate:{segment}")),
+            |a| {
                 a.tracks[t].segments[s].play_rate = rate;
                 (true, ())
-            });
+            },
+        );
         Ok(())
     }
 
     pub fn set_segment_loops(&mut self, segment: &str, loops: u32) -> Result<(), String> {
-        let (t, s) = self.locate_segment(segment).ok_or("no such segment")?;
+        let (t, s) = self
+            .locate_segment(segment)
+            .ok_or(t!("SkeletalEditor.MontageModel.NoSuchSegment").to_string())?;
         if loops == 0 {
-            return Err("a segment plays at least once".into());
+            return Err(t!("SkeletalEditor.MontageModel.ASegmentPlaysAtLeastOnce").to_string());
         }
         self.doc.edit(
-            "Set segment loops",
+            &t!("SkeletalEditor.MontageModel.SetSegmentLoops"),
             Some(&format!("loops:{segment}")),
             |a| {
                 a.tracks[t].segments[s].loop_count = loops;
@@ -452,12 +501,14 @@ impl MontageModel {
         segment: &str,
         restart: bool,
     ) -> Result<(), String> {
-        let (t, s) = self.locate_segment(segment).ok_or("no such segment")?;
+        let (t, s) = self
+            .locate_segment(segment)
+            .ok_or(t!("SkeletalEditor.MontageModel.NoSuchSegment").to_string())?;
         if self.asset().tracks[t].segments[s].restart_states_on_loop == restart {
             return Err("unchanged".into());
         }
         self.doc.edit(
-            "Set segment loop states",
+            &t!("SkeletalEditor.MontageModel.SetSegmentLoopStates"),
             Some(&format!("loopstates:{segment}")),
             |a| {
                 a.tracks[t].segments[s].restart_states_on_loop = restart;
@@ -475,20 +526,25 @@ impl MontageModel {
         let Some((t, s)) = self.locate_segment(segment) else {
             return false;
         };
-        self.doc.edit("Set segment sequence", None, |a| {
-            let changed = a.tracks[t].segments[s].sequence != sequence;
-            a.tracks[t].segments[s].sequence = sequence;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.SetSegmentSequence"),
+            None,
+            |a| {
+                let changed = a.tracks[t].segments[s].sequence != sequence;
+                a.tracks[t].segments[s].sequence = sequence;
+                (changed, changed)
+            },
+        )
     }
 
     pub fn delete_segment(&mut self, segment: &str) -> bool {
         let Some((t, s)) = self.locate_segment(segment) else {
             return false;
         };
-        self.doc.apply("Delete segment", |a| {
-            a.tracks[t].segments.remove(s);
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.MontageModel.DeleteSegment"), |a| {
+                a.tracks[t].segments.remove(s);
+            });
         if matches!(&self.selection, AnimSelection::MontageSegment { id, .. } if id == segment) {
             self.selection = AnimSelection::None;
         }
@@ -513,15 +569,16 @@ impl MontageModel {
             }
         }
         if cuts.is_empty() {
-            return Err("Move the playhead over a clip that plays once to split it.".into());
+            return Err(t!("SkeletalEditor.MontageModel.MoveThePlayheadOverAClip").to_string());
         }
         let ids = cuts.iter().map(|c| c.3.id.clone()).collect();
-        self.doc.apply("Split clips", |a| {
-            for (t, s, clip_at, second) in cuts.into_iter().rev() {
-                a.tracks[t].segments[s].clip_end = Some(clip_at);
-                a.tracks[t].segments.insert(s + 1, second);
-            }
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.MontageModel.SplitClips"), |a| {
+                for (t, s, clip_at, second) in cuts.into_iter().rev() {
+                    a.tracks[t].segments[s].clip_end = Some(clip_at);
+                    a.tracks[t].segments.insert(s + 1, second);
+                }
+            });
         Ok(ids)
     }
 
@@ -553,7 +610,10 @@ impl MontageModel {
             extra: Default::default(),
         };
         let id = section.id.clone();
-        self.doc.apply("Add section", |a| a.sections.push(section));
+        self.doc
+            .apply(&t!("SkeletalEditor.MontageModel.AddSection"), |a| {
+                a.sections.push(section)
+            });
         self.selection = AnimSelection::MontageSection { id: id.clone() };
         id
     }
@@ -563,12 +623,15 @@ impl MontageModel {
             return false;
         };
         let start = start.max(0.0);
-        self.doc
-            .edit("Move section", Some(&format!("section:{id}")), |a| {
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.MoveSection"),
+            Some(&format!("section:{id}")),
+            |a| {
                 let changed = a.sections[i].start != start;
                 a.sections[i].start = start;
                 (changed, changed)
-            })
+            },
+        )
     }
 
     pub fn rename_section(&mut self, id: &str, name: &str) -> Result<(), String> {
@@ -577,10 +640,10 @@ impl MontageModel {
             .sections
             .iter()
             .position(|s| s.id == id)
-            .ok_or("no such section")?;
+            .ok_or(t!("SkeletalEditor.MontageModel.NoSuchSection").to_string())?;
         let name = name.trim();
         if name.is_empty() {
-            return Err("a section needs a name".into());
+            return Err(t!("SkeletalEditor.MontageModel.ASectionNeedsAName").to_string());
         }
         if self
             .asset()
@@ -589,14 +652,17 @@ impl MontageModel {
             .enumerate()
             .any(|(j, s)| j != i && s.name == name)
         {
-            return Err("another section has that name".into());
+            return Err(t!("SkeletalEditor.MontageModel.AnotherSectionHasThatName").to_string());
         }
         let name = name.to_string();
-        self.doc
-            .edit("Rename section", Some(&format!("sname:{id}")), |a| {
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.RenameSection"),
+            Some(&format!("sname:{id}")),
+            |a| {
                 a.sections[i].name = name;
                 (true, ())
-            });
+            },
+        );
         Ok(())
     }
 
@@ -608,18 +674,21 @@ impl MontageModel {
             .sections
             .iter()
             .position(|s| s.id == from)
-            .ok_or("no such section")?;
+            .ok_or(t!("SkeletalEditor.MontageModel.NoSuchSection").to_string())?;
         if let Some(to) = to {
             if !self.asset().sections.iter().any(|s| s.id == to) {
-                return Err("the next section does not exist".into());
+                return Err(
+                    t!("SkeletalEditor.MontageModel.TheNextSectionDoesNotExist").to_string()
+                );
             }
         }
         let to = to.map(str::to_string);
-        self.doc.edit("Link section", None, |a| {
-            let changed = a.sections[i].next != to;
-            a.sections[i].next = to;
-            (changed, ())
-        });
+        self.doc
+            .edit(&t!("SkeletalEditor.MontageModel.LinkSection"), None, |a| {
+                let changed = a.sections[i].next != to;
+                a.sections[i].next = to;
+                (changed, ())
+            });
         Ok(())
     }
 
@@ -627,15 +696,16 @@ impl MontageModel {
         let Some(i) = self.asset().sections.iter().position(|s| s.id == id) else {
             return false;
         };
-        self.doc.apply("Delete section", |a| {
-            // What played it goes on to what it played.
-            let gone = a.sections.remove(i);
-            for s in &mut a.sections {
-                if s.next.as_deref() == Some(id) {
-                    s.next = gone.next.clone().filter(|n| n != id);
+        self.doc
+            .apply(&t!("SkeletalEditor.MontageModel.DeleteSection"), |a| {
+                // What played it goes on to what it played.
+                let gone = a.sections.remove(i);
+                for s in &mut a.sections {
+                    if s.next.as_deref() == Some(id) {
+                        s.next = gone.next.clone().filter(|n| n != id);
+                    }
                 }
-            }
-        });
+            });
         if matches!(&self.selection, AnimSelection::MontageSection { id: s } if s == id) {
             self.selection = AnimSelection::None;
         }
@@ -663,7 +733,7 @@ impl MontageModel {
     pub fn cut_section(&mut self, at: f32) -> Result<String, String> {
         let spans = self.section_spans();
         if spans.iter().any(|s| (s.1 - at).abs() < 0.02) {
-            return Err("A section already starts here.".into());
+            return Err(t!("SkeletalEditor.MontageModel.ASectionAlreadyStartsHere").to_string());
         }
         let section = MontageSection {
             id: uuid::Uuid::new_v4().to_string(),
@@ -674,13 +744,14 @@ impl MontageModel {
         };
         let id = section.id.clone();
         let before = spans.iter().rev().find(|s| s.1 < at).map(|s| s.0);
-        self.doc.apply("Add section", |a| {
-            let mut section = section;
-            if let Some(before) = before.and_then(|i| a.sections.get_mut(i)) {
-                section.next = before.next.replace(section.id.clone());
-            }
-            a.sections.push(section);
-        });
+        self.doc
+            .apply(&t!("SkeletalEditor.MontageModel.AddSection"), |a| {
+                let mut section = section;
+                if let Some(before) = before.and_then(|i| a.sections.get_mut(i)) {
+                    section.next = before.next.replace(section.id.clone());
+                }
+                a.sections.push(section);
+            });
         self.selection = AnimSelection::MontageSection { id: id.clone() };
         Ok(id)
     }
@@ -704,24 +775,24 @@ impl MontageModel {
     /// `time` moves the segment start and the clip start together, so the
     /// remaining frames stay where they are; the right edge moves the clip end.
     pub fn trim_edge(&mut self, segment: &str, left: bool, time: f32) -> Result<(), String> {
-        let (t, s) = self.locate_segment(segment).ok_or("no such segment")?;
+        let (t, s) = self
+            .locate_segment(segment)
+            .ok_or(t!("SkeletalEditor.MontageModel.NoSuchSegment").to_string())?;
         let seg = self.asset().tracks[t].segments[s].clone();
         let duration = seg.sequence.as_ref().and_then(|q| self.duration_of(q));
         let (start, end) = self.segment_span(&seg);
         let min = 0.02;
         if seg.loop_count != 1 {
-            return Err(
-                "a looping segment is trimmed by its loop count; set loops to 1 first".into(),
-            );
+            return Err(t!("SkeletalEditor.MontageModel.ALoopingSegmentIsTrimmedBy").to_string());
         }
         if left {
             let time = time.clamp(0.0, end - min);
             let clip_start = (seg.clip_start + (time - start) * seg.play_rate).max(0.0);
             if duration.is_some_and(|d| clip_start >= d) {
-                return Err("the trim starts after the clip ends".into());
+                return Err(t!("SkeletalEditor.MontageModel.TheTrimStartsAfterTheClip").to_string());
             }
             self.doc.edit(
-                "Trim segment",
+                &t!("SkeletalEditor.MontageModel.TrimSegment"),
                 Some(&format!("trimedge:{segment}:l")),
                 |a| {
                     let g = &mut a.tracks[t].segments[s];
@@ -738,7 +809,7 @@ impl MontageModel {
                 _ => Some(clip_end),
             };
             self.doc.edit(
-                "Trim segment",
+                &t!("SkeletalEditor.MontageModel.TrimSegment"),
                 Some(&format!("trimedge:{segment}:r")),
                 |a| {
                     a.tracks[t].segments[s].clip_end = clip_end;
@@ -758,10 +829,10 @@ impl MontageModel {
         curve: BlendCurve,
     ) -> Result<(), String> {
         if !duration.is_finite() || duration < 0.0 {
-            return Err("blend duration must be >= 0".into());
+            return Err(t!("SkeletalEditor.MontageModel.BlendDurationMustBe0").to_string());
         }
         self.doc.edit(
-            "Set blend",
+            &t!("SkeletalEditor.MontageModel.SetBlend"),
             Some(if blend_in { "blend_in" } else { "blend_out" }),
             |a| {
                 let b = if blend_in {
@@ -779,53 +850,72 @@ impl MontageModel {
 
     pub fn set_blend_out_time(&mut self, time: Option<f32>) -> Result<(), String> {
         if time.is_some_and(|t| !t.is_finite() || t < 0.0) {
-            return Err("blend-out trigger must be >= 0".into());
+            return Err(t!("SkeletalEditor.MontageModel.BlendOutTriggerMustBe0").to_string());
         }
-        self.doc
-            .edit("Set blend-out trigger", Some("blend_out_time"), |a| {
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.SetBlendOutTrigger"),
+            Some("blend_out_time"),
+            |a| {
                 let changed = a.blend_out_time != time;
                 a.blend_out_time = time;
                 (changed, ())
-            });
+            },
+        );
         Ok(())
     }
 
     pub fn set_group(&mut self, group: &str) -> Result<(), String> {
         let group = group.trim();
         if group.is_empty() {
-            return Err("the group needs a name".into());
+            return Err(t!("SkeletalEditor.MontageModel.TheGroupNeedsAName").to_string());
         }
         let group = group.to_string();
-        self.doc.edit("Set group", Some("group"), |a| {
-            let changed = a.group != group;
-            a.group = group;
-            (changed, ())
-        });
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.SetGroup"),
+            Some("group"),
+            |a| {
+                let changed = a.group != group;
+                a.group = group;
+                (changed, ())
+            },
+        );
         Ok(())
     }
 
     pub fn set_interrupt(&mut self, policy: InterruptPolicy) -> bool {
-        self.doc.edit("Set interrupt policy", None, |a| {
-            let changed = a.interrupt != policy;
-            a.interrupt = policy;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.SetInterruptPolicy"),
+            None,
+            |a| {
+                let changed = a.interrupt != policy;
+                a.interrupt = policy;
+                (changed, changed)
+            },
+        )
     }
 
     pub fn set_priority(&mut self, priority: i32) -> bool {
-        self.doc.edit("Set priority", Some("priority"), |a| {
-            let changed = a.priority != priority;
-            a.priority = priority;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.SetPriority"),
+            Some("priority"),
+            |a| {
+                let changed = a.priority != priority;
+                a.priority = priority;
+                (changed, changed)
+            },
+        )
     }
 
     pub fn set_root_motion(&mut self, mode: MontageRootMotion) -> bool {
-        self.doc.edit("Set root motion", None, |a| {
-            let changed = a.root_motion != mode;
-            a.root_motion = mode;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.SetRootMotion"),
+            None,
+            |a| {
+                let changed = a.root_motion != mode;
+                a.root_motion = mode;
+                (changed, changed)
+            },
+        )
     }
 
     pub fn rename(&mut self, name: &str) -> bool {
@@ -833,11 +923,15 @@ impl MontageModel {
         if name.is_empty() {
             return false;
         }
-        self.doc.edit("Rename", Some("rename"), |a| {
-            let changed = a.name != name;
-            a.name = name;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.MontageModel.Rename"),
+            Some("rename"),
+            |a| {
+                let changed = a.name != name;
+                a.name = name;
+                (changed, changed)
+            },
+        )
     }
 
     // ---- notifies ---------------------------------------------------------
@@ -862,36 +956,48 @@ impl MontageModel {
 
     #[cfg(test)]
     pub fn add_notify(&mut self, name: &str, time: f32) -> String {
-        let id = self.notify_edit("Add notify", None, |v, limit| {
-            let id = v.add_notify(name, time, limit);
-            (true, id)
-        });
+        let id = self.notify_edit(
+            &t!("SkeletalEditor.MontageModel.AddNotify"),
+            None,
+            |v, limit| {
+                let id = v.add_notify(name, time, limit);
+                (true, id)
+            },
+        );
         self.selection = AnimSelection::Notify { id: id.clone() };
         id
     }
 
     #[cfg(test)]
     pub fn add_notify_state(&mut self, name: &str, start: f32, end: f32) -> String {
-        let id = self.notify_edit("Add notify state", None, |v, limit| {
-            let id = v.add_state(name, start, end, limit);
-            (true, id)
-        });
+        let id = self.notify_edit(
+            &t!("SkeletalEditor.MontageModel.AddNotifyState"),
+            None,
+            |v, limit| {
+                let id = v.add_state(name, start, end, limit);
+                (true, id)
+            },
+        );
         self.selection = AnimSelection::NotifyState { id: id.clone() };
         id
     }
 
     #[cfg(test)]
     pub fn move_notify(&mut self, id: &str, time: f32) -> bool {
-        self.notify_edit("Move notify", Some(&format!("nmove:{id}")), |v, limit| {
-            let c = v.move_to(id, time, limit);
-            (c, c)
-        })
+        self.notify_edit(
+            &t!("SkeletalEditor.MontageModel.MoveNotify"),
+            Some(&format!("nmove:{id}")),
+            |v, limit| {
+                let c = v.move_to(id, time, limit);
+                (c, c)
+            },
+        )
     }
 
     #[cfg(test)]
     pub fn resize_notify_state(&mut self, id: &str, start: Option<f32>, end: Option<f32>) -> bool {
         self.notify_edit(
-            "Resize notify state",
+            &t!("SkeletalEditor.MontageModel.ResizeNotifyState"),
             Some(&format!("nsize:{id}")),
             |v, limit| {
                 let c = v.resize_state(id, start, end, limit);
@@ -929,10 +1035,14 @@ impl MontageModel {
 #[cfg(test)]
 impl MontageModel {
     pub fn delete_notify(&mut self, id: &str) -> bool {
-        let deleted = self.notify_edit("Delete notify", None, |v, _| {
-            let c = v.delete(id);
-            (c, c)
-        });
+        let deleted = self.notify_edit(
+            &t!("SkeletalEditor.MontageModel.DeleteNotify"),
+            None,
+            |v, _| {
+                let c = v.delete(id);
+                (c, c)
+            },
+        );
         if deleted
             && matches!(&self.selection, AnimSelection::Notify { id: s } | AnimSelection::NotifyState { id: s } if s == id)
         {
@@ -948,7 +1058,7 @@ impl MontageModel {
         value: NotifyValue,
     ) -> Result<bool, String> {
         let result = self.notify_edit(
-            "Edit notify payload",
+            &t!("SkeletalEditor.MontageModel.EditNotifyPayload"),
             Some(&format!("nfield:{id}:{name}")),
             |v, _| match v.set_field(id, name, value) {
                 Ok(c) => (c, Ok(c)),
@@ -959,19 +1069,25 @@ impl MontageModel {
     }
 
     pub fn set_notify_target(&mut self, id: &str, target: NotifyTarget) -> Result<bool, String> {
-        self.notify_edit("Set notify target", None, |v, _| {
-            match v.set_target(id, target) {
+        self.notify_edit(
+            &t!("SkeletalEditor.MontageModel.SetNotifyTarget"),
+            None,
+            |v, _| match v.set_target(id, target) {
                 Ok(c) => (c, Ok(c)),
                 Err(e) => (false, Err(e)),
-            }
-        })
+            },
+        )
     }
 
     pub fn set_state_disabled(&mut self, id: &str, disabled: bool) -> bool {
-        self.notify_edit("Toggle notify state", None, |v, _| {
-            let c = v.set_disabled(id, disabled);
-            (c, c)
-        })
+        self.notify_edit(
+            &t!("SkeletalEditor.MontageModel.ToggleNotifyState"),
+            None,
+            |v, _| {
+                let c = v.set_disabled(id, disabled);
+                (c, c)
+            },
+        )
     }
 
     pub fn save(&mut self) -> anyhow::Result<super::document::SaveOutcome> {

@@ -31,8 +31,8 @@ pub use animation_component;
 pub use skeletal_animation_editor;
 
 mod asset_ids;
-mod examples;
 pub mod event_source;
+mod examples;
 pub mod runtime;
 
 #[cfg(feature = "editor")]
@@ -51,6 +51,10 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // The plugin's `examples/` folder, read-only (`examples`).
     p.add(examples::provider(p.origin()));
     // How the cook finds the animation assets by id.
+    // Text registered in English, translated where shown (the editor crate's
+    // `locales/`).
+    #[cfg(feature = "editor")]
+    skeletal_animation_editor::register_translations(p);
     asset_ids::build(p);
     runtime::build(p);
     #[cfg(feature = "editor")]

@@ -1,6 +1,7 @@
 //! Skeletal Mesh: what an imported character is made of, and what it wears.
 //! Picking a bone shows the skin it holds.
 
+use rust_i18n::t;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -8,7 +9,6 @@ use std::sync::Arc;
 
 use editor_task_queue::{TaskDescription, TaskDuration};
 use gpui::*;
-use ui_common::in_task::InTask as _;
 use physics_api::SkeletalPhysicsAsset;
 use plugin_editor_api::PluginError;
 use pulsar_reflection::{AssetKind, SkeletonAssetKind};
@@ -17,6 +17,7 @@ use skeletal_assets::runtime::graph::compile::AssetSource;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
 use ui::{v_flex, ActiveTheme, IconName, Selectable, Sizable};
+use ui_common::in_task::InTask as _;
 use ui_common::{AssetPickedEvent, AssetPicker, AssetQuery};
 
 use crate::anim_editors::graph_preview::ProjectAssets;
@@ -29,8 +30,8 @@ use crate::studio::bones::{self, TreeSpec};
 use crate::studio::clock::play_bar;
 use crate::studio::fields::{self, Ui};
 use crate::studio::model::EditorModel;
-use crate::studio::rig::{self, bind_world, RigSlot};
 use crate::studio::reading::with_read;
+use crate::studio::rig::{self, bind_world, RigSlot};
 use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio, Unloaded};
 use crate::studio::stage::{Actor, Scene, Stage, StageEv, StageSpec, World};
 use crate::studio::surface::{hex, ORANGE};
@@ -63,13 +64,9 @@ pub struct MeshEditor {
 studio_panel!(MeshEditor, "skeletal-mesh-editor");
 
 impl MeshEditor {
-    pub fn open(
-        path: PathBuf,
-        _: &mut Window,
-        cx: &mut App,
-    ) -> Result<Entity<Self>, PluginError> {
-        let model = MeshModel::placeholder(&path)
-            .map_err(|message| PluginError::Other { message })?;
+    pub fn open(path: PathBuf, _: &mut Window, cx: &mut App) -> Result<Entity<Self>, PluginError> {
+        let model =
+            MeshModel::placeholder(&path).map_err(|message| PluginError::Other { message })?;
         Ok(cx.new(|cx| {
             let me = cx.entity();
             let spec = StageSpec {
@@ -102,7 +99,7 @@ impl MeshEditor {
                 physics: None,
                 show_physics: false,
                 pickers: Vec::new(),
-                unloaded: Some(Unloaded::Reading("Reading the mesh")),
+                unloaded: Some(Unloaded::Reading("SkeletalEditor.Mesh.ReadingTheMesh")),
                 load: None,
             };
             this.load = Some(Self::read_document(path, cx));
@@ -113,9 +110,13 @@ impl MeshEditor {
     /// Read and decode the mesh off the UI thread.
     fn read_document(path: PathBuf, cx: &mut Context<Self>) -> Task<()> {
         cx.in_task(
-            TaskDescription::new("Read skeletal mesh", "animation", TaskDuration::Short),
+            TaskDescription::new(
+                t!("SkeletalEditor.Mesh.ReadSkeletalMesh").to_string(),
+                "animation",
+                TaskDuration::Short,
+            ),
             move |ctx| {
-                ctx.set_phase("Decoding");
+                ctx.set_phase(t!("SkeletalEditor.Mesh.Decoding").to_string());
                 MeshModel::open(Arc::new(FsStore), &path)
             },
             |this: &mut Self, read, cx| {
@@ -175,7 +176,7 @@ impl MeshEditor {
                     .ghost()
                     .xsmall()
                     .selected(self.show_physics)
-                    .tooltip("Colliders and joints of the physics rig")
+                    .tooltip(t!("SkeletalEditor.Mesh.CollidersAndJointsOfThePhysics").to_string())
                     .on_click(cx.listener(|e, _, _, cx| {
                         e.show_physics ^= true;
                         cx.notify();
@@ -187,10 +188,17 @@ impl MeshEditor {
         if levels > 1 {
             tools.push(
                 Button::new("mesh-level")
-                    .label(format!("Detail {} of {levels}", self.lod + 1))
+                    .label(
+                        t!(
+                            "SkeletalEditor.Mesh.DetailLodOfLevels",
+                            lod = self.lod + 1,
+                            levels = levels
+                        )
+                        .to_string(),
+                    )
                     .ghost()
                     .xsmall()
-                    .tooltip("Next detail level; 1 is the finest")
+                    .tooltip(t!("SkeletalEditor.Mesh.NextDetailLevel1IsThe").to_string())
                     .on_click(cx.listener(move |e, _, _, cx| {
                         e.lod = (e.lod + 1) % levels;
                         cx.notify();
@@ -204,10 +212,22 @@ impl MeshEditor {
     /// Show the character in `clip` once it is read.
     fn try_on(&mut self, clip: Option<&str>, cx: &mut Context<Self>) {
         let id = clip.map(str::to_string);
-        let wanted = id.iter().map(|id| (pulsar_reflection::AnimationSequenceAssetKind::KIND, id.clone())).collect();
-        self.reading = with_read(|e| Some(&e.files), self, wanted, cx, move |e, _| {
-            e.wear_clip(id.as_deref())
-        });
+        let wanted = id
+            .iter()
+            .map(|id| {
+                (
+                    pulsar_reflection::AnimationSequenceAssetKind::KIND,
+                    id.clone(),
+                )
+            })
+            .collect();
+        self.reading = with_read(
+            |e| Some(&e.files),
+            self,
+            wanted,
+            cx,
+            move |e, _| e.wear_clip(id.as_deref()),
+        );
     }
 
     fn wear_clip(&mut self, clip: Option<&str>) {
@@ -320,7 +340,10 @@ impl MeshEditor {
     fn material_rows(&self, ui: &Ui<Self>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let slots = self.model.settings().material_slots.clone();
         if slots.is_empty() {
-            return vec![ui.note("This mesh has no material slots.", cx)];
+            return vec![ui.note(
+                t!("SkeletalEditor.Mesh.ThisMeshHasNoMaterialSlots").to_string(),
+                cx,
+            )];
         }
         slots
             .iter()
@@ -330,11 +353,13 @@ impl MeshEditor {
                 let path = self.material(i);
                 let label = path
                     .as_deref()
-                    .map_or("None", |p| p.rsplit('/').next().unwrap_or(p));
-                let button = Button::new(("slot-material", i))
-                    .small()
-                    .outline()
-                    .tooltip(path.clone().unwrap_or("No material".into()));
+                    .map_or(t!("SkeletalEditor.Mesh.None").to_string(), |p| {
+                        p.rsplit('/').next().unwrap_or(p).to_string()
+                    });
+                let button = Button::new(("slot-material", i)).small().outline().tooltip(
+                    path.clone()
+                        .unwrap_or(t!("SkeletalEditor.Mesh.NoMaterial").to_string()),
+                );
                 let control = AssetPicker::control(
                     picker.clone(),
                     ("slot-popover", i),
@@ -348,7 +373,7 @@ impl MeshEditor {
                         .icon(IconName::Close)
                         .ghost()
                         .xsmall()
-                        .tooltip("No material")
+                        .tooltip(t!("SkeletalEditor.Mesh.NoMaterial").to_string())
                         .on_click(cx.listener(move |e, _, w, cx| e.wear(i, None, w, cx)));
                     controls.push(clear.into_any_element());
                 }
@@ -387,36 +412,44 @@ impl MeshEditor {
         } = self.hold;
         let rows = if vertices == 0 {
             vec![ui.note(
-                "No skin follows this bone. It only carries the bones below it.",
+                t!("SkeletalEditor.Mesh.NoSkinFollowsThisBoneIt").to_string(),
                 cx,
             )]
         } else {
             let share = 100.0 * vertices as f32 / all as f32;
             vec![
                 ui.row(
-                    "Holds",
-                    vec![Self::value(format!(
-                        "{vertices} vertices, {share:.0}% of the mesh"
-                    ))],
+                    &t!("SkeletalEditor.Mesh.Holds"),
+                    vec![Self::value(
+                        t!(
+                            "SkeletalEditor.Mesh.VerticesVerticesShareOfTheMesh",
+                            vertices = vertices,
+                            share = format!("{:.0}", share)
+                        )
+                        .to_string(),
+                    )],
                     cx,
                 ),
                 ui.row(
-                    "Strongest",
+                    &t!("SkeletalEditor.Mesh.Strongest"),
                     vec![Self::value(format!("{:.0}%", strongest * 100.0))],
                     cx,
                 ),
-                ui.note("The skin it holds is orange in the viewport.", cx),
+                ui.note(
+                    t!("SkeletalEditor.Mesh.TheSkinItHoldsIsOrange").to_string(),
+                    cx,
+                ),
             ]
         };
         vec![
             ui.heading(
                 IconName::SelectPoint3d,
                 name.unwrap_or(bone.to_string()),
-                "Bone",
+                t!("SkeletalEditor.Mesh.Bone").to_string(),
                 Vec::new(),
                 cx,
             ),
-            ui.section("Skin", None, rows, cx),
+            ui.section(t!("SkeletalEditor.Mesh.Skin").to_string(), None, rows, cx),
         ]
     }
 
@@ -447,18 +480,42 @@ impl MeshEditor {
         let stats = self.model.mesh.stats();
         let stat = |label: &str, n: usize| ui.row(label, vec![Self::value(n.to_string())], cx);
         let numbers = vec![
-            stat("Vertices", stats.vertices),
-            stat("Triangles", stats.triangles),
-            stat("Joints", stats.joints),
-            stat("Detail levels", stats.lods),
+            stat(&t!("SkeletalEditor.Mesh.Vertices"), stats.vertices),
+            stat(&t!("SkeletalEditor.Mesh.Triangles"), stats.triangles),
+            stat(&t!("SkeletalEditor.Mesh.Joints"), stats.joints),
+            stat(&t!("SkeletalEditor.Mesh.DetailLevels"), stats.lods),
         ];
         let materials = self.material_rows(ui, cx);
         vec![
-            ui.heading(IconName::Cube, title.unwrap_or_default(), "Skeletal mesh", Vec::new(), cx),
-            ui.section("Mesh", None, vec![ui.row("Skeleton", vec![skeleton], cx)], cx),
-            ui.section("Materials", None, materials, cx),
-            ui.section("Geometry", None, numbers, cx),
-            ui.note("Geometry and weights come from the imported model. Import it again to change them.", cx),
+            ui.heading(
+                IconName::Cube,
+                title.unwrap_or_default(),
+                t!("SkeletalEditor.Mesh.SkeletalMesh").to_string(),
+                Vec::new(),
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.Mesh.Mesh").to_string(),
+                None,
+                vec![ui.row(&t!("SkeletalEditor.Mesh.Skeleton"), vec![skeleton], cx)],
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.Mesh.Materials").to_string(),
+                None,
+                materials,
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.Mesh.Geometry").to_string(),
+                None,
+                numbers,
+                cx,
+            ),
+            ui.note(
+                t!("SkeletalEditor.Mesh.GeometryAndWeightsComeFromThe").to_string(),
+                cx,
+            ),
             used_by(self, ui, cx),
         ]
     }
@@ -467,10 +524,10 @@ impl MeshEditor {
 impl Studio for MeshEditor {
     type Model = MeshModel;
     const KIND: Kind = Kind {
-        title: "Skeletal Mesh",
+        title: "SkeletalEditor.Mesh.SkeletalMesh2",
         icon: IconName::Cube,
-        left: "Bones",
-        center: "Viewport",
+        left: "SkeletalEditor.Mesh.Bones",
+        center: "SkeletalEditor.Mesh.Viewport",
         bottom: None,
         assets: false,
     };
@@ -568,14 +625,21 @@ impl Studio for MeshEditor {
     }
 
     fn menu(&self, menu: PopupMenu, me: WeakEntity<Self>) -> PopupMenu {
-        menu.item(entry(&me, "Mesh properties", |e, _, _| e.pick(None)))
+        menu.item(entry(
+            &me,
+            t!("SkeletalEditor.Mesh.MeshProperties").to_string(),
+            |e, _, _| e.pick(None),
+        ))
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
         vec![
-            ("Click a bone", "see the skin it holds"),
-            ("Drag", "orbit"),
-            ("Space", "play"),
+            (
+                "SkeletalEditor.Mesh.ClickABone",
+                "SkeletalEditor.Mesh.SeeTheSkinItHolds",
+            ),
+            ("SkeletalEditor.Mesh.Drag", "SkeletalEditor.Mesh.Orbit"),
+            ("SkeletalEditor.Mesh.Space", "SkeletalEditor.Mesh.Play"),
         ]
     }
 

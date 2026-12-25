@@ -1,14 +1,14 @@
 //! Sequence: pose in the viewport, time it in the dope sheet, shape it as curves.
 
+use rust_i18n::t;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use editor_task_queue::{TaskDescription, TaskDuration};
 use gpui::*;
-use plugin_editor_api::UndoService;
-use ui_common::in_task::InTask as _;
 use plugin_editor_api::PluginError;
+use plugin_editor_api::UndoService;
 use pulsar_reflection::{AssetKind, SkeletalMeshAssetKind, SkeletonAssetKind};
 use skeletal_assets::curves::{CurveInterpolation, CurveValue};
 use skeletal_assets::notifies::AnimationNotify;
@@ -16,12 +16,14 @@ use skeletal_assets::notify_schema::{AnimationNotifyState, NotifyPayloadSchema};
 use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable};
+use ui_common::in_task::InTask as _;
 
 use super::events::{self, Events};
 use crate::anim_editors::notify_edit::NotifyView;
 use crate::anim_editors::selection::AnimSelection;
 use crate::anim_editors::sequence_model::{channel, set_channel, KeyId, SequenceModel, CHANNELS};
 use crate::anim_editors::store::FsStore;
+use crate::core::migrate;
 use crate::core::{
     evaluate_world_transforms, AnimationClip, KeyInterpolation, Mat4, SkeletalMeshId, SkeletonId,
     Transform, Vec3,
@@ -31,7 +33,6 @@ use crate::studio::clock::{choices, tool, transport, Choice};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
 use crate::studio::lanes::{LaneEv, Lanes, Row, RULER};
 use crate::studio::rig::{self, RigSlot};
-use crate::core::migrate;
 use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio, Unloaded};
 use crate::studio::stage::{rotate_in_world, Actor, Scene, Stage, StageEv, StageSpec, Tool, World};
 use crate::studio::surface::{
@@ -136,11 +137,17 @@ impl SequenceEditor {
             .map_err(|message| PluginError::Other { message })?;
         let editor = Self::build(folder.clone(), model, false, cx)?;
         editor.update(cx, |this, cx| {
-            this.unloaded = Some(Unloaded::Reading("Converting the old animation folder"));
+            this.unloaded = Some(Unloaded::Reading(
+                "SkeletalEditor.Sequence.ConvertingTheOldAnimationFolder",
+            ));
             this.load = Some(cx.in_task(
-                TaskDescription::new("Convert .skelanim folder", "animation", TaskDuration::Short),
+                TaskDescription::new(
+                    t!("SkeletalEditor.Sequence.ConvertSkelanimFolder").to_string(),
+                    "animation",
+                    TaskDuration::Short,
+                ),
                 move |ctx| {
-                    ctx.set_phase("Converting");
+                    ctx.set_phase(t!("SkeletalEditor.Sequence.Converting").to_string());
                     let made = migrate::migrate_folder(&folder).map_err(|e| e.to_string())?;
                     SequenceModel::open(Arc::new(FsStore), &made.sequence_path)
                 },
@@ -195,7 +202,7 @@ impl SequenceEditor {
             let mut shell = Shell::new(&path, cx);
             shell.live(&stage);
             shell.live(&time);
-            let mut lanes = Lanes::new("Frames", 200.0);
+            let mut lanes = Lanes::new("SkeletalEditor.Sequence.Frames", 200.0);
             lanes.boxes = true;
             let mut this = Self {
                 model,
@@ -287,7 +294,7 @@ impl SequenceEditor {
         let t = self.shell.clock.t;
         edit(self, window, cx, |m| match m.bone().map(str::to_string) {
             Some(bone) => m.add_key(&bone, t),
-            None => Err("Select a bone to key.".into()),
+            None => Err(t!("SkeletalEditor.Sequence.SelectABoneToKey").to_string()),
         });
     }
 
@@ -361,7 +368,7 @@ impl SequenceEditor {
             tool(
                 "s-onion",
                 IconName::MultiWindow,
-                "Onion skin",
+                t!("SkeletalEditor.Sequence.OnionSkin").to_string(),
                 cx,
                 |e, _, _| e.onion ^= true,
             )
@@ -371,7 +378,7 @@ impl SequenceEditor {
             tool(
                 "s-trail",
                 IconName::PathArrow,
-                "Motion trail of the selected bone",
+                t!("SkeletalEditor.Sequence.MotionTrailOfTheSelectedBone").to_string(),
                 cx,
                 |e, _, _| e.trail ^= true,
             )
@@ -381,14 +388,14 @@ impl SequenceEditor {
             tool(
                 "s-place",
                 IconName::Running,
-                "Hold the character on the spot",
+                t!("SkeletalEditor.Sequence.HoldTheCharacterOnTheSpot").to_string(),
                 cx,
                 |e, _, _| {
                     e.in_place ^= true;
                     e.pose();
                 },
             )
-            .label("In place")
+            .label(t!("SkeletalEditor.Sequence.InPlace").to_string())
             .xsmall()
             .selected(self.in_place)
             .into_any_element(),
@@ -402,7 +409,12 @@ impl SequenceEditor {
         let t = self.shell.clock.t;
         if self.curves {
             let Some(bone) = bone else {
-                return vec![Row::new(BONES, "Select a bone", 28.0).dim(true)];
+                return vec![Row::new(
+                    BONES,
+                    t!("SkeletalEditor.Sequence.SelectABone").to_string(),
+                    28.0,
+                )
+                .dim(true)];
             };
             let pose = self.model.pose(&bone, t);
             let mut rows = vec![Row::new(BONES, self.model.bone_name(&bone), 26.0).header()];
@@ -413,7 +425,7 @@ impl SequenceEditor {
                 } else {
                     hex(0x333333)
                 };
-                Row::new(CHANNEL + c as u32, CHANNELS[c], 23.0)
+                Row::new(CHANNEL + c as u32, t!(CHANNELS[c]).to_string(), 23.0)
                     .color(color)
                     .dim(!self.shown[c])
                     .right(format!("{:.digits$}", channel(&pose, c)))
@@ -428,7 +440,7 @@ impl SequenceEditor {
             rows.push(
                 Row::new(CURVE + i as u32, curve.name(), 36.0)
                     .color(hex(CYAN))
-                    .add("Add a key at the playhead")
+                    .add("SkeletalEditor.Sequence.AddAKeyAtThePlayhead")
                     .selected(on),
             );
         }
@@ -449,7 +461,7 @@ impl SequenceEditor {
             order.get(id).copied().unwrap_or(usize::MAX)
         });
         rows.push(
-            Row::new(BONES, "Bones", 26.0)
+            Row::new(BONES, t!("SkeletalEditor.Sequence.Bones").to_string(), 26.0)
                 .header()
                 .open(self.bones_open)
                 .right(tracks.len().to_string()),
@@ -526,7 +538,7 @@ impl SequenceEditor {
                 h - 6.0,
                 CursorStyle::ResizeLeftRight,
             );
-            p.tip("All keys on this frame");
+            p.tip(t!("SkeletalEditor.Sequence.AllKeysOnThisFrame").to_string());
             let (fill, line) = if *on {
                 (p.look.orange, p.look.fg)
             } else {
@@ -646,7 +658,7 @@ impl SequenceEditor {
             let look = p.look;
             let mid = ((self.lanes.gutter + p.w) * 0.5, top + height * 0.5);
             p.label(
-                "No keys on this bone yet",
+                t!("SkeletalEditor.Sequence.NoKeysOnThisBoneYet").to_string(),
                 mid,
                 12.0,
                 look.dim,
@@ -760,7 +772,7 @@ impl SequenceEditor {
                                 14.0,
                                 CursorStyle::OpenHand,
                             );
-                            p.tip("Slope");
+                            p.tip(t!("SkeletalEditor.Sequence.Slope").to_string());
                             p.dot(to, if hot { 5.0 } else { 3.8 }, look.fg);
                         }
                     }
@@ -773,11 +785,14 @@ impl SequenceEditor {
                         14.0,
                         CursorStyle::OpenHand,
                     );
-                    p.tip(format!(
-                        "{:.3} at frame {}",
-                        channel(&k.transform, c),
-                        (k.time * self.model.fps()).round()
-                    ));
+                    p.tip(
+                        t!(
+                            "SkeletalEditor.Sequence.CAtFrameFps",
+                            c = format!("{:.3}", channel(&k.transform, c)),
+                            fps = (k.time * self.model.fps()).round()
+                        )
+                        .to_string(),
+                    );
                     let fill = if on { look.orange } else { color };
                     let line = if on { look.fg } else { look.bg };
                     p.diamond(at, if on || hot { 6.0 } else { 4.6 }, fill, line, 1.0);
@@ -941,15 +956,24 @@ impl SequenceEditor {
                 .snapped(self.lanes.t(e.at.0), &[])
                 .clamp(0.0, self.model.length());
             edit(self, window, cx, |m| {
-                m.curve_edit(&id, "Edit curve", Some("curve"), |c, length| {
-                    let (lo, hi) = curve_range(c);
-                    let k = (row.1 + row.2 - 7.0 - e.at.1) / (row.2 - 14.0);
-                    let to = lo + k.clamp(-0.25, 1.25) * (hi - lo);
-                    let i = c.key_index(&name).ok_or("The key is gone.")?;
-                    let (_, _, value, mode) = c.key(i).ok_or("The key is gone.")?;
-                    let value = with_part(value, part, to);
-                    c.set_key(name.clone(), t, value, mode, length)
-                })
+                m.curve_edit(
+                    &id,
+                    &t!("SkeletalEditor.Sequence.EditCurve"),
+                    Some("curve"),
+                    |c, length| {
+                        let (lo, hi) = curve_range(c);
+                        let k = (row.1 + row.2 - 7.0 - e.at.1) / (row.2 - 14.0);
+                        let to = lo + k.clamp(-0.25, 1.25) * (hi - lo);
+                        let i = c
+                            .key_index(&name)
+                            .ok_or(t!("SkeletalEditor.Sequence.TheKeyIsGone").to_string())?;
+                        let (_, _, value, mode) = c
+                            .key(i)
+                            .ok_or(t!("SkeletalEditor.Sequence.TheKeyIsGone").to_string())?;
+                        let value = with_part(value, part, to);
+                        c.set_key(name.clone(), t, value, mode, length)
+                    },
+                )
             });
         }
     }
@@ -1098,10 +1122,12 @@ impl SequenceEditor {
         let name = ui.text(
             "clip-name",
             &a.clip.name,
-            "Name",
+            &t!("SkeletalEditor.Sequence.Name"),
             |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.doc.apply("Rename clip", |a| a.clip.name = v);
+                    m.doc.apply(&t!("SkeletalEditor.Sequence.RenameClip"), |a| {
+                        a.clip.name = v
+                    });
                     Ok(())
                 });
             },
@@ -1129,17 +1155,23 @@ impl SequenceEditor {
         let now = a.clip.fps;
         let rate = ui.choice(
             "clip-fps",
-            format!("{} fps", now.round()),
+            t!("SkeletalEditor.Sequence.NowFps", now = now.round()).to_string(),
             move |_, _| {
                 [12.0, 15.0, 24.0, 25.0, 30.0, 48.0, 50.0, 60.0, 90.0, 120.0]
                     .into_iter()
                     .map(|fps: f32| {
-                        Item::new(format!("{fps} fps"), move |e: &mut Self, w, cx| {
-                            edit(e, w, cx, |m| {
-                                m.doc.apply("Set frame rate", |a| a.clip.fps = fps);
-                                Ok(())
-                            });
-                        })
+                        Item::new(
+                            t!("SkeletalEditor.Sequence.FpsFps", fps = fps).to_string(),
+                            move |e: &mut Self, w, cx| {
+                                edit(e, w, cx, |m| {
+                                    m.doc
+                                        .apply(&t!("SkeletalEditor.Sequence.SetFrameRate"), |a| {
+                                            a.clip.fps = fps
+                                        });
+                                    Ok(())
+                                });
+                            },
+                        )
                         .checked(fps == now)
                     })
                     .collect()
@@ -1157,9 +1189,10 @@ impl SequenceEditor {
             &status,
             |e, id, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.doc.apply("Set skeleton", |a| {
-                        a.skeleton = id.as_deref().and_then(SkeletonId::parse);
-                    });
+                    m.doc
+                        .apply(&t!("SkeletalEditor.Sequence.SetSkeleton"), |a| {
+                            a.skeleton = id.as_deref().and_then(SkeletonId::parse);
+                        });
                     Ok(())
                 });
             },
@@ -1177,9 +1210,10 @@ impl SequenceEditor {
             &status,
             |e, id, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.doc.apply("Set preview mesh", |a| {
-                        a.preview_mesh = id.as_deref().and_then(SkeletalMeshId::parse);
-                    });
+                    m.doc
+                        .apply(&t!("SkeletalEditor.Sequence.SetPreviewMesh"), |a| {
+                            a.preview_mesh = id.as_deref().and_then(SkeletalMeshId::parse);
+                        });
                     Ok(())
                 });
             },
@@ -1188,15 +1222,18 @@ impl SequenceEditor {
         let root = &a.features.root_motion;
         let extract = ui.switch("root-on", root.enabled, |e, v, w, cx| {
             edit(e, w, cx, |m| {
-                m.doc
-                    .apply("Root motion", |a| a.features.root_motion.enabled = v);
+                m.doc.apply(&t!("SkeletalEditor.Sequence.RootMotion"), |a| {
+                    a.features.root_motion.enabled = v
+                });
                 Ok(())
             });
         });
         let source = root.source_bone.clone();
         let from = source
             .as_deref()
-            .map_or("First bone".into(), |b| self.model.bone_name(b));
+            .map_or(t!("SkeletalEditor.Sequence.FirstBone").to_string(), |b| {
+                self.model.bone_name(b)
+            });
         let from = ui.choice(
             "root-bone",
             from,
@@ -1207,7 +1244,7 @@ impl SequenceEditor {
                     .bones
                     .iter()
                     .map(|b| (b.name.clone(), Some(b.id.clone())));
-                [("First bone".to_string(), None)]
+                [(t!("SkeletalEditor.Sequence.FirstBone").to_string(), None)]
                     .into_iter()
                     .chain(bones)
                     .map(|(label, id)| {
@@ -1215,9 +1252,10 @@ impl SequenceEditor {
                         Item::new(label, move |e: &mut Self, w, cx| {
                             let id = id.clone();
                             edit(e, w, cx, |m| {
-                                m.doc.apply("Root motion bone", |a| {
-                                    a.features.root_motion.source_bone = id;
-                                });
+                                m.doc
+                                    .apply(&t!("SkeletalEditor.Sequence.RootMotionBone"), |a| {
+                                        a.features.root_motion.source_bone = id;
+                                    });
                                 Ok(())
                             });
                         })
@@ -1237,9 +1275,10 @@ impl SequenceEditor {
                     .selected(on)
                     .on_click(cx.listener(move |e, _, w, cx| {
                         edit(e, w, cx, |m| {
-                            m.doc.apply("Root motion axes", |a| {
-                                a.features.root_motion.translation[i] ^= true;
-                            });
+                            m.doc
+                                .apply(&t!("SkeletalEditor.Sequence.RootMotionAxes"), |a| {
+                                    a.features.root_motion.translation[i] ^= true;
+                                });
                             Ok(())
                         });
                     }))
@@ -1248,17 +1287,18 @@ impl SequenceEditor {
             .collect();
         let turn = ui.switch("root-turn", root.rotation, |e, v, w, cx| {
             edit(e, w, cx, |m| {
-                m.doc.apply("Root motion turning", |a| {
-                    a.features.root_motion.rotation = v
-                });
+                m.doc
+                    .apply(&t!("SkeletalEditor.Sequence.RootMotionTurning"), |a| {
+                        a.features.root_motion.rotation = v
+                    });
                 Ok(())
             });
         });
-        let mut motion = vec![ui.row("Extract", vec![extract], cx)];
+        let mut motion = vec![ui.row(&t!("SkeletalEditor.Sequence.Extract"), vec![extract], cx)];
         if root.enabled {
-            motion.push(ui.row("From", vec![from], cx));
-            motion.push(ui.row("Move along", axes, cx));
-            motion.push(ui.row("Turn", vec![turn], cx));
+            motion.push(ui.row(&t!("SkeletalEditor.Sequence.From"), vec![from], cx));
+            motion.push(ui.row(&t!("SkeletalEditor.Sequence.MoveAlong"), axes, cx));
+            motion.push(ui.row(&t!("SkeletalEditor.Sequence.Turn"), vec![turn], cx));
         }
         let mut curves: Vec<AnyElement> = a
             .features
@@ -1281,7 +1321,7 @@ impl SequenceEditor {
             .collect();
         curves.push(
             Button::new("curve-add")
-                .label("Add curve")
+                .label(t!("SkeletalEditor.Sequence.AddCurve").to_string())
                 .icon(IconName::Plus)
                 .outline()
                 .xsmall()
@@ -1297,24 +1337,38 @@ impl SequenceEditor {
             ui.heading(
                 IconName::Movie,
                 a.clip.name.clone(),
-                "Animation sequence",
+                t!("SkeletalEditor.Sequence.AnimationSequence").to_string(),
                 Vec::new(),
                 cx,
             ),
             ui.section(
-                "Clip",
+                t!("SkeletalEditor.Sequence.Clip").to_string(),
                 None,
                 vec![
-                    ui.row("Name", vec![name], cx),
-                    ui.row("Length", vec![length], cx),
-                    ui.row("Frame rate", vec![rate], cx),
-                    ui.row("Skeleton", vec![pick], cx),
-                    ui.row("Show with", vec![shown_with], cx),
+                    ui.row(&t!("SkeletalEditor.Sequence.Name"), vec![name], cx),
+                    ui.row(&t!("SkeletalEditor.Sequence.Length"), vec![length], cx),
+                    ui.row(&t!("SkeletalEditor.Sequence.FrameRate"), vec![rate], cx),
+                    ui.row(&t!("SkeletalEditor.Sequence.Skeleton"), vec![pick], cx),
+                    ui.row(
+                        &t!("SkeletalEditor.Sequence.ShowWith"),
+                        vec![shown_with],
+                        cx,
+                    ),
                 ],
                 cx,
             ),
-            ui.section("Root motion", None, motion, cx),
-            ui.section("Curves", None, curves, cx),
+            ui.section(
+                t!("SkeletalEditor.Sequence.RootMotion").to_string(),
+                None,
+                motion,
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.Sequence.Curves").to_string(),
+                None,
+                curves,
+                cx,
+            ),
             used_by(self, ui, cx),
         ]
     }
@@ -1327,10 +1381,15 @@ impl SequenceEditor {
         let name = ui.text(
             "curve-name",
             curve.name(),
-            "Name",
+            &t!("SkeletalEditor.Sequence.Name"),
             move |e, v, w, cx| {
                 edit(e, w, cx, |m| {
-                    m.curve_edit(&who, "Rename curve", None, |c, _| c.rename(v))
+                    m.curve_edit(
+                        &who,
+                        &t!("SkeletalEditor.Sequence.RenameCurve"),
+                        None,
+                        |c, _| c.rename(v),
+                    )
                 });
             },
             cx,
@@ -1342,9 +1401,14 @@ impl SequenceEditor {
                 let (id, name) = (id.to_string(), key.to_string());
                 let set = move |e: &mut Self, v: f32, w: &mut Window, cx: &mut Context<Self>| {
                     edit(e, w, cx, |m| {
-                        m.curve_edit(&id, "Edit curve", Some("curve"), |c, length| {
-                            c.set_key(name.clone(), time, CurveValue::Float(v), mode, length)
-                        })
+                        m.curve_edit(
+                            &id,
+                            &t!("SkeletalEditor.Sequence.EditCurve"),
+                            Some("curve"),
+                            |c, length| {
+                                c.set_key(name.clone(), time, CurveValue::Float(v), mode, length)
+                            },
+                        )
                     });
                 };
                 let field = ui.number(&format!("ck-{key}"), part_of(value, 0), NUM, set, cx);
@@ -1352,7 +1416,7 @@ impl SequenceEditor {
                 let hold = tool_button(
                     format!("hold-{key}"),
                     IconName::Square,
-                    "Hold until the next key",
+                    t!("SkeletalEditor.Sequence.HoldUntilTheNextKey").to_string(),
                 )
                 .selected(mode == CurveInterpolation::Step)
                 .on_click(cx.listener(move |e, _, w, cx| {
@@ -1361,22 +1425,38 @@ impl SequenceEditor {
                         _ => CurveInterpolation::Step,
                     };
                     edit(e, w, cx, |m| {
-                        m.curve_edit(&id, "Hold curve key", None, |c, length| {
-                            c.set_key(name.clone(), time, value, to, length)
-                        })
+                        m.curve_edit(
+                            &id,
+                            &t!("SkeletalEditor.Sequence.HoldCurveKey"),
+                            None,
+                            |c, length| c.set_key(name.clone(), time, value, to, length),
+                        )
                     });
                 }));
                 let (id, name) = (curve.id().to_string(), key.to_string());
-                let drop = tool_button(format!("drop-{key}"), IconName::Close, "Delete this key")
-                    .on_click(cx.listener(move |e, _, w, cx| {
-                        edit(e, w, cx, |m| {
-                            m.curve_edit(&id, "Delete curve key", None, |c, _| {
+                let drop = tool_button(
+                    format!("drop-{key}"),
+                    IconName::Close,
+                    t!("SkeletalEditor.Sequence.DeleteThisKey").to_string(),
+                )
+                .on_click(cx.listener(move |e, _, w, cx| {
+                    edit(e, w, cx, |m| {
+                        m.curve_edit(
+                            &id,
+                            &t!("SkeletalEditor.Sequence.DeleteCurveKey"),
+                            None,
+                            |c, _| {
                                 c.remove_key(&name);
                                 Ok(())
-                            })
-                        });
-                    }));
-                let label = format!("Frame {}", (time * self.model.fps()).round());
+                            },
+                        )
+                    });
+                }));
+                let label = t!(
+                    "SkeletalEditor.Sequence.FrameFps",
+                    fps = (time * self.model.fps()).round()
+                )
+                .to_string();
                 ui.row(
                     &label,
                     vec![field, hold.into_any_element(), drop.into_any_element()],
@@ -1385,10 +1465,31 @@ impl SequenceEditor {
             })
             .collect();
         vec![
-            ui.heading(IconName::Activity, curve.name().to_string(), "Curve", vec![ui.trash(cx)], cx),
-            ui.section("Curve", None, vec![ui.row("Name", vec![name], cx)], cx),
-            ui.section("Keys", None, keys, cx),
-            ui.note("Double-click the curve's lane to add a key. Materials and graphs read a curve by its name.", cx),
+            ui.heading(
+                IconName::Activity,
+                curve.name().to_string(),
+                t!("SkeletalEditor.Sequence.Curve").to_string(),
+                vec![ui.trash(cx)],
+                cx,
+            ),
+            // Japanese and Chinese name "Curve" and "Curves" alike.
+            ui.section_as(
+                "selected-curve",
+                t!("SkeletalEditor.Sequence.Curve").to_string(),
+                None,
+                vec![ui.row(&t!("SkeletalEditor.Sequence.Name"), vec![name], cx)],
+                cx,
+            ),
+            ui.section(
+                t!("SkeletalEditor.Sequence.Keys").to_string(),
+                None,
+                keys,
+                cx,
+            ),
+            ui.note(
+                t!("SkeletalEditor.Sequence.DoubleClickTheCurveSLane").to_string(),
+                cx,
+            ),
         ]
     }
 
@@ -1407,7 +1508,7 @@ impl SequenceEditor {
             .track(bone)
             .map_or(0, |t| t.keyframes.len());
         let theme = cx.theme().clone();
-        let row = |label: &'static str, from: usize, step: f32, cx: &mut Context<Self>| {
+        let row = |label: String, from: usize, step: f32, cx: &mut Context<Self>| {
             let mut controls: Vec<AnyElement> = (from..from + 3)
                 .map(|c| {
                     let bone = bone.to_string();
@@ -1430,22 +1531,22 @@ impl SequenceEditor {
                 Some(_) => (
                     bone.to_string(),
                     theme.warning,
-                    "Remove the key on this frame",
+                    t!("SkeletalEditor.Sequence.RemoveTheKeyOnThisFrame").to_string(),
                 ),
                 None if count > 0 => (
                     bone.to_string(),
                     theme.foreground,
-                    "Add a key on this frame",
+                    t!("SkeletalEditor.Sequence.AddAKeyOnThisFrame").to_string(),
                 ),
                 None => (
                     bone.to_string(),
                     theme.muted_foreground,
-                    "Not animated. Add a key",
+                    t!("SkeletalEditor.Sequence.NotAnimatedAddAKey").to_string(),
                 ),
             };
             controls.push(
                 tool_button(
-                    format!("key-{label}"),
+                    format!("key-{from}"),
                     if here.is_some() {
                         IconName::Keyframe
                     } else {
@@ -1467,17 +1568,32 @@ impl SequenceEditor {
                 }))
                 .into_any_element(),
             );
-            ui.row(label, controls, cx)
+            ui.row(&label, controls, cx)
         };
         let transform = vec![
-            row("Position", 0, 0.002, cx),
-            row("Rotation", 3, 0.5, cx),
-            row("Scale", 6, 0.005, cx),
+            row(
+                t!("SkeletalEditor.Sequence.Position").to_string(),
+                0,
+                0.002,
+                cx,
+            ),
+            row(
+                t!("SkeletalEditor.Sequence.Rotation").to_string(),
+                3,
+                0.5,
+                cx,
+            ),
+            row(
+                t!("SkeletalEditor.Sequence.Scale").to_string(),
+                6,
+                0.005,
+                cx,
+            ),
         ];
         let kind = match count {
-            0 => "Bone, not animated".to_string(),
-            1 => "Bone, 1 key".to_string(),
-            n => format!("Bone, {n} keys"),
+            0 => t!("SkeletalEditor.Sequence.BoneNotAnimated").to_string(),
+            1 => t!("SkeletalEditor.Sequence.Bone1Key").to_string(),
+            n => t!("SkeletalEditor.Sequence.BoneNKeys", n = n).to_string(),
         };
         let mut out = vec![
             ui.heading(
@@ -1487,18 +1603,23 @@ impl SequenceEditor {
                 Vec::new(),
                 cx,
             ),
-            ui.section("Transform", None, transform, cx),
+            ui.section(
+                t!("SkeletalEditor.Sequence.Transform").to_string(),
+                None,
+                transform,
+                cx,
+            ),
             ui.note(
                 if self.model.auto_key {
-                    "Edits write a key at the playhead."
+                    t!("SkeletalEditor.Sequence.EditsWriteAKeyAtThe").to_string()
                 } else {
-                    "Auto key is off. Edits only change existing keys."
+                    t!("SkeletalEditor.Sequence.AutoKeyIsOffEditsOnly").to_string()
                 },
                 cx,
             ),
         ];
         if count > 0 {
-            let button = |id: &str, icon, label: &'static str| {
+            let button = |id: &str, icon, label: String| {
                 Button::new(SharedString::from(id.to_string()))
                     .icon(icon)
                     .label(label)
@@ -1506,24 +1627,30 @@ impl SequenceEditor {
                     .xsmall()
             };
             let who = bone.to_string();
-            let smooth = button("smooth-all", IconName::EaseInOut, "Smooth all").on_click(
-                cx.listener(move |e, _, w, cx| {
-                    edit(e, w, cx, |m| {
-                        m.smooth(Some(&who));
-                        Ok(())
-                    });
-                }),
-            );
+            let smooth = button(
+                "smooth-all",
+                IconName::EaseInOut,
+                t!("SkeletalEditor.Sequence.SmoothAll").to_string(),
+            )
+            .on_click(cx.listener(move |e, _, w, cx| {
+                edit(e, w, cx, |m| {
+                    m.smooth(Some(&who));
+                    Ok(())
+                });
+            }));
             let who = bone.to_string();
-            let clear = button("clear-all", IconName::Trash, "Clear").on_click(cx.listener(
-                move |e, _, w, cx| {
-                    edit(e, w, cx, |m| {
-                        m.select_track(&who);
-                        m.delete_keys();
-                        Ok(())
-                    });
-                },
-            ));
+            let clear = button(
+                "clear-all",
+                IconName::Trash,
+                t!("SkeletalEditor.Sequence.Clear").to_string(),
+            )
+            .on_click(cx.listener(move |e, _, w, cx| {
+                edit(e, w, cx, |m| {
+                    m.select_track(&who);
+                    m.delete_keys();
+                    Ok(())
+                });
+            }));
             let jump = |id: &str, icon, label, forward: bool| {
                 button(id, icon, label).on_click(cx.listener(move |e, _, _, cx| {
                     e.jump(forward);
@@ -1531,16 +1658,30 @@ impl SequenceEditor {
                 }))
             };
             out.push(ui.section(
-                "Keys",
+                t!("SkeletalEditor.Sequence.Keys").to_string(),
                 None,
                 vec![
-                h_flex()
-                    .gap_1()
-                    .child(jump("key-prev", IconName::ArrowLeft, "Previous", false))
-                    .child(jump("key-next", IconName::ArrowRight, "Next", true))
-                    .into_any_element(),
-                h_flex().gap_1().child(smooth).child(clear).into_any_element(),
-            ],
+                        h_flex()
+                            .gap_1()
+                            .child(jump(
+                                "key-prev",
+                                IconName::ArrowLeft,
+                                t!("SkeletalEditor.Sequence.Previous").to_string(),
+                                false,
+                            ))
+                            .child(jump(
+                                "key-next",
+                                IconName::ArrowRight,
+                                t!("SkeletalEditor.Sequence.Next").to_string(),
+                                true,
+                            ))
+                            .into_any_element(),
+                        h_flex()
+                            .gap_1()
+                            .child(smooth)
+                            .child(clear)
+                            .into_any_element(),
+                    ],
                 cx,
             ));
         }
@@ -1567,24 +1708,28 @@ impl SequenceEditor {
             tool(
                 "auto-key",
                 IconName::Keyframe,
-                "Changing a pose writes a key at the playhead",
+                t!("SkeletalEditor.Sequence.ChangingAPoseWritesAKey").to_string(),
                 cx,
                 |e, _, _| e.model.auto_key ^= true,
             )
-            .label("Auto key")
+            .label(t!("SkeletalEditor.Sequence.AutoKey").to_string())
             .selected(self.model.auto_key)
             .into_any_element(),
             tool(
                 "add-key",
                 IconName::KeyframePlus,
-                "Key the selected bone (K)",
+                t!("SkeletalEditor.Sequence.KeyTheSelectedBoneK").to_string(),
                 cx,
                 |e, w, cx| e.add_key(w, cx),
             )
             .into_any_element(),
-            tool("snap", IconName::Magnet, "Snap to frames", cx, |e, _, _| {
-                e.lanes.snap ^= true
-            })
+            tool(
+                "snap",
+                IconName::Magnet,
+                t!("SkeletalEditor.Sequence.SnapToFrames").to_string(),
+                cx,
+                |e, _, _| e.lanes.snap ^= true,
+            )
             .selected(self.lanes.snap)
             .into_any_element(),
             div().flex_1().into_any_element(),
@@ -1598,9 +1743,9 @@ impl SequenceEditor {
                     .flex_shrink_0()
                     .text_color(cx.theme().muted_foreground)
                     .child(if n == 1 {
-                        "1 key".to_string()
+                        t!("SkeletalEditor.Sequence.1Key").to_string()
                     } else {
-                        format!("{n} keys")
+                        t!("SkeletalEditor.Sequence.NKeys", n = n).to_string()
                     })
                     .into_any_element(),
             );
@@ -1620,22 +1765,22 @@ impl SequenceEditor {
                 vec![
                     Choice {
                         icon: Some(IconName::Linear),
-                        label: "",
-                        tip: "Linear",
+                        label: String::new(),
+                        tip: t!("SkeletalEditor.Sequence.Linear").to_string(),
                         on: mode == Some(KeyInterpolation::Linear),
                         run: |e, w, cx| set(e, KeyInterpolation::Linear, w, cx),
                     },
                     Choice {
                         icon: Some(IconName::EaseInOut),
-                        label: "",
-                        tip: "Smooth",
+                        label: String::new(),
+                        tip: t!("SkeletalEditor.Sequence.Smooth").to_string(),
                         on: mode == Some(KeyInterpolation::CubicSpline),
                         run: |e, w, cx| set(e, KeyInterpolation::CubicSpline, w, cx),
                     },
                     Choice {
                         icon: Some(IconName::Square),
-                        label: "",
-                        tip: "Hold",
+                        label: String::new(),
+                        tip: t!("SkeletalEditor.Sequence.Hold").to_string(),
                         on: mode == Some(KeyInterpolation::Step),
                         run: |e, w, cx| set(e, KeyInterpolation::Step, w, cx),
                     },
@@ -1649,15 +1794,15 @@ impl SequenceEditor {
                 vec![
                     Choice {
                         icon: None,
-                        label: "Keyed",
-                        tip: "Every bone with keys",
+                        label: t!("SkeletalEditor.Sequence.Keyed").to_string(),
+                        tip: t!("SkeletalEditor.Sequence.EveryBoneWithKeys").to_string(),
                         on: !self.only_selected,
                         run: |e: &mut Self, _, _| e.only_selected = false,
                     },
                     Choice {
                         icon: None,
-                        label: "Selected",
-                        tip: "Only the selected bone",
+                        label: t!("SkeletalEditor.Sequence.Selected").to_string(),
+                        tip: t!("SkeletalEditor.Sequence.OnlyTheSelectedBone").to_string(),
                         on: self.only_selected,
                         run: |e, _, _| e.only_selected = true,
                     },
@@ -1670,15 +1815,15 @@ impl SequenceEditor {
             vec![
                 Choice {
                     icon: Some(IconName::Keyframes),
-                    label: "Keys",
-                    tip: "",
+                    label: t!("SkeletalEditor.Sequence.Keys").to_string(),
+                    tip: String::new(),
                     on: !self.curves,
                     run: |e: &mut Self, _, _| e.curves = false,
                 },
                 Choice {
                     icon: Some(IconName::EaseInOut),
-                    label: "Curves",
-                    tip: "",
+                    label: t!("SkeletalEditor.Sequence.Curves").to_string(),
+                    tip: String::new(),
                     on: self.curves,
                     run: |e, _, _| e.curves = true,
                 },
@@ -1689,7 +1834,7 @@ impl SequenceEditor {
             tool(
                 "fit",
                 IconName::ScaleFrameEnlarge,
-                "Fit the whole clip",
+                t!("SkeletalEditor.Sequence.FitTheWholeClip").to_string(),
                 cx,
                 |e, _, _| e.lanes.fit(),
             )
@@ -1699,7 +1844,7 @@ impl SequenceEditor {
     }
 }
 
-fn tool_button(id: String, icon: IconName, tip: &'static str) -> Button {
+fn tool_button(id: String, icon: IconName, tip: String) -> Button {
     Button::new(SharedString::from(id))
         .icon(icon)
         .ghost()
@@ -1796,11 +1941,11 @@ impl Events for SequenceEditor {
 impl Studio for SequenceEditor {
     type Model = SequenceModel;
     const KIND: Kind = Kind {
-        title: "Sequence",
+        title: "SkeletalEditor.Sequence.Sequence",
         icon: IconName::Movie,
-        left: "Bones",
-        center: "Viewport",
-        bottom: Some(("Timeline", 316.0)),
+        left: "SkeletalEditor.Sequence.Bones",
+        center: "SkeletalEditor.Sequence.Viewport",
+        bottom: Some(("SkeletalEditor.Sequence.Timeline", 316.0)),
         assets: true,
     };
 
@@ -1884,57 +2029,104 @@ impl Studio for SequenceEditor {
     }
 
     fn menu(&self, menu: PopupMenu, me: WeakEntity<Self>) -> PopupMenu {
-        menu.item(entry(&me, "Copy keys", |e, _, _| {
-            e.model.copy();
-        }))
-        .item(entry(&me, "Paste at the playhead", |e, w, cx| {
-            let t = e.shell.clock.t;
-            edit(e, w, cx, |m| m.paste(t));
-        }))
-        .item(entry(&me, "Select all keys", |e, _, _| {
-            e.model.select_all()
-        }))
-        .item(entry(&me, "Delete", |e, w, cx| e.delete(w, cx)))
-        .separator()
-        .item(entry(&me, "Add notify at the playhead", |e, w, cx| {
-            events::add(e, false, e.shell.clock.t, w, cx)
-        }))
+        menu.item(entry(
+            &me,
+            t!("SkeletalEditor.Sequence.CopyKeys").to_string(),
+            |e, _, _| {
+                e.model.copy();
+            },
+        ))
         .item(entry(
             &me,
-            "Add notify state at the playhead",
+            t!("SkeletalEditor.Sequence.PasteAtThePlayhead").to_string(),
+            |e, w, cx| {
+                let t = e.shell.clock.t;
+                edit(e, w, cx, |m| m.paste(t));
+            },
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Sequence.SelectAllKeys").to_string(),
+            |e, _, _| e.model.select_all(),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Sequence.Delete").to_string(),
+            |e, w, cx| e.delete(w, cx),
+        ))
+        .separator()
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Sequence.AddNotifyAtThePlayhead").to_string(),
+            |e, w, cx| events::add(e, false, e.shell.clock.t, w, cx),
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Sequence.AddNotifyStateAtThePlayhead").to_string(),
             |e, w, cx| events::add(e, true, e.shell.clock.t, w, cx),
         ))
-        .item(entry(&me, "Add curve", |e, w, cx| {
-            edit(e, w, cx, |m| {
-                m.add_curve();
-                Ok(())
-            });
-        }))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Sequence.AddCurve").to_string(),
+            |e, w, cx| {
+                edit(e, w, cx, |m| {
+                    m.add_curve();
+                    Ok(())
+                });
+            },
+        ))
         .separator()
-        .item(entry(&me, "Mirror left and right", |e, w, cx| {
-            edit(e, w, cx, |m| {
-                m.mirror();
-                Ok(())
-            });
-        }))
-        .item(entry(&me, "Smooth every key", |e, w, cx| {
-            edit(e, w, cx, |m| {
-                m.smooth(None);
-                Ok(())
-            });
-        }))
-        .item(entry(&me, "Clip settings", |e, _, _| {
-            e.model.selection = AnimSelection::None;
-        }))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Sequence.MirrorLeftAndRight").to_string(),
+            |e, w, cx| {
+                edit(e, w, cx, |m| {
+                    m.mirror();
+                    Ok(())
+                });
+            },
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Sequence.SmoothEveryKey").to_string(),
+            |e, w, cx| {
+                edit(e, w, cx, |m| {
+                    m.smooth(None);
+                    Ok(())
+                });
+            },
+        ))
+        .item(entry(
+            &me,
+            t!("SkeletalEditor.Sequence.ClipSettings").to_string(),
+            |e, _, _| {
+                e.model.selection = AnimSelection::None;
+            },
+        ))
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
         vec![
-            ("Drag", "scrub"),
-            ("Double-click lane", "add"),
-            ("K", "key bone"),
-            ("Ctrl+wheel", "zoom"),
-            ("Del", "delete"),
+            (
+                "SkeletalEditor.Sequence.Drag",
+                "SkeletalEditor.Sequence.Scrub",
+            ),
+            (
+                "SkeletalEditor.Sequence.DoubleClickLane",
+                "SkeletalEditor.Sequence.Add",
+            ),
+            (
+                "SkeletalEditor.Sequence.K",
+                "SkeletalEditor.Sequence.KeyBone",
+            ),
+            (
+                "SkeletalEditor.Sequence.CtrlWheel",
+                "SkeletalEditor.Sequence.Zoom",
+            ),
+            (
+                "SkeletalEditor.Sequence.Del",
+                "SkeletalEditor.Sequence.Delete2",
+            ),
         ]
     }
 

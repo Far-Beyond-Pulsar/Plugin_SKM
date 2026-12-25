@@ -10,6 +10,7 @@
 //! canvas. The catalogue (`skeletal_assets::anim_graph::catalogue`) is the only
 //! source of node and pin semantics.
 
+use rust_i18n::t;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -142,7 +143,7 @@ impl AnimGraphModel {
     /// The graphs on the way to the active one (the last is the active graph).
     pub fn breadcrumb(&self) -> Vec<(GraphRef, String)> {
         let name = |g: &GraphRef| match g {
-            GraphRef::Main => "Main graph".to_string(),
+            GraphRef::Main => t!("SkeletalEditor.AnimGraphModel.MainGraph").to_string(),
             GraphRef::Sub(id) => self
                 .asset()
                 .subgraph(id)
@@ -281,7 +282,9 @@ impl AnimGraphModel {
                 GraphRef::Sub(id) => match a.subgraphs.iter().find(|s| &s.id == id) {
                     Some(s) => s.graph.clone(),
                     None => {
-                        error = Some("the graph no longer exists".to_string());
+                        error = Some(
+                            t!("SkeletalEditor.AnimGraphModel.TheGraphNoLongerExists").to_string(),
+                        );
                         return (false, ());
                     }
                 },
@@ -308,7 +311,7 @@ impl AnimGraphModel {
         match (result, error) {
             (Some(r), _) => Ok(r),
             (None, Some(e)) => Err(e),
-            (None, None) => Err("nothing changed".into()),
+            (None, None) => Err(t!("SkeletalEditor.AnimGraphModel.NothingChanged").to_string()),
         }
     }
 
@@ -335,13 +338,16 @@ impl AnimGraphModel {
 
     /// Whether a node of `ty` may be added to the open graph.
     pub fn can_add(&self, ty: &str) -> Result<&'static NodeDef, String> {
-        let def = node_def(ty).ok_or_else(|| format!("unknown node type `{ty}`"))?;
+        let def = node_def(ty).ok_or_else(|| {
+            t!("SkeletalEditor.AnimGraphModel.UnknownNodeTypeTy", ty = ty).to_string()
+        })?;
         let kind = self.graph_kind();
         if !def.graphs.contains(&kind) {
-            return Err(format!(
-                "{} cannot be placed in this kind of graph",
-                def.title
-            ));
+            return Err(t!(
+                "SkeletalEditor.AnimGraphModel.DefCannotBePlacedInThis",
+                def = def.title
+            )
+            .to_string());
         }
         if def.max_per_graph > 0
             && self
@@ -352,7 +358,11 @@ impl AnimGraphModel {
                 .count() as u32
                 >= def.max_per_graph
         {
-            return Err(format!("{} appears once per graph", def.title));
+            return Err(t!(
+                "SkeletalEditor.AnimGraphModel.DefAppearsOncePerGraph",
+                def = def.title
+            )
+            .to_string());
         }
         Ok(def)
     }
@@ -361,11 +371,15 @@ impl AnimGraphModel {
         self.can_add(ty)?;
         let id = self.unique_node_id(ty);
         let node_id = id.clone();
-        self.with_graph("Add node", None, |g, params| {
-            let node = instantiate_node(&node_id, ty, position, &|p| params.get(p).copied())
-                .ok_or("unknown node type")?;
-            g.add_node(node)
-        })?;
+        self.with_graph(
+            &t!("SkeletalEditor.AnimGraphModel.AddNode"),
+            None,
+            |g, params| {
+                let node = instantiate_node(&node_id, ty, position, &|p| params.get(p).copied())
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.UnknownNodeType").to_string())?;
+                g.add_node(node)
+            },
+        )?;
         self.selection = AnimSelection::GraphNode { id: id.clone() };
         Ok(id)
     }
@@ -378,9 +392,14 @@ impl AnimGraphModel {
         position: (f32, f32),
         from: Option<(String, String)>,
     ) -> Result<String, String> {
-        self.as_one("Add node", |m| {
+        self.as_one(&t!("SkeletalEditor.AnimGraphModel.AddNode"), |m| {
             let id = m.add_node(ty, position)?;
-            let node = m.graph().nodes.get(&id).cloned().ok_or("no such node")?;
+            let node = m
+                .graph()
+                .nodes
+                .get(&id)
+                .cloned()
+                .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchNode").to_string())?;
             if opens_graph(ty) {
                 m.ensure_subgraph(&id)?;
             }
@@ -403,9 +422,14 @@ impl AnimGraphModel {
 
     /// Delete a node (and the sub-graphs it owns). A graph's terminal node stays.
     pub fn delete_node(&mut self, id: &str) -> Result<(), String> {
-        let node = self.graph().nodes.get(id).cloned().ok_or("no such node")?;
+        let node = self
+            .graph()
+            .nodes
+            .get(id)
+            .cloned()
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchNode").to_string())?;
         if node.node_type == self.graph_kind().terminal() {
-            return Err("this node ends the graph and cannot be deleted".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.ThisNodeEndsTheGraphAnd").to_string());
         }
         let mut gone = vec![id.to_string()];
         if node.node_type == "sm.state" {
@@ -419,12 +443,12 @@ impl AnimGraphModel {
             );
         }
         let label = match node.node_type.as_str() {
-            "sm.state" => "Delete state",
-            "sm.transition" => "Delete transition",
-            _ => "Delete node",
+            "sm.state" => t!("SkeletalEditor.AnimGraphModel.DeleteState").to_string(),
+            "sm.transition" => t!("SkeletalEditor.AnimGraphModel.DeleteTransition").to_string(),
+            _ => t!("SkeletalEditor.AnimGraphModel.DeleteNode").to_string(),
         };
-        self.as_one(label, |m| {
-            m.with_graph(label, None, |g, _| {
+        self.as_one(&label, |m| {
+            m.with_graph(&label, None, |g, _| {
                 for id in &gone {
                     g.remove_node(id);
                 }
@@ -441,20 +465,24 @@ impl AnimGraphModel {
 
     /// Remove the graphs no node opens any more, and those inside them.
     fn drop_unused_graphs(&mut self) {
-        self.doc.edit("Delete graphs", None, |a| {
-            let before = a.subgraphs.len();
-            loop {
-                let used: std::collections::HashSet<String> = a
-                    .graphs()
-                    .flat_map(|(_, _, g)| g.nodes.values().flat_map(sub_graphs_of))
-                    .collect();
-                let count = a.subgraphs.len();
-                a.subgraphs.retain(|s| used.contains(&s.id));
-                if a.subgraphs.len() == count {
-                    break (count != before, ());
+        self.doc.edit(
+            &t!("SkeletalEditor.AnimGraphModel.DeleteGraphs"),
+            None,
+            |a| {
+                let before = a.subgraphs.len();
+                loop {
+                    let used: std::collections::HashSet<String> = a
+                        .graphs()
+                        .flat_map(|(_, _, g)| g.nodes.values().flat_map(sub_graphs_of))
+                        .collect();
+                    let count = a.subgraphs.len();
+                    a.subgraphs.retain(|s| used.contains(&s.id));
+                    if a.subgraphs.len() == count {
+                        break (count != before, ());
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     /// Wire `from`'s output to `to`'s input. Types must match exactly; an input
@@ -466,45 +494,58 @@ impl AnimGraphModel {
             to.0.to_string(),
             to.1.to_string(),
         );
-        self.with_graph("Connect", None, |g, _| {
-            let src = g.nodes.get(&sn).ok_or("no such source node")?;
-            let dst = g.nodes.get(&tn).ok_or("no such target node")?;
-            let out = src
-                .outputs
-                .iter()
-                .find(|p| p.id == sp)
-                .ok_or("no such output pin")?;
-            let inp = dst
-                .inputs
-                .iter()
-                .find(|p| p.id == tp)
-                .ok_or("no such input pin")?;
-            let (a, b) = (pin_type(&out.pin.data_type), pin_type(&inp.pin.data_type));
-            match (a, b) {
-                (Some(a), Some(b)) if a.connects_to(b) => {}
-                (Some(a), Some(b)) => {
-                    return Err(format!(
-                        "{} cannot connect to {}",
-                        a.type_name(),
-                        b.type_name()
-                    ))
+        self.with_graph(
+            &t!("SkeletalEditor.AnimGraphModel.Connect"),
+            None,
+            |g, _| {
+                let src = g
+                    .nodes
+                    .get(&sn)
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchSourceNode").to_string())?;
+                let dst = g
+                    .nodes
+                    .get(&tn)
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchTargetNode").to_string())?;
+                let out = src
+                    .outputs
+                    .iter()
+                    .find(|p| p.id == sp)
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchOutputPin").to_string())?;
+                let inp = dst
+                    .inputs
+                    .iter()
+                    .find(|p| p.id == tp)
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchInputPin").to_string())?;
+                let (a, b) = (pin_type(&out.pin.data_type), pin_type(&inp.pin.data_type));
+                match (a, b) {
+                    (Some(a), Some(b)) if a.connects_to(b) => {}
+                    (Some(a), Some(b)) => {
+                        return Err(t!(
+                            "SkeletalEditor.AnimGraphModel.TypeNameCannotConnectToType",
+                            type_name = a.type_name(),
+                            type_name2 = b.type_name()
+                        )
+                        .to_string())
+                    }
+                    _ => return Err(t!("SkeletalEditor.AnimGraphModel.UnknownPinType").to_string()),
                 }
-                _ => return Err("unknown pin type".into()),
-            }
-            if sn == tn {
-                return Err("a node cannot connect to itself".into());
-            }
-            let existing: Vec<String> = g
-                .connections
-                .iter()
-                .filter(|c| c.target_node == tn && c.target_pin == tp)
-                .map(|c| c.id.clone())
-                .collect();
-            for id in existing {
-                g.remove_connection(&id);
-            }
-            g.add_connection(data_connection(&sn, &sp, &tn, &tp))
-        })
+                if sn == tn {
+                    return Err(
+                        t!("SkeletalEditor.AnimGraphModel.ANodeCannotConnectToItself").to_string(),
+                    );
+                }
+                let existing: Vec<String> = g
+                    .connections
+                    .iter()
+                    .filter(|c| c.target_node == tn && c.target_pin == tp)
+                    .map(|c| c.id.clone())
+                    .collect();
+                for id in existing {
+                    g.remove_connection(&id);
+                }
+                g.add_connection(data_connection(&sn, &sp, &tn, &tp))
+            },
+        )
     }
 
     // ---- properties -------------------------------------------------------------
@@ -514,45 +555,73 @@ impl AnimGraphModel {
         let text_ok = |v: &Value| v.is_null() || v.as_str().is_some();
         match kind {
             PropKind::Float { min, max } => {
-                let v = value.as_f64().ok_or("enter a number")? as f32;
+                let v = value
+                    .as_f64()
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.EnterANumber").to_string())?
+                    as f32;
                 if !v.is_finite() || v < min || v > max {
-                    return Err(format!("must be between {min} and {max}"));
+                    return Err(t!(
+                        "SkeletalEditor.AnimGraphModel.MustBeBetweenMinAndMax",
+                        min = min,
+                        max = max
+                    )
+                    .to_string());
                 }
             }
             PropKind::Int { min, max } => {
-                let v = value.as_i64().ok_or("enter a whole number")?;
+                let v = value
+                    .as_i64()
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.EnterAWholeNumber").to_string())?;
                 if v < min || v > max {
-                    return Err(format!("must be between {min} and {max}"));
+                    return Err(t!(
+                        "SkeletalEditor.AnimGraphModel.MustBeBetweenMinAndMax",
+                        min = min,
+                        max = max
+                    )
+                    .to_string());
                 }
             }
             PropKind::Bool => {
-                value.as_bool().ok_or("must be true or false")?;
+                value
+                    .as_bool()
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.MustBeTrueOrFalse").to_string())?;
             }
             PropKind::Enum(options) => {
-                let s = value.as_str().ok_or("pick one of the options")?;
+                let s = value
+                    .as_str()
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.PickOneOfTheOptions").to_string())?;
                 if !options.contains(&s) {
-                    return Err(format!("must be one of: {}", options.join(", ")));
+                    return Err(t!(
+                        "SkeletalEditor.AnimGraphModel.MustBeOneOfJoin",
+                        join = options.join(", ")
+                    )
+                    .to_string());
                 }
             }
             PropKind::Parameter(ty) => match value.as_str().filter(|s| !s.is_empty()) {
                 None => {}
                 Some(name) => {
-                    let p = self
-                        .asset()
-                        .parameter(name)
-                        .ok_or_else(|| format!("no parameter named `{name}`"))?;
+                    let p = self.asset().parameter(name).ok_or_else(|| {
+                        t!(
+                            "SkeletalEditor.AnimGraphModel.NoParameterNamedName",
+                            name = name
+                        )
+                        .to_string()
+                    })?;
                     if p.ty.pin_type() != ty {
-                        return Err(format!(
-                            "`{name}` is {}, expected {}",
-                            p.ty.pin_type().type_name(),
-                            ty.type_name()
-                        ));
+                        return Err(t!(
+                            "SkeletalEditor.AnimGraphModel.NameIsTypeNameExpectedType",
+                            name = name,
+                            type_name = p.ty.pin_type().type_name(),
+                            type_name2 = ty.type_name()
+                        )
+                        .to_string());
                     }
                 }
             },
             PropKind::Asset(_) => {
                 if let Some(s) = value.as_str().filter(|s| !s.is_empty()) {
-                    pulsar_reflection::AssetRef::<pulsar_reflection::AnimationSequenceAssetKind>::parse(s).ok_or("not an asset reference")?;
+                    pulsar_reflection::AssetRef::<pulsar_reflection::AnimationSequenceAssetKind>::parse(s).ok_or(t!("SkeletalEditor.AnimGraphModel.NotAnAssetReference").to_string())?;
                 }
             }
             PropKind::Vector => {
@@ -560,7 +629,7 @@ impl AnimGraphModel {
                     .as_array()
                     .is_some_and(|a| a.len() == 3 && a.iter().all(|v| v.as_f64().is_some()));
                 if !ok {
-                    return Err("enter three numbers".into());
+                    return Err(t!("SkeletalEditor.AnimGraphModel.EnterThreeNumbers").to_string());
                 }
             }
             PropKind::Text
@@ -571,7 +640,7 @@ impl AnimGraphModel {
             | PropKind::SyncGroup
             | PropKind::SubGraph(_) => {
                 if !text_ok(value) {
-                    return Err("enter text".into());
+                    return Err(t!("SkeletalEditor.AnimGraphModel.EnterText").to_string());
                 }
             }
             PropKind::BoneMask => super::bone_mask_edit::validate(value, None, &[])?,
@@ -591,9 +660,14 @@ impl AnimGraphModel {
         library: &[skeletal_assets::bone_mask::NamedBoneMask],
         change: impl FnOnce(&mut skeletal_assets::bone_mask::BoneMaskSpec) -> Result<(), String>,
     ) -> Result<(), String> {
-        let n = self.graph().nodes.get(node).ok_or("no such node")?.clone();
+        let n = self
+            .graph()
+            .nodes
+            .get(node)
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchNode").to_string())?
+            .clone();
         if n.node_type != "anim.layered_blend_per_bone" {
-            return Err("only a Layered Blend per Bone node has bone masks".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.OnlyALayeredBlendPerBone").to_string());
         }
         let layers = n
             .properties
@@ -601,7 +675,7 @@ impl AnimGraphModel {
             .and_then(Value::as_u64)
             .unwrap_or(1) as usize;
         if layer >= layers.max(1) {
-            return Err("no such layer".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.NoSuchLayer").to_string());
         }
         let mut specs =
             super::bone_mask_edit::read(n.properties.get("masks").unwrap_or(&Value::Null), layers);
@@ -614,13 +688,22 @@ impl AnimGraphModel {
     /// Set a node property. Pins that depend on it are refreshed; wires on pins
     /// that disappear are removed with them.
     pub fn set_property(&mut self, node: &str, prop: &str, value: Value) -> Result<(), String> {
-        let n = self.graph().nodes.get(node).ok_or("no such node")?.clone();
-        let def = node_def(&n.node_type).ok_or("unknown node type")?;
-        let pdef = def
-            .props
-            .iter()
-            .find(|p| p.name == prop)
-            .ok_or_else(|| format!("{} has no `{prop}`", def.title))?;
+        let n = self
+            .graph()
+            .nodes
+            .get(node)
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchNode").to_string())?
+            .clone();
+        let def = node_def(&n.node_type)
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.UnknownNodeType").to_string())?;
+        let pdef = def.props.iter().find(|p| p.name == prop).ok_or_else(|| {
+            t!(
+                "SkeletalEditor.AnimGraphModel.DefHasNoProp",
+                def = def.title,
+                prop = prop
+            )
+            .to_string()
+        })?;
         self.check_property(pdef.kind, &value)?;
         let (node, prop) = (node.to_string(), prop.to_string());
         let now = self
@@ -632,10 +715,13 @@ impl AnimGraphModel {
             return Ok(());
         }
         self.with_graph(
-            "Edit property",
+            &t!("SkeletalEditor.AnimGraphModel.EditProperty"),
             Some(&format!("prop:{node}:{prop}")),
             |g, params| {
-                let n = g.nodes.get_mut(&node).ok_or("no such node")?;
+                let n = g
+                    .nodes
+                    .get_mut(&node)
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchNode").to_string())?;
                 n.properties.insert(prop.clone(), value.clone());
                 let lost = refresh_node_pins(n, &|p| params.get(p).copied());
                 for id in lost {
@@ -668,7 +754,7 @@ impl AnimGraphModel {
             (400.0, 0.0),
             &|p| params.get(p).copied(),
         )
-        .ok_or("no terminal node for that graph")?;
+        .ok_or(t!("SkeletalEditor.AnimGraphModel.NoTerminalNodeForThatGraph").to_string())?;
         let mut graph = GraphDescription::new(name);
         graph.add_node(node)?;
         let sub = AnimSubGraph {
@@ -677,7 +763,10 @@ impl AnimGraphModel {
             kind,
             graph,
         };
-        self.doc.apply("Add graph", |a| a.subgraphs.push(sub));
+        self.doc
+            .apply(&t!("SkeletalEditor.AnimGraphModel.AddGraph"), |a| {
+                a.subgraphs.push(sub)
+            });
         Ok(id)
     }
 
@@ -686,15 +775,21 @@ impl AnimGraphModel {
         if let Some(t) = self.target_of(node) {
             return Ok(t);
         }
-        let n = self.graph().nodes.get(node).ok_or("no such node")?.clone();
-        let def = node_def(&n.node_type).ok_or("unknown node type")?;
+        let n = self
+            .graph()
+            .nodes
+            .get(node)
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchNode").to_string())?
+            .clone();
+        let def = node_def(&n.node_type)
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.UnknownNodeType").to_string())?;
         let pdef = def
             .props
             .iter()
             .find(|p| matches!(p.kind, PropKind::SubGraph(_)))
-            .ok_or("this node does not open a graph")?;
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.ThisNodeDoesNotOpenA").to_string())?;
         let PropKind::SubGraph(kind) = pdef.kind else {
-            return Err("not a sub-graph property".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.NotASubGraphProperty").to_string());
         };
         let title = n
             .properties
@@ -726,12 +821,14 @@ impl AnimGraphModel {
     /// Add a state (with its own pose graph) to the open state machine. The
     /// first state added becomes the default.
     pub fn add_state(&mut self, name: &str, position: (f32, f32)) -> Result<String, String> {
-        self.as_one("Add state", |m| m.new_state(name, position))
+        self.as_one(&t!("SkeletalEditor.AnimGraphModel.AddState"), |m| {
+            m.new_state(name, position)
+        })
     }
 
     fn new_state(&mut self, name: &str, position: (f32, f32)) -> Result<String, String> {
         if self.graph_kind() != GraphKind::StateMachine {
-            return Err("open a state machine first".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.OpenAStateMachineFirst").to_string());
         }
         let name = self.unique_state_name(if name.trim().is_empty() {
             "State"
@@ -763,7 +860,9 @@ impl AnimGraphModel {
 
     /// Make `state` the machine's default state.
     pub fn set_default_state(&mut self, state: &str) -> Result<(), String> {
-        self.as_one("Set entry state", |m| m.enter_at(state))
+        self.as_one(&t!("SkeletalEditor.AnimGraphModel.SetEntryState"), |m| {
+            m.enter_at(state)
+        })
     }
 
     fn enter_at(&mut self, state: &str) -> Result<(), String> {
@@ -773,9 +872,9 @@ impl AnimGraphModel {
             .values()
             .find(|n| n.node_type == "sm.entry")
             .map(|n| n.id.clone())
-            .ok_or("the machine has no Entry node")?;
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.TheMachineHasNoEntryNode").to_string())?;
         if self.graph().nodes.get(state).map(|n| n.node_type.as_str()) != Some("sm.state") {
-            return Err("pick a state".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.PickAState").to_string());
         }
         let old: Vec<String> = self
             .graph()
@@ -785,28 +884,36 @@ impl AnimGraphModel {
             .map(|c| c.id.clone())
             .collect();
         if !old.is_empty() {
-            self.with_graph("Change default state", None, |g, _| {
-                for id in &old {
-                    g.remove_connection(id);
-                }
-                Ok(())
-            })?;
+            self.with_graph(
+                &t!("SkeletalEditor.AnimGraphModel.ChangeDefaultState"),
+                None,
+                |g, _| {
+                    for id in &old {
+                        g.remove_connection(id);
+                    }
+                    Ok(())
+                },
+            )?;
         }
         self.connect((&entry, "start"), (state, "default"))
     }
 
     /// Add a transition between two states, with its rule graph.
     pub fn add_transition(&mut self, from: &str, to: &str) -> Result<String, String> {
-        self.as_one("Add transition", |m| m.new_transition(from, to))
+        self.as_one(&t!("SkeletalEditor.AnimGraphModel.AddTransition"), |m| {
+            m.new_transition(from, to)
+        })
     }
 
     fn new_transition(&mut self, from: &str, to: &str) -> Result<String, String> {
         if self.graph_kind() != GraphKind::StateMachine {
-            return Err("open a state machine first".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.OpenAStateMachineFirst").to_string());
         }
         for s in [from, to] {
             if self.graph().nodes.get(s).map(|n| n.node_type.as_str()) != Some("sm.state") {
-                return Err("transitions connect states".into());
+                return Err(
+                    t!("SkeletalEditor.AnimGraphModel.TransitionsConnectStates").to_string()
+                );
             }
         }
         let a = self
@@ -814,13 +921,13 @@ impl AnimGraphModel {
             .nodes
             .get(from)
             .map(|n| n.position.clone())
-            .ok_or("no such state")?;
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchState").to_string())?;
         let b = self
             .graph()
             .nodes
             .get(to)
             .map(|n| n.position.clone())
-            .ok_or("no such state")?;
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchState").to_string())?;
         let id = self.add_node(
             "sm.transition",
             ((a.x + b.x) as f32 * 0.5, (a.y + b.y) as f32 * 0.5 + 120.0),
@@ -947,25 +1054,30 @@ impl AnimGraphModel {
         if let Some(id) = own {
             let key = format!("rule:{transition}");
             let text = rule.text();
-            self.doc.edit("Edit rule", Some(&key), |a| {
-                let sub = a.subgraphs.iter_mut().find(|s| s.id == id);
-                let sub = sub.filter(|s| SimpleRule::read(&s.graph).as_ref() != Some(rule));
-                let changed = sub.is_some();
-                if let Some(sub) = sub {
-                    (sub.name, sub.graph) = (text, graph);
-                }
-                (changed, ())
-            });
+            self.doc.edit(
+                &t!("SkeletalEditor.AnimGraphModel.EditRule"),
+                Some(&key),
+                |a| {
+                    let sub = a.subgraphs.iter_mut().find(|s| s.id == id);
+                    let sub = sub.filter(|s| SimpleRule::read(&s.graph).as_ref() != Some(rule));
+                    let changed = sub.is_some();
+                    if let Some(sub) = sub {
+                        (sub.name, sub.graph) = (text, graph);
+                    }
+                    (changed, ())
+                },
+            );
             return Ok(());
         }
         let transition = transition.to_string();
-        self.as_one("Edit rule", |m| {
+        self.as_one(&t!("SkeletalEditor.AnimGraphModel.EditRule"), |m| {
             let id = m.new_subgraph(GraphKind::TransitionRule, &rule.text())?;
-            m.doc.apply("Edit rule", |a| {
-                if let Some(sub) = a.subgraphs.iter_mut().find(|s| s.id == id) {
-                    sub.graph = graph;
-                }
-            });
+            m.doc
+                .apply(&t!("SkeletalEditor.AnimGraphModel.EditRule"), |a| {
+                    if let Some(sub) = a.subgraphs.iter_mut().find(|s| s.id == id) {
+                        sub.graph = graph;
+                    }
+                });
             m.set_property(&transition, "rule", json!(id))
         })
     }
@@ -1009,47 +1121,66 @@ impl AnimGraphModel {
         let (_, ty, prop) = PLAYERS
             .iter()
             .find(|p| p.0 == kind)
-            .ok_or("a state plays a sequence or a blend space")?;
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.AStatePlaysASequenceOr").to_string())?;
         let state = state.to_string();
-        self.as_one("Set what the state plays", |m| {
-            let graph = m.ensure_subgraph(&state)?;
-            let id = m.unique_node_id(ty);
-            m.on_graph(graph, "Set player", None, |g, params| {
-                let end = GraphKind::StatePose.terminal();
-                let stale: Vec<String> = g
-                    .nodes
-                    .values()
-                    .filter(|n| n.node_type != end)
-                    .map(|n| n.id.clone())
-                    .collect();
-                stale.iter().for_each(|n| {
-                    g.remove_node(n);
-                });
-                let result = g.nodes.values().next().ok_or("the state has no result")?;
-                let (to, at) = (result.id.clone(), result.position.clone());
-                let mut node =
-                    instantiate_node(&id, ty, (at.x - 300.0, at.y), &|p| params.get(p).copied())
-                        .ok_or("unknown node type")?;
-                node.properties.insert(prop.to_string(), json!(asset));
-                g.add_node(node)?;
-                g.add_connection(data_connection(&id, "pose", &to, "pose"))
-            })?;
-            m.drop_unused_graphs();
-            Ok(())
-        })
+        self.as_one(
+            &t!("SkeletalEditor.AnimGraphModel.SetWhatTheStatePlays"),
+            |m| {
+                let graph = m.ensure_subgraph(&state)?;
+                let id = m.unique_node_id(ty);
+                m.on_graph(
+                    graph,
+                    &t!("SkeletalEditor.AnimGraphModel.SetPlayer"),
+                    None,
+                    |g, params| {
+                        let end = GraphKind::StatePose.terminal();
+                        let stale: Vec<String> = g
+                            .nodes
+                            .values()
+                            .filter(|n| n.node_type != end)
+                            .map(|n| n.id.clone())
+                            .collect();
+                        stale.iter().for_each(|n| {
+                            g.remove_node(n);
+                        });
+                        let result = g.nodes.values().next().ok_or(
+                            t!("SkeletalEditor.AnimGraphModel.TheStateHasNoResult").to_string(),
+                        )?;
+                        let (to, at) = (result.id.clone(), result.position.clone());
+                        let mut node = instantiate_node(&id, ty, (at.x - 300.0, at.y), &|p| {
+                            params.get(p).copied()
+                        })
+                        .ok_or(t!("SkeletalEditor.AnimGraphModel.UnknownNodeType").to_string())?;
+                        node.properties.insert(prop.to_string(), json!(asset));
+                        g.add_node(node)?;
+                        g.add_connection(data_connection(&id, "pose", &to, "pose"))
+                    },
+                )?;
+                m.drop_unused_graphs();
+                Ok(())
+            },
+        )
     }
 
     /// Whether what a state plays repeats: a player's `looping`.
     pub fn set_state_loop(&mut self, state: &str, looping: &str) -> Result<(), String> {
         let Plays::Asset { node, .. } = self.plays(state) else {
-            return Err("the state's graph decides that".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.TheStateSGraphDecidesThat").to_string());
         };
         let graph = self.ensure_subgraph(state)?;
-        self.on_graph(graph, "Set loop", None, |g, _| {
-            let n = g.nodes.get_mut(&node).ok_or("no such node")?;
-            n.properties.insert("looping".into(), json!(looping));
-            Ok(())
-        })
+        self.on_graph(
+            graph,
+            &t!("SkeletalEditor.AnimGraphModel.SetLoop"),
+            None,
+            |g, _| {
+                let n = g
+                    .nodes
+                    .get_mut(&node)
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchNode").to_string())?;
+                n.properties.insert("looping".into(), json!(looping));
+                Ok(())
+            },
+        )
     }
 
     // ---- parameters ---------------------------------------------------------------
@@ -1064,16 +1195,22 @@ impl AnimGraphModel {
             || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             return Err(
-                "a parameter name is letters, digits and underscore, not starting with a digit"
-                    .into(),
+                t!("SkeletalEditor.AnimGraphModel.AParameterNameIsLettersDigits").to_string(),
             );
         }
         if self.asset().parameter(name).is_some() {
-            return Err(format!("a parameter named `{name}` exists"));
+            return Err(t!(
+                "SkeletalEditor.AnimGraphModel.AParameterNamedNameExists",
+                name = name
+            )
+            .to_string());
         }
         let p = GraphParameter::new(name, ty);
         let id = p.id.clone();
-        self.doc.apply("Add parameter", |a| a.parameters.push(p));
+        self.doc
+            .apply(&t!("SkeletalEditor.AnimGraphModel.AddParameter"), |a| {
+                a.parameters.push(p)
+            });
         self.selection = AnimSelection::GraphParameter {
             name: name.to_string(),
         };
@@ -1084,46 +1221,52 @@ impl AnimGraphModel {
     pub fn rename_parameter(&mut self, old: &str, new: &str) -> Result<(), String> {
         let new = new.trim();
         if self.asset().parameter(old).is_none() {
-            return Err("no such parameter".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.NoSuchParameter").to_string());
         }
         if new != old && self.asset().parameter(new).is_some() {
-            return Err(format!("a parameter named `{new}` exists"));
+            return Err(t!(
+                "SkeletalEditor.AnimGraphModel.AParameterNamedNewExists",
+                new = new
+            )
+            .to_string());
         }
         if new.is_empty()
             || !new.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             || new.chars().next().is_some_and(|c| c.is_ascii_digit())
         {
             return Err(
-                "a parameter name is letters, digits and underscore, not starting with a digit"
-                    .into(),
+                t!("SkeletalEditor.AnimGraphModel.AParameterNameIsLettersDigits").to_string(),
             );
         }
         let (old, new) = (old.to_string(), new.to_string());
-        self.doc.apply("Rename parameter", |a| {
-            if let Some(p) = a.parameters.iter_mut().find(|p| p.name == old) {
-                p.name = new.clone();
-            }
-            let rename = |g: &mut GraphDescription| {
-                for n in g.nodes.values_mut() {
-                    let Some(def) = node_def(&n.node_type) else {
-                        continue;
-                    };
-                    for p in def
-                        .props
-                        .iter()
-                        .filter(|p| matches!(p.kind, PropKind::Parameter(_)))
-                    {
-                        if n.properties.get(p.name).and_then(Value::as_str) == Some(old.as_str()) {
-                            n.properties.insert(p.name.to_string(), json!(new));
+        self.doc
+            .apply(&t!("SkeletalEditor.AnimGraphModel.RenameParameter"), |a| {
+                if let Some(p) = a.parameters.iter_mut().find(|p| p.name == old) {
+                    p.name = new.clone();
+                }
+                let rename = |g: &mut GraphDescription| {
+                    for n in g.nodes.values_mut() {
+                        let Some(def) = node_def(&n.node_type) else {
+                            continue;
+                        };
+                        for p in def
+                            .props
+                            .iter()
+                            .filter(|p| matches!(p.kind, PropKind::Parameter(_)))
+                        {
+                            if n.properties.get(p.name).and_then(Value::as_str)
+                                == Some(old.as_str())
+                            {
+                                n.properties.insert(p.name.to_string(), json!(new));
+                            }
                         }
                     }
+                };
+                rename(&mut a.main);
+                for s in &mut a.subgraphs {
+                    rename(&mut s.graph);
                 }
-            };
-            rename(&mut a.main);
-            for s in &mut a.subgraphs {
-                rename(&mut s.graph);
-            }
-        });
+            });
         if matches!(&self.selection, AnimSelection::GraphParameter { name } if *name == old) {
             self.selection = AnimSelection::GraphParameter { name: new };
         }
@@ -1156,17 +1299,21 @@ impl AnimGraphModel {
     pub fn delete_parameter(&mut self, name: &str) -> Result<(), String> {
         let uses = self.parameter_uses(name);
         if !uses.is_empty() {
-            return Err(format!(
-                "`{name}` is used by {} node(s); change them first",
-                uses.len()
-            ));
+            return Err(t!(
+                "SkeletalEditor.AnimGraphModel.NameIsUsedByUsesNode",
+                name = name,
+                uses = uses.len()
+            )
+            .to_string());
         }
         let before = self.asset().parameters.len();
         let n = name.to_string();
         self.doc
-            .apply("Delete parameter", |a| a.parameters.retain(|p| p.name != n));
+            .apply(&t!("SkeletalEditor.AnimGraphModel.DeleteParameter"), |a| {
+                a.parameters.retain(|p| p.name != n)
+            });
         if before == self.asset().parameters.len() {
-            return Err("no such parameter".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.NoSuchParameter").to_string());
         }
         self.selection = AnimSelection::None;
         Ok(())
@@ -1174,50 +1321,68 @@ impl AnimGraphModel {
 
     pub fn set_parameter_range(&mut self, name: &str, range: [f32; 2]) -> Result<(), String> {
         if range[0] >= range[1] {
-            return Err("the range must end above where it starts".into());
+            return Err(t!("SkeletalEditor.AnimGraphModel.TheRangeMustEndAboveWhere").to_string());
         }
         let key = format!("prange:{name}");
-        self.doc.edit("Set parameter range", Some(&key), |a| {
-            if let Some(p) = a.parameters.iter_mut().find(|p| p.name == name) {
-                p.range = Some(range);
-            }
-            (true, ())
-        });
+        self.doc.edit(
+            &t!("SkeletalEditor.AnimGraphModel.SetParameterRange"),
+            Some(&key),
+            |a| {
+                if let Some(p) = a.parameters.iter_mut().find(|p| p.name == name) {
+                    p.range = Some(range);
+                }
+                (true, ())
+            },
+        );
         Ok(())
     }
 
     pub fn set_parameter_follows(&mut self, name: &str, follows: Option<Motion>) {
-        self.doc.apply("Set what fills a parameter", |a| {
-            if let Some(p) = a.parameters.iter_mut().find(|p| p.name == name) {
-                p.follows = follows;
-            }
-        });
+        self.doc.apply(
+            &t!("SkeletalEditor.AnimGraphModel.SetWhatFillsAParameter"),
+            |a| {
+                if let Some(p) = a.parameters.iter_mut().find(|p| p.name == name) {
+                    p.follows = follows;
+                }
+            },
+        );
     }
 
     pub fn set_parameter_note(&mut self, name: &str, note: &str) {
-        self.doc.apply("Describe parameter", |a| {
-            if let Some(p) = a.parameters.iter_mut().find(|p| p.name == name) {
-                p.description = note.trim().to_string();
-            }
-        });
+        self.doc.apply(
+            &t!("SkeletalEditor.AnimGraphModel.DescribeParameter"),
+            |a| {
+                if let Some(p) = a.parameters.iter_mut().find(|p| p.name == name) {
+                    p.description = note.trim().to_string();
+                }
+            },
+        );
     }
 
     pub fn set_parameter_default(&mut self, name: &str, value: Value) -> Result<(), String> {
-        let ty = self.asset().parameter(name).ok_or("no such parameter")?.ty;
+        let ty = self
+            .asset()
+            .parameter(name)
+            .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchParameter").to_string())?
+            .ty;
         if !ty.accepts(&value) {
-            return Err(format!(
-                "the default must be a {}",
-                ty.pin_type().type_name()
-            ));
+            return Err(t!(
+                "SkeletalEditor.AnimGraphModel.TheDefaultMustBeAType",
+                type_name = ty.pin_type().type_name()
+            )
+            .to_string());
         }
         let n = name.to_string();
-        self.doc
-            .edit("Set parameter default", Some(&format!("pdef:{n}")), |a| {
+        self.doc.edit(
+            &t!("SkeletalEditor.AnimGraphModel.SetParameterDefault"),
+            Some(&format!("pdef:{n}")),
+            |a| {
                 if let Some(p) = a.parameters.iter_mut().find(|p| p.name == n) {
                     p.default = value;
                 }
                 (true, ())
-            });
+            },
+        );
         Ok(())
     }
 
@@ -1226,24 +1391,35 @@ impl AnimGraphModel {
         if name.is_empty() {
             return false;
         }
-        self.doc.edit("Rename", Some("rename"), |a| {
-            let changed = a.name != name;
-            a.name = name;
-            (changed, changed)
-        })
+        self.doc.edit(
+            &t!("SkeletalEditor.AnimGraphModel.Rename"),
+            Some("rename"),
+            |a| {
+                let changed = a.name != name;
+                a.name = name;
+                (changed, changed)
+            },
+        )
     }
 
     pub fn move_node(&mut self, id: &str, x: f32, y: f32) -> bool {
         let id = id.to_string();
-        self.with_graph("Move node", Some(&format!("move:{id}")), |g, _| {
-            let n = g.nodes.get_mut(&id).ok_or("no such node")?;
-            if n.position.x == x && n.position.y == y {
-                return Err("unchanged".into());
-            }
-            n.position.x = x;
-            n.position.y = y;
-            Ok(())
-        })
+        self.with_graph(
+            &t!("SkeletalEditor.AnimGraphModel.MoveNode"),
+            Some(&format!("move:{id}")),
+            |g, _| {
+                let n = g
+                    .nodes
+                    .get_mut(&id)
+                    .ok_or(t!("SkeletalEditor.AnimGraphModel.NoSuchNode").to_string())?;
+                if n.position.x == x && n.position.y == y {
+                    return Err("unchanged".into());
+                }
+                n.position.x = x;
+                n.position.y = y;
+                Ok(())
+            },
+        )
         .is_ok()
     }
 
@@ -1277,13 +1453,17 @@ impl AnimGraphModel {
 
     pub fn disconnect(&mut self, connection: &str) -> bool {
         let id = connection.to_string();
-        self.with_graph("Disconnect", None, |g, _| {
-            if !g.connections.iter().any(|c| c.id == id) {
-                return Err("no such connection".into());
-            }
-            g.remove_connection(&id);
-            Ok(())
-        })
+        self.with_graph(
+            &t!("SkeletalEditor.AnimGraphModel.Disconnect"),
+            None,
+            |g, _| {
+                if !g.connections.iter().any(|c| c.id == id) {
+                    return Err(t!("SkeletalEditor.AnimGraphModel.NoSuchConnection").to_string());
+                }
+                g.remove_connection(&id);
+                Ok(())
+            },
+        )
         .is_ok()
     }
 

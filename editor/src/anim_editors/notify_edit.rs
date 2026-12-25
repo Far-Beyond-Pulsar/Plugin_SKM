@@ -7,6 +7,7 @@
 //! change is undoable. All times are seconds on the asset's own timeline and
 //! are clamped to `[0, limit]`, where `limit` is the clip or montage length.
 
+use rust_i18n::t;
 use skeletal_assets::diagnostics::Diagnostic;
 use skeletal_assets::notifies::{AnimationNotify, NotifyField, NotifyTarget, NotifyValue};
 use skeletal_assets::notify_schema::{
@@ -144,13 +145,13 @@ impl NotifyView<'_> {
 
     pub fn set_tick_interval(&mut self, id: &str, interval: Option<f32>) -> Result<bool, String> {
         if interval.is_some_and(|v| !v.is_finite() || v <= 0.0) {
-            return Err("tick interval must be positive".into());
+            return Err(t!("SkeletalEditor.NotifyEdit.TickIntervalMustBePositive").to_string());
         }
         let s = self
             .states
             .iter_mut()
             .find(|s| s.id == id)
-            .ok_or("no such notify state")?;
+            .ok_or(t!("SkeletalEditor.NotifyEdit.NoSuchNotifyState").to_string())?;
         let changed = s.tick_interval != interval;
         s.tick_interval = interval;
         Ok(changed)
@@ -160,7 +161,7 @@ impl NotifyView<'_> {
         if let NotifyTarget::ClassVariable(v) = &target {
             if !identifier_ok(v) {
                 return Err(
-                    "the target must name a class variable (letters, digits, underscore)".into(),
+                    t!("SkeletalEditor.NotifyEdit.TheTargetMustNameAClass").to_string(),
                 );
             }
         }
@@ -174,7 +175,7 @@ impl NotifyView<'_> {
             s.target = target;
             return Ok(changed);
         }
-        Err("no such notify".into())
+        Err(t!("SkeletalEditor.NotifyEdit.NoSuchNotify").to_string())
     }
 
     fn fields_mut(&mut self, id: &str) -> Option<&mut Vec<NotifyField>> {
@@ -214,11 +215,11 @@ impl NotifyView<'_> {
     pub fn set_field(&mut self, id: &str, name: &str, value: NotifyValue) -> Result<bool, String> {
         if !identifier_ok(name) {
             return Err(
-                "a field name is letters, digits and underscore, not starting with a digit".into(),
+                t!("SkeletalEditor.NotifyEdit.AFieldNameIsLettersDigits").to_string(),
             );
         }
         if matches!(value, NotifyValue::Float(v) if !v.is_finite()) {
-            return Err("numbers must be finite".into());
+            return Err(t!("SkeletalEditor.NotifyEdit.NumbersMustBeFinite").to_string());
         }
         let value = match self.schema_of(id) {
             Some(schema) => {
@@ -227,13 +228,27 @@ impl NotifyView<'_> {
                     .iter()
                     .find(|d| d.name == name)
                     .ok_or_else(|| {
-                        format!("`{name}` is not declared by schema `{}`", schema.name)
+                        t!(
+                            "SkeletalEditor.NotifyEdit.NameIsNotDeclaredBySchema",
+                            name = name,
+                            name2 = schema.name
+                        )
+                        .to_string()
                     })?;
-                coerce(&value, def.ty).ok_or_else(|| format!("`{name}` must be {:?}", def.ty))?
+                coerce(&value, def.ty).ok_or_else(|| {
+                    t!(
+                        "SkeletalEditor.NotifyEdit.NameMustBeTy",
+                        name = name,
+                        ty = format!("{:?}", def.ty)
+                    )
+                    .to_string()
+                })?
             }
             None => value,
         };
-        let fields = self.fields_mut(id).ok_or("no such notify")?;
+        let fields = self
+            .fields_mut(id)
+            .ok_or(t!("SkeletalEditor.NotifyEdit.NoSuchNotify").to_string())?;
         match fields.iter_mut().find(|f| f.name == name) {
             Some(f) => {
                 let changed = f.value != value;
@@ -270,7 +285,7 @@ impl NotifyView<'_> {
                     .iter()
                     .find(|s| s.id == sid)
                     .cloned()
-                    .ok_or("no such payload schema")?,
+                    .ok_or(t!("SkeletalEditor.NotifyEdit.NoSuchPayloadSchema").to_string())?,
             ),
             None => None,
         };
@@ -280,7 +295,7 @@ impl NotifyView<'_> {
             } else if let Some(s) = self.states.iter_mut().find(|s| s.id == id) {
                 (&mut s.schema, &mut s.fields)
             } else {
-                return Err("no such notify".into());
+                return Err(t!("SkeletalEditor.NotifyEdit.NoSuchNotify").to_string());
             };
         let new = schema.map(str::to_string);
         let mut changed = *target.0 != new;
@@ -306,10 +321,10 @@ impl NotifyView<'_> {
     pub fn add_schema(&mut self, name: &str) -> Result<String, String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("a schema needs a name".into());
+            return Err(t!("SkeletalEditor.NotifyEdit.ASchemaNeedsAName").to_string());
         }
         if self.schemas.iter().any(|s| s.name == name) {
-            return Err("a schema with that name exists".into());
+            return Err(t!("SkeletalEditor.NotifyEdit.ASchemaWithThatNameExists").to_string());
         }
         let schema = NotifyPayloadSchema::new(name);
         let id = schema.id.clone();
@@ -328,7 +343,7 @@ impl NotifyView<'_> {
             .schemas
             .iter_mut()
             .find(|s| s.id == schema_id)
-            .ok_or("no such payload schema")?;
+            .ok_or(t!("SkeletalEditor.NotifyEdit.NoSuchPayloadSchema").to_string())?;
         let mut candidate = schema.clone();
         candidate.fields.push(NotifyFieldDef {
             name: name.to_string(),
@@ -351,13 +366,13 @@ impl NotifyView<'_> {
             .schemas
             .iter_mut()
             .find(|s| s.id == schema_id)
-            .ok_or("no such payload schema")?;
+            .ok_or(t!("SkeletalEditor.NotifyEdit.NoSuchPayloadSchema").to_string())?;
         let mut candidate = schema.clone();
         let def = candidate
             .fields
             .iter_mut()
             .find(|f| f.name == field)
-            .ok_or("no such field")?;
+            .ok_or(t!("SkeletalEditor.NotifyEdit.NoSuchField").to_string())?;
         def.default = default;
         candidate.validate()?;
         let changed = *schema != candidate;
@@ -370,7 +385,7 @@ impl NotifyView<'_> {
             .schemas
             .iter_mut()
             .find(|s| s.id == schema_id)
-            .ok_or("no such payload schema")?;
+            .ok_or(t!("SkeletalEditor.NotifyEdit.NoSuchPayloadSchema").to_string())?;
         let before = schema.fields.len();
         schema.fields.retain(|f| f.name != field);
         Ok(before != schema.fields.len())
@@ -387,10 +402,15 @@ impl NotifyView<'_> {
                 out.push(
                     Diagnostic::error(
                         "notify.outside",
-                        format!("Notify `{}` is after the end ({limit:.3} s)", n.name),
+                        t!(
+                            "SkeletalEditor.NotifyEdit.NotifyNameIsAfterTheEnd",
+                            name = n.name,
+                            limit = format!("{:.3}", limit)
+                        )
+                        .to_string(),
                     )
                     .at(&n.id)
-                    .repair("Move it inside the timeline"),
+                    .repair(t!("SkeletalEditor.NotifyEdit.MoveItInsideTheTimeline").to_string()),
                 );
             }
             if let Err(message) = check_payload(self.schemas, &n.schema, &n.fields) {
@@ -402,10 +422,15 @@ impl NotifyView<'_> {
                 out.push(
                     Diagnostic::error(
                         "notify.state_outside",
-                        format!("State `{}` ends after the end ({limit:.3} s)", s.name),
+                        t!(
+                            "SkeletalEditor.NotifyEdit.StateNameEndsAfterTheEnd",
+                            name = s.name,
+                            limit = format!("{:.3}", limit)
+                        )
+                        .to_string(),
                     )
                     .at(&s.id)
-                    .repair("Trim the state"),
+                    .repair(t!("SkeletalEditor.NotifyEdit.TrimTheState").to_string()),
                 );
             }
             if let Err(message) = check_payload(self.schemas, &s.schema, &s.fields) {
@@ -418,11 +443,11 @@ impl NotifyView<'_> {
 
 fn payload_diagnostic(id: &str, message: String) -> Diagnostic {
     let repair = if message.contains("not declared") {
-        "Remove the undeclared fields"
+        t!("SkeletalEditor.NotifyEdit.RemoveTheUndeclaredFields").to_string()
     } else if message.contains("Required field") {
-        "Set the required field"
+        t!("SkeletalEditor.NotifyEdit.SetTheRequiredField").to_string()
     } else {
-        "Change the value to the declared type"
+        t!("SkeletalEditor.NotifyEdit.ChangeTheValueToTheDeclared").to_string()
     };
     Diagnostic::error("notify.payload", message)
         .at(id)

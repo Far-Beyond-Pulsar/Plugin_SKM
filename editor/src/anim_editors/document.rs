@@ -8,6 +8,7 @@
 //! save is refused with [`SaveOutcome::Conflict`] until the user reloads or
 //! explicitly overwrites. Saves go through the store's atomic write.
 
+use rust_i18n::t;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -148,7 +149,7 @@ impl<A: AnimAsset> AnimDocument<A> {
             existing.clone().unwrap_or_default()
         };
         let text = String::from_utf8(bytes.clone())
-            .map_err(|_| format!("{}: not UTF-8 text", path.display()))?;
+            .map_err(|_| t!("SkeletalEditor.Document.DisplayNotUTF8Text", display = path.display()).to_string())?;
         let (value, assigned) =
             A::parse_text(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut doc = Self {
@@ -437,8 +438,9 @@ impl<A: AnimAsset> AnimDocument<A> {
             .store
             .read(&self.path)
             .map_err(|e| e.to_string())?
-            .ok_or("the file no longer exists")?;
-        let text = String::from_utf8(bytes.clone()).map_err(|_| "not UTF-8 text".to_string())?;
+            .ok_or(t!("SkeletalEditor.Document.TheFileNoLongerExists").to_string())?;
+        let text = String::from_utf8(bytes.clone())
+            .map_err(|_| t!("SkeletalEditor.Document.NotUTF8Text").to_string())?;
         let (value, _) = A::parse_text(&text)?;
         self.value = value;
         self.gesture = None;
@@ -567,7 +569,7 @@ impl AnimAsset for SkeletonAsset {
         self.id.as_str().to_string()
     }
     fn asset_name(&self) -> String {
-        "Skeleton".into()
+        t!("SkeletalEditor.Document.Skeleton").to_string()
     }
     fn set_asset_name(&mut self, _: String) {}
     /// A mask is its name, as in the other editors that share the library.

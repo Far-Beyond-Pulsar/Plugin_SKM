@@ -3,6 +3,7 @@
 
 use editor_task_queue::{TaskDescription, TaskDuration};
 use gpui::{Context, Task};
+use rust_i18n::t;
 use ui_common::in_task::InTask as _;
 
 use crate::anim_editors::graph_preview::ProjectAssets;
@@ -24,9 +25,13 @@ pub fn with_read<E: 'static>(
         return None;
     };
     Some(cx.in_task(
-        TaskDescription::new("Read animation assets", "animation", TaskDuration::Short),
+        TaskDescription::new(
+            t!("SkeletalEditor.Reading.ReadAnimationAssets").to_string(),
+            "animation",
+            TaskDuration::Short,
+        ),
         move |ctx| {
-            ctx.set_phase("Reading");
+            ctx.set_phase(t!("SkeletalEditor.Reading.Reading").to_string());
             for (kind, id) in &wanted {
                 reader.read(kind, id);
             }
