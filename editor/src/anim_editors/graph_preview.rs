@@ -29,8 +29,8 @@ use skeletal_assets::pose_db::{self, PoseDbAsset};
 use skeletal_assets::retarget::RetargetProfileAsset;
 use skeletal_assets::runtime::anim_instance::{AnimInstance, TimeStep, UpdateMode};
 use skeletal_assets::runtime::graph::compile::{compile_graph, AssetSource};
-use skeletal_assets::runtime::graph::Value as RuntimeValue;
 use skeletal_assets::runtime::graph::machine::Live;
+use skeletal_assets::runtime::graph::Value as RuntimeValue;
 use skeletal_assets::runtime::pose::Pose;
 
 use super::refs::ProjectRefIndex;
@@ -195,10 +195,11 @@ impl GraphPreview {
             .as_ref()
             .map(|s| s.as_str().to_string())
             .ok_or_else(|| {
-                vec![
-                    Diagnostic::error("preview.no_skeleton", t!("SkeletalEditor.GraphPreview.TheGraphHasNoSkeleton").to_string())
-                        .repair(t!("SkeletalEditor.GraphPreview.PickTheGraphSSkeleton").to_string()),
-                ]
+                vec![Diagnostic::error(
+                    "preview.no_skeleton",
+                    t!("SkeletalEditor.GraphPreview.TheGraphHasNoSkeleton").to_string(),
+                )
+                .repair(t!("SkeletalEditor.GraphPreview.PickTheGraphSSkeleton").to_string())]
             })?;
         source.skeleton(&skeleton_id).ok_or_else(|| {
             vec![Diagnostic::error(
@@ -383,7 +384,10 @@ mod tests {
         preview.advance(0.1, false);
         preview.advance(0.1, true);
         assert!((preview.time - 0.2).abs() < 1e-5);
-        assert_eq!(preview.pose().bones.len(), source.skeleton.skeleton().bones.len());
+        assert_eq!(
+            preview.pose().bones.len(),
+            source.skeleton.skeleton().bones.len()
+        );
     }
 
     #[test]

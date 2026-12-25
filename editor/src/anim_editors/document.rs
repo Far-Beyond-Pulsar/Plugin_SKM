@@ -148,8 +148,13 @@ impl<A: AnimAsset> AnimDocument<A> {
         } else {
             existing.clone().unwrap_or_default()
         };
-        let text = String::from_utf8(bytes.clone())
-            .map_err(|_| t!("SkeletalEditor.Document.DisplayNotUTF8Text", display = path.display()).to_string())?;
+        let text = String::from_utf8(bytes.clone()).map_err(|_| {
+            t!(
+                "SkeletalEditor.Document.DisplayNotUTF8Text",
+                display = path.display()
+            )
+            .to_string()
+        })?;
         let (value, assigned) =
             A::parse_text(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut doc = Self {
@@ -543,7 +548,11 @@ impl AnimAsset for AnimSeqAsset {
     fn shared_json(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap_or_default();
         let tracks = value.get_mut("tracks").and_then(|t| t.as_array_mut());
-        for track in tracks.into_iter().flatten().filter_map(|t| t.as_object_mut()) {
+        for track in tracks
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_object_mut())
+        {
             let bone = track.get("bone_id").cloned().unwrap_or_default();
             track.insert("id".into(), bone);
             let keys = track.get_mut("keyframes").and_then(|k| k.as_array_mut());
@@ -576,7 +585,11 @@ impl AnimAsset for SkeletonAsset {
     fn shared_json(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap_or_default();
         let masks = value.get_mut("masks").and_then(|m| m.as_array_mut());
-        for mask in masks.into_iter().flatten().filter_map(|m| m.as_object_mut()) {
+        for mask in masks
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_object_mut())
+        {
             let name = mask.get("name").cloned().unwrap_or_default();
             mask.insert("id".into(), name);
         }

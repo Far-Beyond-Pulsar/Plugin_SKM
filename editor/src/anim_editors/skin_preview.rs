@@ -331,7 +331,10 @@ impl MontagePreview {
         self.handle = fresh.play_montage(self.montage.clone(), 1.0, None).ok();
         if let Some(handle) = self.handle {
             let set = &mut fresh.montages;
-            set.update(time.min(self.montage.blend_in.duration).min(self.length * 0.99));
+            set.update(
+                time.min(self.montage.blend_in.duration)
+                    .min(self.length * 0.99),
+            );
             match self.leaves().filter(|leave| time > *leave) {
                 Some(leave) => {
                     // One small step makes it notice the end, the next blends.

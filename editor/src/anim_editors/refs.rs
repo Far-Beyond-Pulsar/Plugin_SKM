@@ -114,8 +114,7 @@ pub enum RefStatus {
     },
 }
 
-impl RefStatus {
-}
+impl RefStatus {}
 
 /// Picker entries of `kind` for an owner on `skeleton`, incompatible ones kept
 /// and flagged so the user can see why they are unavailable.
