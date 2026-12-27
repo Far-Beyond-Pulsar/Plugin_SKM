@@ -23,11 +23,14 @@ use pulsar_reflection::{
 use ui_common::asset_ref_editor::{asset_ref_editor, no_details};
 
 /// The Skeleton a mesh file is bound to: its file name when the project index
-/// resolves it, a note when the mesh has none or the skeleton is missing.
+/// resolves it, a note when the mesh has none or the skeleton is missing. Runs
+/// in the editor task the reference editor reads details in, and reads only
+/// the mesh's header.
 fn describe_mesh(mesh_path: &Path, root: &Path) -> Vec<(&'static str, String)> {
-    let text = match skeletal_assets::skmesh::load_skmesh_asset(mesh_path) {
+    let header = skeletal_assets::skmesh::SkeletalMeshAsset::peek_header_at(mesh_path);
+    let text = match header {
         Err(_) => "mesh unreadable".to_owned(),
-        Ok(mesh) => match mesh.skeleton {
+        Ok((_, skeleton)) => match skeleton {
             None => "none: pick one in the mesh editor".to_owned(),
             Some(id) => engine_fs::open_project_file_index(root)
                 .ok()
@@ -76,5 +79,32 @@ pulsar_reflection::inventory::submit! {
         fn_ptr: pulsar_reflection::erase_property_editor_fn_ptr(
             animation_graph_editor as PropertyEditorFactory
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::describe_mesh;
+
+    #[test]
+    fn the_skeleton_row_reads_only_the_mesh_header() {
+        let header = br#"{"id":"7c1d9e42-3a5b-4f60-9b8e-1d2c3e4f5a6b","skeleton":null,"joints":[],"material_slots":[],"lods":[]}"#;
+        let mut bytes = b"PSKM".to_vec();
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(header);
+        // Geometry nobody should read: a whole load rejects it.
+        bytes.extend_from_slice(&[0; 7]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("body.skmesh");
+        std::fs::write(&path, bytes).unwrap();
+
+        assert_eq!(
+            describe_mesh(&path, dir.path()),
+            [(
+                "Skeleton (from mesh)",
+                "none: pick one in the mesh editor".to_owned()
+            )]
+        );
     }
 }
