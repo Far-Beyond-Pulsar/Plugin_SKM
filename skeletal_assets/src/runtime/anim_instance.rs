@@ -557,7 +557,7 @@ impl AnimInstance {
         if self.graph.is_none() || total <= 0.0 {
             return None;
         }
-        let mut hash = std::hash::DefaultHasher::new();
+        let mut hash = rustc_hash::FxHasher::default();
         step.to_bits().hash(&mut hash);
         for (i, span) in spans.iter().enumerate() {
             let share = (span.weight / total * SHARES).round() as u32;

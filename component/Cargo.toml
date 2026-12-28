@@ -34,6 +34,9 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 profiling = { workspace = true }
 rayon = "1"
+# Keys of the poses a crowd shares.
+rustc-hash = "2"
+smallvec = { workspace = true }
 glam = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]

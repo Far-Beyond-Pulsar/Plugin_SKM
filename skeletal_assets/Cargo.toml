@@ -19,6 +19,8 @@ graphy-blueprint = { workspace = true }
 glam       = { workspace = true }
 base64     = { workspace = true }
 smallvec   = { workspace = true }
+# What a crowd's poses are made of, told apart by a number some thousand times a frame.
+rustc-hash = "2"
 
 [dev-dependencies]
 tempfile = { workspace = true }

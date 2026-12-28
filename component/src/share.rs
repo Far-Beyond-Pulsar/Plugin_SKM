@@ -23,12 +23,12 @@
 //! per state; games with crowds of thousands bake their clips to textures.
 //! Here nothing is authored or baked, and any graph works.
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use helio_component::skinning::SharedPose;
+use rustc_hash::{FxHashMap, FxHasher};
 use skeletal_assets::runtime::clip::CompiledClip;
 use skeletal_assets::runtime::graph::CompiledGraph;
 
@@ -73,10 +73,22 @@ pub(super) struct Share {
     waits: bool,
 }
 
+impl Share {
+    fn takes_turns(&self) -> bool {
+        self.waits && self.shown.is_some()
+    }
+
+    /// Whether the clocks are left where they are in a phase of `seconds`, by
+    /// what the last one said.
+    pub(super) fn waits_through(&self, seconds: f32, rate: f32) -> bool {
+        self.takes_turns() && self.due - seconds * rate > seconds * 0.5
+    }
+}
+
 /// The poses a world's characters share.
 #[derive(Default)]
 pub(crate) struct SharedPoses {
-    poses: RwLock<HashMap<u64, Kept>>,
+    poses: RwLock<FxHashMap<u64, Kept>>,
     phase: AtomicU64,
 }
 
@@ -175,8 +187,7 @@ impl AnimationComponent {
         let share = &mut self.anim.share;
         share.waited += seconds;
         share.due -= seconds * self.playback_rate.abs();
-        let waits = share.waits && share.shown.is_some();
-        let Some(step) = share.step.filter(|_| waits) else {
+        let Some(step) = share.step.filter(|_| share.takes_turns()) else {
             // Those that begin together take turns from the first pose on.
             let step = share.step.unwrap_or(STEP);
             share.due = (self.anim.turn as f32 * 0.618_034).fract() * step;
@@ -239,7 +250,7 @@ impl AnimationComponent {
 
     fn shared_key(&self, step: f32) -> Option<u64> {
         let look = self.anim.instance.as_ref()?.look(step)?;
-        let mut key = std::hash::DefaultHasher::new();
+        let mut key = FxHasher::default();
         look.hash(&mut key);
         super::ptr_of(&self.loaded_skeleton).hash(&mut key);
         super::ptr_of(&self.loaded_graph).hash(&mut key);

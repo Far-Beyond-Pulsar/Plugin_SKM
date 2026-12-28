@@ -29,6 +29,7 @@ use pulsar_scenedb::{Entity, World};
 use rayon::prelude::*;
 use skeletal_assets::notifies::{AnimationNotify, NotifyField, NotifyTarget, NotifyValue};
 use skeletal_assets::runtime::trajectory::Stand;
+use smallvec::SmallVec;
 
 pub(super) fn load_sequence_for_events(path: &std::path::Path) -> Result<AnimSeqAsset, String> {
     let text = skeletal_assets::assets::read_text(path).map_err(|e| e.to_string())?;
@@ -950,7 +951,7 @@ pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
         let world: &World = world;
         players
             .into_par_iter()
-            .map(|(instance, known)| prepare(world, meshes, instance, known))
+            .map(|(instance, known)| prepare(world, meshes, instance, known, delta_seconds))
             .collect()
     };
     for prepared in &prepared {
@@ -1042,12 +1043,14 @@ fn move_owners(world: &World, prepared: &[Prepared], stepped: &[Stepped]) {
         .for_each(moves);
 }
 
-/// Read what animator `instance` drives, its last answer being `known`.
+/// Read what animator `instance` drives, its last answer being `known`, for a
+/// phase of `seconds`.
 fn prepare(
     world: &World,
     meshes: Option<&SkinnedMeshAccess>,
     instance: Entity,
     known: Option<Arc<Driven>>,
+    seconds: f32,
 ) -> Prepared {
     let link = world
         .get::<pulsar_world_registry::pulsar_scene_model::ComponentOwner>(instance)
@@ -1058,29 +1061,30 @@ fn prepare(
         (Some(access), _) => Arc::new(Driven::find(world, access, instance)),
         (None, _) => Arc::default(),
     };
+    let player = world.get::<AnimationComponent>(instance);
     // follow the mesh it drives; with none (or no meshes) it keeps what
     // it plays on
-    let binding = meshes
-        .zip(driven.set.leader)
-        .zip(world.get::<AnimationComponent>(instance))
-        .and_then(|((access, leader), player)| {
-            let followed = player.anim.driven.as_ref();
-            if followed.is_some_and(|before| Arc::ptr_eq(before, &driven)) {
-                return None;
-            }
-            let binding = (access.binding)(world, leader)?;
-            let skeleton = player.skeleton.as_ref().map(|s| s.as_str());
-            (player.mesh != binding.mesh || skeleton != binding.skeleton.as_deref())
-                .then_some(binding)
-        });
+    let binding =
+        meshes
+            .zip(driven.set.leader)
+            .zip(player)
+            .and_then(|((access, leader), player)| {
+                let followed = player.anim.driven.as_ref();
+                if followed.is_some_and(|before| Arc::ptr_eq(before, &driven)) {
+                    return None;
+                }
+                let binding = (access.binding)(world, leader)?;
+                let skeleton = player.skeleton.as_ref().map(|s| s.as_str());
+                (player.mesh != binding.mesh || skeleton != binding.skeleton.as_deref())
+                    .then_some(binding)
+            });
     let span = meshes.and_then(|access| {
         let spans = driven.set.meshes.iter();
         spans
             .filter_map(|mesh| (access.span)(world, *mesh))
             .reduce(f32::max)
     });
-    let player = world.get::<AnimationComponent>(instance);
-    let follows = live && player.is_some_and(|player| player.follows_motion());
+    let follows = live && player.is_some_and(|player| player.asks_where_it_is(seconds));
     let stand = link
         .filter(|_| follows)
         .and_then(|(_, owner)| course::stand(world, owner));
@@ -1105,19 +1109,20 @@ impl AnimationComponent {
         shared: &SharedPoses,
         seconds: f32,
     ) -> Stepped {
-        self.anim.driven = Some(prepared.driven.clone());
         self.anim.turn = turn;
         if !prepared.live && self.anim.started {
             self.animation_phase_stopped();
         }
-        self.note_driven_meshes(&prepared.driven.set.meshes);
+        let before = self.anim.driven.as_ref();
+        if before.is_none_or(|before| !Arc::ptr_eq(before, &prepared.driven)) {
+            self.anim.driven = Some(prepared.driven.clone());
+            self.note_driven_meshes(&prepared.driven.set.meshes);
+        }
         let mut moved = None;
         if prepared.live {
             self.plan_share(prepared.span, threshold);
             if let Some(seconds) = self.clocks_due(seconds) {
-                if let Some(stand) = prepared.stand {
-                    self.follow_motion(stand, seconds);
-                }
+                self.follow_motion(prepared.stand, seconds);
                 // a failed suffix is retried in the next AfterScripts publication phase.
                 self.animation_phase_step(seconds);
                 self.find_shared(shared);
@@ -1139,9 +1144,9 @@ pub(crate) struct Driven {
     set: DrivenMeshes,
     owner: Option<Entity>,
     /// The components of its owner.
-    attached: Vec<Entity>,
+    attached: SmallVec<[Entity; 4]>,
     /// Its owner's skinned meshes and what each is bound to.
-    bound: Vec<(Entity, Option<u64>)>,
+    bound: SmallVec<[(Entity, Option<u64>); 1]>,
 }
 
 impl Driven {
@@ -1149,6 +1154,7 @@ impl Driven {
         use pulsar_world_registry::pulsar_scene_model::attachments;
         let owner = attachments::owner_of(world, instance);
         let attached = owner.map_or_else(Vec::new, |owner| attachments::instances(world, owner));
+        let attached = SmallVec::from_vec(attached);
         let bound = attached
             .iter()
             .map(|mesh| (*mesh, (access.bound)(world, *mesh)))
@@ -1170,7 +1176,7 @@ impl Driven {
         };
         world
             .get::<ComponentAttachments>(owner)
-            .is_some_and(|list| list.0 == self.attached)
+            .is_some_and(|list| list.0[..] == self.attached[..])
             && self
                 .bound
                 .iter()
@@ -1184,7 +1190,7 @@ struct DrivenMeshes {
     /// The mesh whose skeleton the animator plays on.
     leader: Option<Entity>,
     /// Every mesh that shows the animator's pose (the leader included).
-    meshes: Vec<Entity>,
+    meshes: SmallVec<[Entity; 1]>,
     /// Its object has other animators too.
     together: bool,
 }
@@ -1241,7 +1247,7 @@ fn driven_meshes(
         return match (access.instance)(world, instance, 0) {
             Some(mesh) => DrivenMeshes {
                 leader: Some(mesh),
-                meshes: vec![mesh],
+                meshes: SmallVec::from_buf([mesh]),
                 together: false,
             },
             None => DrivenMeshes::default(),
