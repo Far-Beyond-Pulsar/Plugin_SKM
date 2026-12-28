@@ -34,6 +34,7 @@ use ui::dock::PanelView;
 
 mod anim_editors;
 mod asset_ref_editors;
+mod cook;
 mod core;
 mod rendering;
 pub mod settings;
@@ -198,7 +199,7 @@ impl EditorPlugin for SkeletalAnimationPlugin {
                 default_content: json!(""),
                 categories: vec!["Animation".to_string()],
                 creation_directory: None,
-                cook: plugin_editor_api::file_types::copy_file_for_cook,
+                cook: cook::skeletal_mesh,
             },
             FileTypeDefinition {
                 id: FileTypeId::new(LEGACY_FILE_TYPE),
