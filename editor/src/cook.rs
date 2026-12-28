@@ -38,12 +38,18 @@ mod tests {
         };
         let shipped = || {
             let files = skeletal_mesh(&context).unwrap().files;
-            files.into_iter().map(|file| (file.path, file.bytes)).collect::<Vec<_>>()
+            files
+                .into_iter()
+                .map(|file| (file.path, file.bytes))
+                .collect::<Vec<_>>()
         };
         let mesh = ("assets/characters/hero.skmesh".into(), b"mesh".to_vec());
         assert_eq!(shipped(), [mesh.clone()]);
         std::fs::write(project.path().join("hero.skmesh.vgeo"), b"clusters").unwrap();
-        let clusters = ("assets/characters/hero.skmesh.vgeo".into(), b"clusters".to_vec());
+        let clusters = (
+            "assets/characters/hero.skmesh.vgeo".into(),
+            b"clusters".to_vec(),
+        );
         assert_eq!(shipped(), [mesh, clusters]);
     }
 }
