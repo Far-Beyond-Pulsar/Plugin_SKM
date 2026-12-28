@@ -133,6 +133,8 @@ pub(crate) struct AnimRuntime {
     pub(crate) driven: Option<Arc<notifies::Driven>>,
     /// How it shows one pose with others.
     share: share::Share,
+    /// Seconds its clocks moved by since how its character moves was measured.
+    unmeasured: f32,
 }
 
 impl Clone for AnimRuntime {
@@ -506,14 +508,23 @@ impl AnimationComponent {
         instance.is_some_and(|instance| instance.follows_motion())
     }
 
-    /// Its character stands here, `seconds` after it was last said.
+    /// Whether a phase of `seconds` is to say where its character stands: its
+    /// graph follows how that moves, and its clocks may be due.
+    pub(crate) fn asks_where_it_is(&self, seconds: f32) -> bool {
+        let rate = self.playback_rate.abs();
+        self.follows_motion() && !self.anim.share.waits_through(seconds, rate)
+    }
+
+    /// Its clocks move by `seconds`, and its character stands here. `None`:
+    /// nobody looked, and the next one who does measures over these too.
     pub(crate) fn follow_motion(
         &mut self,
-        stand: skeletal_assets::runtime::trajectory::Stand,
+        stand: Option<skeletal_assets::runtime::trajectory::Stand>,
         seconds: f32,
     ) {
-        if let Some(instance) = self.anim.instance.as_mut() {
-            instance.follow_motion(stand, seconds);
+        self.anim.unmeasured += seconds;
+        if let (Some(instance), Some(stand)) = (self.anim.instance.as_mut(), stand) {
+            instance.follow_motion(stand, std::mem::take(&mut self.anim.unmeasured));
         }
     }
 

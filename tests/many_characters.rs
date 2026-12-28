@@ -184,6 +184,46 @@ fn one_that_comes_closer_is_where_it_would_have_been() {
     }
 }
 
+/// Everyone walks along x at 1.2 m/s: where they are in `frame`, of 60 a second.
+fn walk(w: &mut World, frame: u16) {
+    let movers: Vec<Entity> = w.query::<&Parent>().map(|(_, p)| p.0).collect();
+    for mover in movers {
+        let mut at = w.get_mut::<Transform>(mover).unwrap();
+        at.get_mut().position[0] = f64::from(frame) * 0.02;
+    }
+}
+
+/// The parameter of its graph that follows how fast it moves, cm/s.
+fn speed_of(w: &World, instance: Entity) -> f32 {
+    let player = animator(w, instance).animation().unwrap();
+    match player.parameter("Speed") {
+        Some(Value::Float(speed)) => *speed,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Where one stands is looked at once a pose, and over all the time since.
+#[test]
+fn far_ones_know_how_fast_they_walk_also_as_they_come_near() {
+    let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
+    let project = open_project_of(BONES);
+    let (game, animators) = crowd(&project, 40);
+    game.with(|w| {
+        // Far away, then near, then far again.
+        for (frames, span) in [(0..90, 0.01), (90..120, 0.5), (120..150, 0.03)] {
+            drawn_as(w, span);
+            for frame in frames {
+                walk(w, frame);
+                run_animation_phase(w, 1.0 / 60.0);
+                for animator in animators.iter().filter(|_| frame > 80) {
+                    let speed = speed_of(w, *animator);
+                    assert!((speed - 120.0).abs() < 1.0, "{speed} in frame {frame}");
+                }
+            }
+        }
+    });
+}
+
 #[test]
 fn far_ones_move_their_clocks_once_a_pose_in_turn() {
     let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
@@ -231,11 +271,7 @@ fn the_cost_of_a_crowd() {
         let mut took: Vec<f32> = (0..180)
             .map(|frame| {
                 game.with(|w| {
-                    let movers: Vec<Entity> = w.query::<&Parent>().map(|(_, p)| p.0).collect();
-                    for mover in movers {
-                        let mut at = w.get_mut::<Transform>(mover).unwrap();
-                        at.get_mut().position[0] = f64::from(frame) * 0.02;
-                    }
+                    walk(w, frame);
                     let started = std::time::Instant::now();
                     run_animation_phase(w, 1.0 / 60.0);
                     started.elapsed().as_secs_f32() * 1e3
@@ -244,13 +280,7 @@ fn the_cost_of_a_crowd() {
             .skip(120)
             .collect();
         took.sort_by(f32::total_cmp);
-        game.with(|w| {
-            let instance = animator(w, animators[0]).animation().unwrap();
-            match instance.parameter("Speed") {
-                Some(Value::Float(speed)) => assert!((speed - 120.0).abs() < 1.0, "{speed}"),
-                other => panic!("{other:?}"),
-            }
-        });
+        game.with(|w| assert!((speed_of(w, animators[0]) - 120.0).abs() < 1.0));
         println!(
             "{count} characters, {}: {:.2} ms median, {:.2} ms at most",
             span.map_or("each its own".into(), |s| format!("{s} of the view large")),
