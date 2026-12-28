@@ -185,7 +185,9 @@ impl AnimationComponent {
         if share.due > seconds * 0.5 {
             return None;
         }
-        share.due = step;
+        // What it is late or early by counts for the next: so those that take
+        // turns stay spread over the phases, as many in each.
+        share.due = (share.due + step).max(0.0);
         Some(std::mem::take(&mut share.waited))
     }
 

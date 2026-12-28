@@ -206,7 +206,7 @@ fn far_ones_move_their_clocks_once_a_pose_in_turn() {
             let after = clocks(w);
             let moved = before.iter().zip(&after).filter(|(a, b)| a.0 != b.0);
             let moved = moved.count();
-            assert!((30..=150).contains(&moved), "{moved} moved in one phase");
+            assert!((60..=90).contains(&moved), "{moved} moved in one phase");
             assert!(after.iter().all(|a| (a.1 - 4.0 / 60.0).abs() < 1e-4));
         }
         // A frame longer than that moves them all.
