@@ -73,13 +73,14 @@ fn x(palette: &Palette) -> f32 {
 }
 
 /// Frames until every animator has followed the skeleton of the mesh it drives,
-/// loaded it and drawn a pose.
+/// loaded it and its clip, and moved: it draws the rest pose until the clip is
+/// there.
 fn settle(game: &mut Game, animators: &[Entity]) {
     let animators = animators.to_vec();
-    game.tick_until("the animators draw a pose", move |w| {
+    game.tick_until("the animation moves the skeletons", move |w| {
         animators.iter().all(|a| {
             w.get::<AnimationComponent>(*a)
-                .is_some_and(|a| a.bone_world_pose.len() == 3)
+                .is_some_and(|a| a.bone_world_pose.len() == 3 && a.bone_world_pose[1][3][0] > 0.0)
         })
     });
 }
