@@ -53,6 +53,8 @@ use std::collections::HashMap;
 
 use crate::anim_source::ProjectAnimSource;
 
+#[path = "rig.rs"]
+mod rig;
 #[path = "share.rs"]
 mod share;
 pub(crate) use share::SharedPoses;
@@ -112,6 +114,8 @@ fn ptr_of<T>(value: &Option<Arc<T>>) -> usize {
 pub(crate) struct AnimRuntime {
     instance: Option<AnimInstance>,
     skeleton: Option<Arc<RuntimeSkeleton>>,
+    /// The ids of its bones.
+    bones: Arc<[String]>,
     skeleton_source: usize,
     key: Option<RuntimeKey>,
     /// Its place among the world's animators, see `AnimInstance::set_search_turn`.
@@ -352,11 +356,11 @@ pub struct AnimationComponent {
     /// Its own pose, which stays behind while it shows one with others:
     /// [`Self::animated_pose`] is the one shown.
     #[serde(skip)]
-    pub bone_world_pose: Vec<[[f32; 4]; 4]>,
+    pub bone_world_pose: Arc<[[[f32; 4]; 4]]>,
     /// The pose shown on the mesh: the animation's, with the bones physics
     /// owns and the physics blend applied. Ordered like [`Self::bone_ids`].
     #[serde(skip)]
-    pub drawn_pose: Vec<[[f32; 4]; 4]>,
+    pub drawn_pose: Arc<[[[f32; 4]; 4]]>,
     /// The skeleton's bone ids, in pose order (shared with the mesh).
     #[serde(skip)]
     pub bone_ids: Arc<[String]>,
@@ -458,10 +462,10 @@ impl AnimationComponent {
             return None;
         }
         self.shown_generation = self.pose_generation;
-        Some((self.bone_ids.clone(), self.drawn_pose.clone()))
+        Some((self.bone_ids.clone(), self.drawn_pose.to_vec()))
     }
 
-    fn set_drawn_pose(&mut self, pose: Vec<[[f32; 4]; 4]>) {
+    fn set_drawn_pose(&mut self, pose: Arc<[[[f32; 4]; 4]]>) {
         if pose != self.drawn_pose || self.pose_generation == 0 {
             self.drawn_pose = pose;
             self.pose_generation += 1;
@@ -469,8 +473,8 @@ impl AnimationComponent {
     }
 
     fn clear_pose(&mut self) {
-        self.bone_world_pose.clear();
-        self.set_drawn_pose(Vec::new());
+        self.bone_world_pose = Arc::default();
+        self.set_drawn_pose(Arc::default());
     }
 
     /// Advance the animation by `delta_seconds` and refresh the pose and palette.
@@ -611,18 +615,9 @@ impl AnimationComponent {
         // the runtime skeleton: the mesh's, or an empty one so an animation can
         // still run its clock (and notifies) before a mesh has loaded
         if self.anim.skeleton.is_none() || self.anim.skeleton_source != key.skeleton {
-            let built = self.loaded_skeleton.as_ref().and_then(|asset| {
-                RuntimeSkeleton::new(asset.id.as_str(), &asset.skeleton())
-                    .map_err(
-                        |error| tracing::warn!(%error, "the skeleton cannot be used for animation"),
-                    )
-                    .ok()
-            });
-            let empty = || {
-                RuntimeSkeleton::new("", &skeletal_assets::skeleton::Skeleton::default())
-                    .expect("empty skeleton")
-            };
-            self.anim.skeleton = Some(Arc::new(built.unwrap_or_else(empty)));
+            let (skeleton, bones) = rig::of(self.loaded_skeleton.as_ref());
+            self.anim.skeleton = Some(skeleton);
+            self.anim.bones = bones;
             self.anim.skeleton_source = key.skeleton;
             self.anim.montages.clear();
         }
@@ -734,10 +729,14 @@ impl AnimationComponent {
         let Some(runtime) = &self.anim.skeleton else {
             return;
         };
-        let mesh_space = runtime.to_mesh_space(&pose.bones);
         // what physics reads is the animation's own pose; bones physics owns replace
         // theirs only in what is drawn
-        self.bone_world_pose = mesh_space.iter().map(|m| m.to_cols_array_2d()).collect();
+        self.bone_world_pose = runtime.to_shown_pose(&pose.bones);
+        if !held {
+            self.set_drawn_pose(self.bone_world_pose.clone());
+            return;
+        }
+        let mesh_space = runtime.to_mesh_space(&pose.bones);
         let drawn = if self.physics_bone_overrides.is_empty() {
             mesh_space
         } else {
@@ -765,10 +764,8 @@ impl AnimationComponent {
 
     /// Bring [`Self::bone_ids`] in line with the skeleton it plays on.
     fn name_bones(&mut self) {
-        if let Some(runtime) = &self.anim.skeleton
-            && !self.bone_ids.iter().eq(runtime.ids.iter())
-        {
-            self.bone_ids = runtime.ids.iter().cloned().collect();
+        if !Arc::ptr_eq(&self.bone_ids, &self.anim.bones) {
+            self.bone_ids = self.anim.bones.clone();
         }
     }
 

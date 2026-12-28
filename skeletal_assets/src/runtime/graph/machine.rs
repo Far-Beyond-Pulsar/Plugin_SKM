@@ -420,16 +420,15 @@ impl MachineState {
         machine: &Machine,
         env: &mut Env,
         skel: &Arc<RuntimeSkeleton>,
-    ) -> Pose {
+    ) -> Arc<Pose> {
         let mut poses: Vec<(Arc<Pose>, f32)> = Vec::new();
         for (slot, weight) in self.weights.clone() {
             if let Some(inst) = self.insts[slot].as_mut() {
                 poses.push((inst.graph.evaluate(env), weight));
             }
         }
-        let refs: Vec<(&Pose, f32)> = poses.iter().map(|(p, w)| (&**p, *w)).collect();
         let _ = machine;
-        blend_weighted(&refs).unwrap_or_else(|| skel.bind_pose())
+        blend_weighted(poses).unwrap_or_else(|| Arc::new(skel.bind_pose()))
     }
 
     pub fn apply_sync(

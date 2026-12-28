@@ -892,6 +892,11 @@ impl MontageSet {
         })
     }
 
+    /// Whether some instance shows on this slot at all.
+    pub fn plays_in_slot(&self, slot: &str, group: &str) -> bool {
+        !self.for_slot(slot, group).is_empty()
+    }
+
     /// Overlay every instance on `(slot, group)` onto `base`.
     pub fn apply_to_slot(
         &self,
