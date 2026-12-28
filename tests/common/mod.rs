@@ -43,12 +43,16 @@ fn slide(bone: &str, to: [f32; 3], duration: f32) -> BoneTrack {
         translation: AssetVec3::new(p[0], p[1], p[2]),
         ..AssetTransform::IDENTITY
     };
+    let frames = (duration * 30.0) as usize;
     BoneTrack {
         bone_id: bone.into(),
-        keyframes: vec![
-            Keyframe::linear(0.0, at([0.0; 3])),
-            Keyframe::linear(duration, at(to)),
-        ],
+        // A key a frame, as recorded clips have.
+        keyframes: (0..=frames)
+            .map(|frame| {
+                let done = frame as f32 / frames as f32;
+                Keyframe::linear(done * duration, at(to.map(|to| to * done)))
+            })
+            .collect(),
     }
 }
 
@@ -64,7 +68,11 @@ pub fn sequence_text(skeleton: &SkeletonAsset, id: Option<&str>, x: f32) -> (Str
                 .bones
                 .iter()
                 .enumerate()
-                .map(|(i, bone)| slide(&bone.id, [if i == 1 { x } else { 0.0 }, 0.0, 0.0], 2.0))
+                .map(|(i, bone)| {
+                    // Those past the three most tests look at sway.
+                    let y = if i > 2 { 0.01 } else { 0.0 };
+                    slide(&bone.id, [if i == 1 { x } else { 0.0 }, y, 0.0], 2.0)
+                })
                 .collect(),
         },
     );

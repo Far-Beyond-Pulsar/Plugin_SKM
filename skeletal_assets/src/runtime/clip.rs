@@ -5,27 +5,13 @@
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
-use crate::animation::{
-    cubic_quaternion, hermite, normalize_quaternion, quaternion_from_euler, KeyInterpolation,
-};
+use crate::animation::{normalize_quaternion, quaternion_from_euler, KeyInterpolation};
 use crate::assets::AnimSeqAsset;
 use crate::curves::{AnimationCurve, CurveValue};
 use crate::root_motion::RootMotionSettings;
 
-use super::pose::{slerp_short, BoneTransform, Curves, Pose, RootMotion, RuntimeSkeleton};
-
-#[derive(Clone, Debug)]
-struct Key {
-    time: f32,
-    value: BoneTransform,
-    translation: KeyInterpolation,
-    rotation: KeyInterpolation,
-    scale: KeyInterpolation,
-    in_tangent: crate::animation::KeyframeTangent,
-    out_tangent: crate::animation::KeyframeTangent,
-    // Raw polynomial components, which need not be a unit quaternion.
-    quaternion: Option<Vec4>,
-}
+use super::pose::{BoneTransform, Curves, Pose, RootMotion, RuntimeSkeleton};
+use super::tracks::{Key, Tracks};
 
 #[derive(Clone, Debug)]
 pub struct CompiledClip {
@@ -33,7 +19,7 @@ pub struct CompiledClip {
     pub name: String,
     pub duration: f32,
     pub fps: f32,
-    tracks: Vec<Option<Vec<Key>>>,
+    tracks: Tracks,
     curves: Vec<AnimationCurve>,
     pub root_motion: RootMotionSettings,
     root_bone: Option<usize>,
@@ -53,7 +39,7 @@ impl CompiledClip {
             name: id.to_string(),
             duration: duration.max(0.0),
             fps: 30.0,
-            tracks: Vec::new(),
+            tracks: Tracks::default(),
             curves: Vec::new(),
             root_motion: RootMotionSettings::default(),
             root_bone: None,
@@ -63,7 +49,7 @@ impl CompiledClip {
     }
 
     pub fn compile(asset: &AnimSeqAsset, skel: &RuntimeSkeleton) -> Self {
-        let mut tracks: Vec<Option<Vec<Key>>> = vec![None; skel.len()];
+        let mut tracks: Vec<Vec<Key>> = vec![Vec::new(); skel.len()];
         let mut orphan_tracks = Vec::new();
         for track in &asset.clip.tracks {
             let Some(bone) = skel.bone(&track.bone_id) else {
@@ -110,7 +96,7 @@ impl CompiledClip {
                 })
                 .collect();
             keys.sort_by(|a, b| a.time.total_cmp(&b.time));
-            tracks[bone] = Some(keys);
+            tracks[bone] = keys;
         }
         let root_motion = asset.features.root_motion.clone();
         let root_bone = root_motion
@@ -123,7 +109,7 @@ impl CompiledClip {
             name: asset.clip.name.clone(),
             duration: asset.clip.duration.max(0.0),
             fps: asset.clip.fps_clamped(),
-            tracks,
+            tracks: Tracks::new(tracks),
             curves: asset.features.curves.clone(),
             root_motion,
             root_bone,
@@ -140,126 +126,17 @@ impl CompiledClip {
         clip
     }
 
-    pub fn has_track(&self, bone: usize) -> bool {
-        self.tracks.get(bone).is_some_and(Option::is_some)
-    }
-
-    fn sample_track(keys: &[Key], time: f32) -> BoneTransform {
-        let first = &keys[0];
-        let last = &keys[keys.len() - 1];
-        if keys.len() == 1 || time.is_nan() || time <= first.time {
-            return first.value;
-        }
-        if time >= last.time {
-            return last.value;
-        }
-        let i = keys
-            .partition_point(|k| k.time <= time)
-            .saturating_sub(1)
-            .min(keys.len() - 2);
-        let (a, b) = (&keys[i], &keys[i + 1]);
-        let span = b.time - a.time;
-        if !span.is_finite() || span <= 0.0 {
-            return a.value;
-        }
-        let t = ((time - a.time) / span).clamp(0.0, 1.0);
-
-        let translation = match a.translation {
-            KeyInterpolation::Step => a.value.translation,
-            KeyInterpolation::Linear => a.value.translation.lerp(b.value.translation, t),
-            KeyInterpolation::CubicSpline => Vec3::new(
-                hermite(
-                    a.value.translation.x,
-                    b.value.translation.x,
-                    a.out_tangent.translation[0],
-                    b.in_tangent.translation[0],
-                    t,
-                    span,
-                ),
-                hermite(
-                    a.value.translation.y,
-                    b.value.translation.y,
-                    a.out_tangent.translation[1],
-                    b.in_tangent.translation[1],
-                    t,
-                    span,
-                ),
-                hermite(
-                    a.value.translation.z,
-                    b.value.translation.z,
-                    a.out_tangent.translation[2],
-                    b.in_tangent.translation[2],
-                    t,
-                    span,
-                ),
-            ),
-        };
-        let scale = match a.scale {
-            KeyInterpolation::Step => a.value.scale,
-            KeyInterpolation::Linear => a.value.scale.lerp(b.value.scale, t),
-            KeyInterpolation::CubicSpline => Vec3::new(
-                hermite(
-                    a.value.scale.x,
-                    b.value.scale.x,
-                    a.out_tangent.scale[0],
-                    b.in_tangent.scale[0],
-                    t,
-                    span,
-                ),
-                hermite(
-                    a.value.scale.y,
-                    b.value.scale.y,
-                    a.out_tangent.scale[1],
-                    b.in_tangent.scale[1],
-                    t,
-                    span,
-                ),
-                hermite(
-                    a.value.scale.z,
-                    b.value.scale.z,
-                    a.out_tangent.scale[2],
-                    b.in_tangent.scale[2],
-                    t,
-                    span,
-                ),
-            ),
-        };
-        let rotation = match a.rotation {
-            KeyInterpolation::Step => a.value.rotation,
-            KeyInterpolation::Linear => slerp_short(a.value.rotation, b.value.rotation, t),
-            KeyInterpolation::CubicSpline => a
-                .quaternion
-                .zip(b.quaternion)
-                .and_then(|(qa, qb)| {
-                    cubic_quaternion(
-                        qa.to_array(),
-                        qb.to_array(),
-                        a.out_tangent.rotation,
-                        b.in_tangent.rotation,
-                        t,
-                        span,
-                    )
-                })
-                .unwrap_or(a.value.rotation),
-        };
-        BoneTransform::new(translation, rotation, scale)
-    }
-
     /// The local transform of `bone` at `time`, or `fallback` when untracked.
     pub fn sample_bone(&self, bone: usize, time: f32, fallback: BoneTransform) -> BoneTransform {
-        match self.tracks.get(bone).and_then(Option::as_ref) {
-            Some(keys) if !keys.is_empty() => Self::sample_track(keys, time),
-            _ => fallback,
-        }
+        self.tracks.bone(bone, time).unwrap_or(fallback)
     }
 
     /// Sample every bone at `time` (clamped to the clip). Untracked bones keep
     /// their bind pose.
     pub fn sample(&self, skel: &RuntimeSkeleton, time: f32) -> Pose {
         let time = time.clamp(0.0, self.duration);
-        let bones = (0..skel.len())
-            .map(|b| self.sample_bone(b, time, skel.bind[b]))
-            .collect();
+        let mut bones = skel.bind.clone();
+        self.tracks.sample(time, &mut bones);
         let mut pose = Pose::from_bones(bones);
         pose.curves = self.sample_curves(time);
         pose

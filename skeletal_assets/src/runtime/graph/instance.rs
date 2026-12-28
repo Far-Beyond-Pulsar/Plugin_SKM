@@ -1123,7 +1123,7 @@ impl GraphInstance {
             self.pass = saved;
             env.dt = dt;
         }
-        let out = Arc::new(self.compute_pose(prog, env, n));
+        let out = self.compute_pose(prog, env, n);
         self.pose_stamp[n] = self.tick;
         self.pose_memo[n] = Some(out.clone());
         out
@@ -1136,30 +1136,58 @@ impl GraphInstance {
         }
     }
 
-    fn compute_pose(&mut self, prog: &Program, env: &mut Env, n: usize) -> Pose {
+    /// The pose of node `n`: one it only hands on is not copied.
+    fn compute_pose(&mut self, prog: &Program, env: &mut Env, n: usize) -> Arc<Pose> {
         let node = &prog.nodes[n];
         let skel = node.skeleton.clone();
+        let bind = || Arc::new(skel.bind_pose());
         match &node.kind {
-            NodeKind::SequencePlayer(cfg) => {
-                let NodeState::Seq(st) = &self.states[n] else {
-                    return skel.bind_pose();
-                };
-                sample_clip(
-                    &skel,
-                    &cfg.clip,
-                    st.prev,
-                    st.position,
-                    cfg.looping,
-                    !env.root_motion.extracts(),
-                )
+            NodeKind::Blend { .. } => {
+                let alpha = self.scalars(n).first().copied().unwrap_or(0.0);
+                if alpha <= 1e-6 {
+                    return self.pose_input(prog, env, n, 0);
+                }
+                if alpha >= 1.0 - 1e-6 {
+                    return self.pose_input(prog, env, n, 1);
+                }
+                let a = self.pose_input(prog, env, n, 0);
+                let b = self.pose_input(prog, env, n, 1);
+                Arc::new(a.blend(&b, alpha))
             }
+            NodeKind::BlendMulti { count } => {
+                let ws = self.scalars(n).to_vec();
+                let poses: Vec<(Arc<Pose>, f32)> = (0..*count)
+                    .filter(|&i| ws.get(i).copied().unwrap_or(0.0) > 0.0)
+                    .map(|i| (self.pose_input(prog, env, n, 2 * i), ws[i]))
+                    .collect();
+                blend_weighted(poses).unwrap_or_else(bind)
+            }
+            NodeKind::BlendByBool { .. } | NodeKind::BlendByInt { .. } => {
+                let base = if matches!(node.kind, NodeKind::BlendByBool { .. }) {
+                    0
+                } else {
+                    1
+                };
+                let ws = match &self.states[n] {
+                    NodeState::Fade(f) => f.weights.clone(),
+                    _ => Vec::new(),
+                };
+                let poses: Vec<(Arc<Pose>, f32)> = ws
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| **w > 1e-6)
+                    .map(|(i, w)| (self.pose_input(prog, env, n, base + i), *w))
+                    .collect();
+                blend_weighted(poses).unwrap_or_else(bind)
+            }
+            NodeKind::PoseSearch(cfg) => self.compute_search(prog, env, n, node, cfg),
             NodeKind::BlendSpacePlayer(cfg) => {
                 let NodeState::Space(st) = &self.states[n] else {
-                    return skel.bind_pose();
+                    return bind();
                 };
                 let sp = &cfg.space;
                 let in_pose = !env.root_motion.extracts();
-                let poses: Vec<(Pose, f32)> = st
+                let poses: Vec<(Arc<Pose>, f32)> = st
                     .weights
                     .iter()
                     .map(|s| {
@@ -1182,63 +1210,109 @@ impl GraphInstance {
                             )
                         };
                         (
-                            sample_clip(
+                            Arc::new(sample_clip(
                                 &skel,
                                 &sample.clip,
                                 from,
                                 to,
                                 sample_loops(cfg, sample),
                                 in_pose,
-                            ),
+                            )),
                             s.weight,
                         )
                     })
                     .collect();
-                let refs: Vec<(&Pose, f32)> = poses.iter().map(|(p, w)| (p, *w)).collect();
-                blend_weighted(&refs).unwrap_or_else(|| skel.bind_pose())
+                blend_weighted(poses).unwrap_or_else(bind)
             }
-            NodeKind::PoseSearch(cfg) => self.compute_search(prog, env, n, node, cfg),
+            NodeKind::Slot(cfg) if !env.montages.plays_in_slot(&cfg.slot, &cfg.group) => {
+                self.pose_input(prog, env, n, 0)
+            }
+            NodeKind::SaveCachedPose => self.pose_input(prog, env, n, 0),
+            NodeKind::UseCachedPose { save } => self.pose(prog, env, *save),
+            NodeKind::StateMachine(machine) => {
+                let mut st = match std::mem::take(&mut self.states[n]) {
+                    NodeState::Machine(m) => m,
+                    _ => return bind(),
+                };
+                let pose = st.evaluate(machine, env, &skel);
+                self.states[n] = NodeState::Machine(st);
+                pose
+            }
+            NodeKind::Layer { .. } => {
+                let input = self.link(n, 0).map(|u| self.pose(prog, env, u));
+                let mut inst = match std::mem::take(&mut self.states[n]) {
+                    NodeState::Layer(i) => i,
+                    _ => return bind(),
+                };
+                inst.layer_input = input;
+                let out = inst.evaluate(env);
+                self.states[n] = NodeState::Layer(inst);
+                out
+            }
+            NodeKind::LinkedGraph(_) => {
+                let input = self.link(n, 0).map(|u| self.pose(prog, env, u));
+                let mut st = match std::mem::take(&mut self.states[n]) {
+                    NodeState::Linked(l) => l,
+                    _ => return bind(),
+                };
+                let out = match st.inst.take() {
+                    Some(mut inst) => {
+                        inst.layer_input = input;
+                        let mut child_env = Env {
+                            dt: env.dt,
+                            params: &st.params,
+                            montages: env.montages,
+                            sync: &mut *env.sync,
+                            rule: None,
+                            spans: &mut *env.spans,
+                            searches: &mut *env.searches,
+                            state_events: &mut *env.state_events,
+                            problems: &mut *env.problems,
+                            next_uid: &mut *env.next_uid,
+                            quiet: env.quiet,
+                            root_motion: env.root_motion,
+                            search_turn: env.search_turn,
+                            track: env.track,
+                        };
+                        let out = inst.evaluate(&mut child_env);
+                        st.inst = Some(inst);
+                        out
+                    }
+                    None => bind(),
+                };
+                self.states[n] = NodeState::Linked(st);
+                out
+            }
+            NodeKind::OutputPose | NodeKind::LayerOutput | NodeKind::StateResult => {
+                self.pose_input(prog, env, n, 0)
+            }
+            NodeKind::LayerInput => match &self.layer_input {
+                Some(p) if p.bones.len() == skel.len() => p.clone(),
+                _ => bind(),
+            },
+            _ => Arc::new(self.make_pose(prog, env, n)),
+        }
+    }
+
+    /// The pose of a node that makes one of its own.
+    fn make_pose(&mut self, prog: &Program, env: &mut Env, n: usize) -> Pose {
+        let node = &prog.nodes[n];
+        let skel = node.skeleton.clone();
+        match &node.kind {
+            NodeKind::SequencePlayer(cfg) => {
+                let NodeState::Seq(st) = &self.states[n] else {
+                    return skel.bind_pose();
+                };
+                sample_clip(
+                    &skel,
+                    &cfg.clip,
+                    st.prev,
+                    st.position,
+                    cfg.looping,
+                    !env.root_motion.extracts(),
+                )
+            }
             NodeKind::ReferencePose => skel.bind_pose(),
-            NodeKind::Blend { .. } => {
-                let alpha = self.scalars(n).first().copied().unwrap_or(0.0);
-                if alpha <= 1e-6 {
-                    return (*self.pose_input(prog, env, n, 0)).clone();
-                }
-                if alpha >= 1.0 - 1e-6 {
-                    return (*self.pose_input(prog, env, n, 1)).clone();
-                }
-                let a = self.pose_input(prog, env, n, 0);
-                let b = self.pose_input(prog, env, n, 1);
-                a.blend(&b, alpha)
-            }
-            NodeKind::BlendMulti { count } => {
-                let ws = self.scalars(n).to_vec();
-                let poses: Vec<(Arc<Pose>, f32)> = (0..*count)
-                    .filter(|&i| ws.get(i).copied().unwrap_or(0.0) > 0.0)
-                    .map(|i| (self.pose_input(prog, env, n, 2 * i), ws[i]))
-                    .collect();
-                let refs: Vec<(&Pose, f32)> = poses.iter().map(|(p, w)| (&**p, *w)).collect();
-                blend_weighted(&refs).unwrap_or_else(|| skel.bind_pose())
-            }
-            NodeKind::BlendByBool { .. } | NodeKind::BlendByInt { .. } => {
-                let base = if matches!(node.kind, NodeKind::BlendByBool { .. }) {
-                    0
-                } else {
-                    1
-                };
-                let ws = match &self.states[n] {
-                    NodeState::Fade(f) => f.weights.clone(),
-                    _ => Vec::new(),
-                };
-                let poses: Vec<(Arc<Pose>, f32)> = ws
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, w)| **w > 1e-6)
-                    .map(|(i, w)| (self.pose_input(prog, env, n, base + i), *w))
-                    .collect();
-                let refs: Vec<(&Pose, f32)> = poses.iter().map(|(p, w)| (&**p, *w)).collect();
-                blend_weighted(&refs).unwrap_or_else(|| skel.bind_pose())
-            }
             NodeKind::MakeAdditive { mesh_space } => {
                 let source = self.pose_input(prog, env, n, 0);
                 let reference = self.pose_input(prog, env, n, 1);
@@ -1248,7 +1322,7 @@ impl GraphInstance {
                 let alpha = self.scalars(n).first().copied().unwrap_or(1.0);
                 let base = self.pose_input(prog, env, n, 0);
                 if alpha <= 1e-6 {
-                    return (*base).clone();
+                    return Pose::clone(&base);
                 }
                 let additive = self.pose_input(prog, env, n, 1);
                 apply_additive(&skel, &base, &additive, alpha)
@@ -1307,8 +1381,6 @@ impl GraphInstance {
                 env.montages
                     .apply_to_slot(&skel, &cfg.slot, &cfg.group, base)
             }
-            NodeKind::SaveCachedPose => (*self.pose_input(prog, env, n, 0)).clone(),
-            NodeKind::UseCachedPose { save } => (*self.pose(prog, env, *save)).clone(),
             NodeKind::ModifyCurve { curve, value, mode } => {
                 let mut p = (*self.pose_input(prog, env, n, 0)).clone();
                 let v = self.in_f32(prog, env, n, 1, *value);
@@ -1409,67 +1481,6 @@ impl GraphInstance {
                     p
                 }
             }
-            NodeKind::StateMachine(machine) => {
-                let mut st = match std::mem::take(&mut self.states[n]) {
-                    NodeState::Machine(m) => m,
-                    _ => return skel.bind_pose(),
-                };
-                let pose = st.evaluate(machine, env, &skel);
-                self.states[n] = NodeState::Machine(st);
-                pose
-            }
-            NodeKind::Layer { .. } => {
-                let input = self.link(n, 0).map(|u| self.pose(prog, env, u));
-                let mut inst = match std::mem::take(&mut self.states[n]) {
-                    NodeState::Layer(i) => i,
-                    _ => return skel.bind_pose(),
-                };
-                inst.layer_input = input;
-                let out = inst.evaluate(env);
-                self.states[n] = NodeState::Layer(inst);
-                (*out).clone()
-            }
-            NodeKind::LinkedGraph(_) => {
-                let input = self.link(n, 0).map(|u| self.pose(prog, env, u));
-                let mut st = match std::mem::take(&mut self.states[n]) {
-                    NodeState::Linked(l) => l,
-                    _ => return skel.bind_pose(),
-                };
-                let out = match st.inst.take() {
-                    Some(mut inst) => {
-                        inst.layer_input = input;
-                        let mut child_env = Env {
-                            dt: env.dt,
-                            params: &st.params,
-                            montages: env.montages,
-                            sync: &mut *env.sync,
-                            rule: None,
-                            spans: &mut *env.spans,
-                            searches: &mut *env.searches,
-                            state_events: &mut *env.state_events,
-                            problems: &mut *env.problems,
-                            next_uid: &mut *env.next_uid,
-                            quiet: env.quiet,
-                            root_motion: env.root_motion,
-                            search_turn: env.search_turn,
-                            track: env.track,
-                        };
-                        let out = inst.evaluate(&mut child_env);
-                        st.inst = Some(inst);
-                        (*out).clone()
-                    }
-                    None => skel.bind_pose(),
-                };
-                self.states[n] = NodeState::Linked(st);
-                out
-            }
-            NodeKind::OutputPose | NodeKind::LayerOutput | NodeKind::StateResult => {
-                (*self.pose_input(prog, env, n, 0)).clone()
-            }
-            NodeKind::LayerInput => match &self.layer_input {
-                Some(p) if p.bones.len() == skel.len() => (**p).clone(),
-                _ => skel.bind_pose(),
-            },
             // value nodes are not poses
             _ => skel.bind_pose(),
         }
@@ -1482,7 +1493,7 @@ impl GraphInstance {
         n: usize,
         node: &CNode,
         cfg: &SearchCfg,
-    ) -> Pose {
+    ) -> Arc<Pose> {
         let skel = node.skeleton.clone();
         let (used_fallback, current, previous, fade) = match &self.states[n] {
             NodeState::Search(s) => (
@@ -1495,7 +1506,7 @@ impl GraphInstance {
                     1.0
                 },
             ),
-            _ => return skel.bind_pose(),
+            _ => return Arc::new(skel.bind_pose()),
         };
         let pose = match (&cfg.db, current) {
             (Some(db), Some(cur)) if !used_fallback => {
@@ -1537,14 +1548,13 @@ impl GraphInstance {
                         rm
                     };
                 }
-                out
+                Arc::new(out)
             }
-            _ => (*self.pose_input(prog, env, n, 0)).clone(),
+            _ => self.pose_input(prog, env, n, 0),
         };
-        let arc = Arc::new(pose.clone());
         if let NodeState::Search(s) = &mut self.states[n] {
             s.prev_pose = s.last_pose.take();
-            s.last_pose = Some(arc);
+            s.last_pose = Some(pose.clone());
             s.posed = self.tick;
         }
         pose

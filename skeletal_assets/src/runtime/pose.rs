@@ -6,8 +6,9 @@
 //! result (curves are ordered maps) and all math is plain `f32`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3, Vec4};
 
 use crate::math::Transform;
 use crate::skeleton::Skeleton;
@@ -62,6 +63,25 @@ impl BoneTransform {
         Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
     }
 
+    /// Its matrix under a parent's that places, turns and scales (a bone's in
+    /// mesh space): `parent * self.to_mat4()`, without the work for the last
+    /// row of each, which says nothing.
+    fn under(&self, parent: &Mat4) -> Mat4 {
+        let (x, y, z) = (parent.x_axis, parent.y_axis, parent.z_axis);
+        let turned = |v: Vec3| x * v.x + y * v.y + z * v.z;
+        let q = self.rotation;
+        let (x2, y2, z2) = (q.x + q.x, q.y + q.y, q.z + q.z);
+        let (xx, xy, xz) = (q.x * x2, q.x * y2, q.x * z2);
+        let (yy, yz, zz) = (q.y * y2, q.y * z2, q.z * z2);
+        let (wx, wy, wz) = (q.w * x2, q.w * y2, q.w * z2);
+        Mat4::from_cols(
+            turned(Vec3::new(1.0 - (yy + zz), xy + wz, xz - wy) * self.scale.x),
+            turned(Vec3::new(xy - wz, 1.0 - (xx + zz), yz + wx) * self.scale.y),
+            turned(Vec3::new(xz + wy, yz - wx, 1.0 - (xx + yy)) * self.scale.z),
+            turned(self.translation) + parent.w_axis,
+        )
+    }
+
     /// Interpolates toward `other`: lerp for translation and scale, shortest-arc
     /// slerp for rotation. `w` is not clamped.
     pub fn blend(&self, other: &Self, w: f32) -> Self {
@@ -86,9 +106,10 @@ impl Default for BoneTransform {
 /// Shortest-arc spherical interpolation that never produces NaN for
 /// near-identical or opposite inputs.
 pub fn slerp_short(a: Quat, b: Quat, w: f32) -> Quat {
-    let b = if a.dot(b) < 0.0 { -b } else { b };
-    let q = if a.dot(b) > 0.9995 {
-        a.lerp(b, w)
+    let alike = a.dot(b);
+    let b = if alike < 0.0 { -b } else { b };
+    let q = if alike.abs() > 0.9995 {
+        a + (b - a) * w
     } else {
         a.slerp(b, w)
     };
@@ -216,49 +237,51 @@ impl Pose {
     }
 
     pub fn blend(&self, other: &Self, w: f32) -> Self {
+        let mut out = self.clone();
+        out.blend_to(other, w);
+        out
+    }
+
+    /// Go `w` of the way to `other`.
+    pub fn blend_to(&mut self, other: &Self, w: f32) {
         debug_assert_eq!(self.bones.len(), other.bones.len());
-        Self {
-            bones: self
-                .bones
-                .iter()
-                .zip(&other.bones)
-                .map(|(a, b)| a.blend(b, w))
-                .collect(),
-            curves: blend_curves(&self.curves, &other.curves, w),
-            root_motion: self.root_motion.blend(&other.root_motion, w),
-            montage_root_motion: self
-                .montage_root_motion
-                .blend(&other.montage_root_motion, w),
-            kind: self.kind,
+        for (bone, other) in self.bones.iter_mut().zip(&other.bones) {
+            *bone = bone.blend(other, w);
         }
+        if !self.curves.is_empty() || !other.curves.is_empty() {
+            self.curves = blend_curves(&self.curves, &other.curves, w);
+        }
+        let montage = &mut self.montage_root_motion;
+        *montage = montage.blend(&other.montage_root_motion, w);
+        self.root_motion = self.root_motion.blend(&other.root_motion, w);
     }
 
     pub fn is_finite(&self) -> bool {
-        self.bones.iter().all(BoneTransform::is_finite)
+        // Nothing times what is finite is nothing, and not a number otherwise.
+        let sum = self.bones.iter().fold(Vec4::ZERO, |sum, bone| {
+            let (at, scale) = (bone.translation, bone.scale);
+            let (at, scale) = (at.extend(scale.x), scale.extend(0.0));
+            sum + (Vec4::from(bone.rotation) * 0.0 + at * 0.0 + scale * 0.0)
+        });
+        sum == Vec4::ZERO
     }
 }
 
 /// Weighted blend of several poses: weights are normalised to sum to 1 (all
 /// zero selects the first), then poses blend pairwise in order, so the result
-/// does not depend on anything but the input order.
-pub fn blend_weighted(poses: &[(&Pose, f32)]) -> Option<Pose> {
-    let total: f32 = poses.iter().map(|(_, w)| w.max(0.0)).sum();
-    let mut it = poses.iter().filter(|(_, w)| *w > 0.0 || total <= 0.0);
-    let (first, w0) = it.next().or_else(|| poses.first())?;
-    if total <= 0.0 {
-        return Some((*first).clone());
+/// does not depend on anything but the input order. One that is alone is
+/// handed on as it is.
+pub fn blend_weighted(poses: Vec<(Arc<Pose>, f32)>) -> Option<Arc<Pose>> {
+    if !poses.iter().any(|(_, w)| *w > 0.0) {
+        return poses.into_iter().next().map(|(pose, _)| pose);
     }
-    let mut acc = (*first).clone();
-    let mut acc_w = w0.max(0.0);
-    for (pose, w) in it {
-        let w = w.max(0.0);
-        if w <= 0.0 {
-            continue;
-        }
-        acc = acc.blend(pose, w / (acc_w + w));
-        acc_w += w;
+    let mut counting = poses.into_iter().filter(|(_, w)| *w > 0.0);
+    let (mut blended, mut total) = counting.next()?;
+    for (pose, w) in counting {
+        total += w;
+        Arc::make_mut(&mut blended).blend_to(&pose, w / total);
     }
-    Some(acc)
+    Some(blended)
 }
 
 /// Index-based skeleton: parents precede children in `order`.
@@ -401,14 +424,34 @@ impl RuntimeSkeleton {
     /// Mesh-space matrices of every bone for a local pose.
     pub fn to_mesh_space(&self, local: &[BoneTransform]) -> Vec<Mat4> {
         let mut out = vec![Mat4::IDENTITY; self.len()];
-        for &i in &self.order {
-            let m = local[i].to_mat4();
-            out[i] = match self.parents[i] {
-                Some(p) => out[p] * m,
-                None => m,
-            };
-        }
+        self.place(local, &mut out, |m| *m, |m| m);
         out
+    }
+
+    /// [`Self::to_mesh_space`] as those who show a pose share it, written once.
+    pub fn to_shown_pose(&self, local: &[BoneTransform]) -> Arc<[[[f32; 4]; 4]]> {
+        let nothing = std::iter::repeat_n(Default::default(), self.len());
+        let mut out: Arc<[[[f32; 4]; 4]]> = nothing.collect();
+        let bones = Arc::get_mut(&mut out).expect("nobody else has it yet");
+        self.place(local, bones, Mat4::from_cols_array_2d, |m| {
+            m.to_cols_array_2d()
+        });
+        out
+    }
+
+    fn place<M>(
+        &self,
+        local: &[BoneTransform],
+        out: &mut [M],
+        read: impl Fn(&M) -> Mat4,
+        write: impl Fn(Mat4) -> M,
+    ) {
+        for &i in &self.order {
+            out[i] = write(match self.parents[i] {
+                Some(p) => local[i].under(&read(&out[p])),
+                None => local[i].to_mat4(),
+            });
+        }
     }
 
     /// Mesh-space transforms where some bones are owned by something else (a
@@ -653,16 +696,39 @@ pub(crate) mod tests {
     #[test]
     fn weighted_blend_normalises_and_is_order_stable() {
         let skel = RuntimeSkeleton::new("s", &chain_skeleton(2)).unwrap();
-        let mut a = skel.bind_pose();
-        let mut b = skel.bind_pose();
-        a.bones[1].translation.x = 0.0;
-        b.bones[1].translation.x = 4.0;
-        let p = blend_weighted(&[(&a, 3.0), (&b, 1.0)]).unwrap();
+        let at = |x: f32| {
+            let mut pose = skel.bind_pose();
+            pose.bones[1].translation.x = x;
+            Arc::new(pose)
+        };
+        let (a, b) = (at(0.0), at(4.0));
+        let blend =
+            |wa: f32, wb: f32| blend_weighted(vec![(a.clone(), wa), (b.clone(), wb)]).unwrap();
+        let p = blend(3.0, 1.0);
         assert!((p.bones[1].translation.x - 1.0).abs() < 1e-5);
-        let z = blend_weighted(&[(&a, 0.0), (&b, 0.0)]).unwrap();
-        assert_eq!(z.bones[1].translation.x, 0.0);
-        let again = blend_weighted(&[(&a, 3.0), (&b, 1.0)]).unwrap();
-        assert_eq!(p, again);
+        assert_eq!(p, blend(3.0, 1.0));
+        assert!(Arc::ptr_eq(&blend(0.0, 0.0), &a));
+        assert!(Arc::ptr_eq(&blend(0.0, 0.5), &b));
+        // Those it was made from are as they were.
+        assert_eq!(a.bones[1].translation.x, 0.0);
+    }
+
+    #[test]
+    fn a_pose_with_one_bad_number_is_not_finite() {
+        let skel = RuntimeSkeleton::new("s", &chain_skeleton(3)).unwrap();
+        assert!(skel.bind_pose().is_finite());
+        type Spoil = fn(&mut BoneTransform);
+        let spoil: [Spoil; 4] = [
+            |b| b.translation.y = f32::NAN,
+            |b| b.scale.x = f32::INFINITY,
+            |b| b.scale.z = f32::NEG_INFINITY,
+            |b| b.rotation.w = f32::NAN,
+        ];
+        for spoil in spoil {
+            let mut pose = skel.bind_pose();
+            spoil(&mut pose.bones[1]);
+            assert!(!pose.is_finite());
+        }
     }
 
     #[test]
@@ -710,5 +776,30 @@ pub(crate) mod tests {
             plain,
             "unknown bones are ignored"
         );
+    }
+
+    #[test]
+    fn a_bone_under_its_parent_is_the_product_of_their_matrices() {
+        let turned = |x: f32, y: f32| Quat::from_rotation_x(x) * Quat::from_rotation_z(y);
+        let parent = BoneTransform::new(
+            Vec3::new(1.0, -2.0, 0.5),
+            turned(0.7, -1.1),
+            Vec3::new(1.0, 2.0, -0.5),
+        );
+        let bone = BoneTransform::new(
+            Vec3::new(0.2, 0.9, -3.0),
+            turned(-2.0, 0.4),
+            Vec3::new(0.5, 1.5, 1.0),
+        );
+        let product = parent.to_mat4() * bone.to_mat4();
+        assert!(bone.under(&parent.to_mat4()).abs_diff_eq(product, 1e-5));
+    }
+
+    #[test]
+    fn the_shown_pose_is_the_pose_in_mesh_space() {
+        let skel = RuntimeSkeleton::new("s", &chain_skeleton(4)).unwrap();
+        let mesh = skel.to_mesh_space(&skel.bind);
+        let mesh: Vec<_> = mesh.iter().map(|m| m.to_cols_array_2d()).collect();
+        assert_eq!(skel.to_shown_pose(&skel.bind)[..], mesh[..]);
     }
 }
