@@ -26,6 +26,8 @@ pulsar_scenedb = { workspace = true }
 pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_events = { workspace = true }
+# Clips a sequence lays over an animator (`AnimationTimelineDriver`).
+pulsar_timeline = { workspace = true }
 pulsar_scene_model = { workspace = true }
 engine_fs = { workspace = true }
 engine_state = { workspace = true }

@@ -24,8 +24,10 @@ pub mod anim_source;
 mod component;
 mod course;
 pub mod records;
+mod timeline_driver;
 
 pub use component::*;
+pub use timeline_driver::AnimationTimelineDriver;
 
 // The unit tests attach animators to worlds, which takes a registered class.
 // A test build of this crate does not link the root crate, so it registers
