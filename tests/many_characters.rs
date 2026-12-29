@@ -263,7 +263,7 @@ fn far_ones_move_their_clocks_once_a_pose_in_turn() {
 fn a_phase_in_pieces_shows_everyone_at_once_and_passes_over_who_is_gone() {
     let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
     let project = open_project_of(BONES);
-    let (game, mut animators) = crowd(&project, 2_100);
+    let (game, mut animators) = crowd(&project, 4_200);
     game.with(|w| {
         let shown = |w: &World| -> std::collections::HashMap<Entity, u64> {
             let shown = w.query::<&ShownShared>();

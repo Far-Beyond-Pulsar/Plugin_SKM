@@ -914,7 +914,6 @@ struct Prepared {
 }
 
 /// What one animator's step leaves for the world.
-#[derive(Default)]
 struct Stepped {
     moved: Option<RootMotion>,
     shown: Option<Shown>,
@@ -929,8 +928,9 @@ enum Shown {
 #[derive(Default)]
 struct DrivenBefore(std::sync::atomic::AtomicU64);
 
-/// Animators that take their step in one piece: about half a millisecond.
-const PIECE: usize = 2048;
+/// Animators that take their step in one piece: under a millisecond. Every
+/// piece wakes the cores again, so more and smaller ones cost the tick.
+const PIECE: usize = 4096;
 
 /// The animation phase of `delta_seconds` in one go: every piece of an
 /// [`AnimationPhase`].
@@ -957,8 +957,11 @@ pub struct AnimationPhase {
     seconds: f32,
     next: Piece,
     prepared: Vec<Prepared>,
-    /// Of the first of `prepared`, as many as have taken their step.
-    stepped: Vec<Stepped>,
+    /// How many of `prepared` have had their turn to step.
+    turns: usize,
+    /// What their steps left, a list of each piece, by their place in
+    /// `prepared`: kept as the cores wrote them.
+    stepped: Vec<Vec<(usize, Stepped)>>,
     threshold: f32,
 }
 
@@ -975,6 +978,7 @@ impl AnimationPhase {
             seconds,
             next: Piece::Prepare,
             prepared: Vec::new(),
+            turns: 0,
             stepped: Vec::new(),
             threshold: 0.0,
         }
@@ -995,7 +999,7 @@ impl AnimationPhase {
             }
             Piece::Steps => {
                 self.step_some(world);
-                if self.stepped.len() < self.prepared.len() {
+                if self.turns < self.prepared.len() {
                     Piece::Steps
                 } else {
                     Piece::Show
@@ -1045,10 +1049,10 @@ impl AnimationPhase {
     fn step_some(&mut self, world: &mut World) {
         profiling::profile_scope!("Animation::steps");
         let shared = world.extension::<SharedPoses>();
-        let first = self.stepped.len();
-        let end = self.prepared.len().min(first + PIECE);
+        let turns = self.turns..self.prepared.len().min(self.turns + PIECE);
+        self.turns = turns.end;
         let (prepared, threshold, seconds) = (&self.prepared, self.threshold, self.seconds);
-        let stepped: Vec<(usize, Stepped)> = players_of(world, prepared, first..end)
+        let stepped = players_of(world, prepared, turns)
             .into_par_iter()
             .map(|(turn, player)| {
                 let prepared = &prepared[turn];
@@ -1056,10 +1060,7 @@ impl AnimationPhase {
                 (turn, stepped)
             })
             .collect();
-        self.stepped.resize_with(end, Stepped::default);
-        for (turn, stepped) in stepped {
-            self.stepped[turn] = stepped;
-        }
+        self.stepped.push(stepped);
     }
 
     fn show(&mut self, world: &mut World) {
@@ -1067,8 +1068,8 @@ impl AnimationPhase {
         profiling::profile_scope!("Animation::show");
         let mut own = Vec::new();
         let mut together = Vec::new();
-        for (prepared, stepped) in self.prepared.iter().zip(self.stepped.drain(..)) {
-            let driven = &prepared.driven.set.meshes;
+        for (turn, stepped) in self.stepped.drain(..).flatten() {
+            let driven = &self.prepared[turn].driven.set.meshes;
             match stepped.shown {
                 Some(Shown::Own(bones, pose)) => own.extend(own_poses(driven, bones, pose)),
                 Some(Shown::Shared(pose)) => {
@@ -1125,20 +1126,20 @@ fn players_of<'w>(
 }
 
 /// Move the objects of the animators whose motion moves them.
-fn move_owners(world: &World, prepared: &[Prepared], stepped: &[Stepped]) {
+fn move_owners(world: &World, prepared: &[Prepared], stepped: &[Vec<(usize, Stepped)>]) {
     profiling::profile_scope!("Animation::move");
-    let moves = |(prepared, stepped): (&Prepared, &Stepped)| {
-        if let (Some(delta), Some(owner)) = (&stepped.moved, prepared.owner) {
+    let moves = |(turn, stepped): &(usize, Stepped)| {
+        if let (Some(delta), Some(owner)) = (&stepped.moved, prepared[*turn].owner) {
             apply_root_motion(world, owner, delta);
         }
     };
-    let alone = |prepared: &Prepared| !prepared.driven.set.together;
-    (prepared.par_iter().zip(stepped))
-        .filter(|(prepared, _)| alone(prepared))
+    let alone = |turn: usize| !prepared[turn].driven.set.together;
+    (stepped.par_iter().flatten())
+        .filter(|(turn, _)| alone(*turn))
         .for_each(moves);
     // Several on one object move it one after the other, in their order.
-    (prepared.iter().zip(stepped))
-        .filter(|(prepared, _)| !alone(prepared))
+    (stepped.iter().flatten())
+        .filter(|(turn, _)| !alone(*turn))
         .for_each(moves);
 }
 
