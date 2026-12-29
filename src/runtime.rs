@@ -3,7 +3,7 @@
 
 use animation_component::{
     animation_asset_changed, flush_animation_notifies, records, register_notify_events,
-    relink_animators, run_animation_phase, show_pose, AnimationComponent, AnimationTimelineDriver,
+    relink_animators, show_pose, AnimationComponent, AnimationPhase, AnimationTimelineDriver,
 };
 use engine_backend::scene::game_hooks::{
     AssetChangedRegistration, AssetLinksChangedRegistration, ScriptVariableResolver,
@@ -31,7 +31,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(TickPhaseRegistration {
         origin: p.origin(),
         name: "skeletal_animation",
-        before_systems: Some(run_animation_phase),
+        before_systems: Some(|delta_seconds| {
+            let mut phase = AnimationPhase::new(delta_seconds);
+            Box::new(move |world| phase.go_on(world))
+        }),
         after_scripts: Some(publish_animation_notifies),
     });
 

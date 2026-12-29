@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    ops::{ControlFlow, Range},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -927,119 +928,218 @@ enum Shown {
 #[derive(Default)]
 struct DrivenBefore(std::sync::atomic::AtomicU64);
 
-/// Animation phase: advance every live animator by `delta_seconds`, show its
-/// pose on the skinned mesh it drives and move its owner by the root motion
-/// the component's mode selects. The engine tick runs this **before** the
-/// ECS schedule, so physics reads this frame's evaluated pose and owner
-/// transform; gameplay and script writes to graph parameters made later in
-/// the frame apply next frame.
+/// Animators that take their step in one piece: under a millisecond. Every
+/// piece wakes the cores again, so more and smaller ones cost the tick.
+const PIECE: usize = 4096;
+
+/// The animation phase of `delta_seconds` in one go: every piece of an
+/// [`AnimationPhase`].
+pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
+    let mut phase = AnimationPhase::new(delta_seconds);
+    while phase.go_on(world).is_continue() {}
+}
+
+/// One animation phase: advance every live animator, show its pose on the
+/// skinned mesh it drives and move its owner by the root motion the
+/// component's mode selects. The engine tick runs it **before** the ECS
+/// schedule, so physics reads this frame's evaluated pose and owner transform;
+/// gameplay and script writes to graph parameters made later in the frame
+/// apply next frame.
 ///
 /// Characters too small to tell apart show one pose together (`share.rs`).
 /// Everything runs on every core but the few things that change what the world
 /// holds, and several animators on one object, which move it in their order.
-pub fn run_animation_phase(world: &mut World, delta_seconds: f32) {
-    profiling::profile_scope!("Animation::phase");
-    let meshes = helio_component::skinning::skinned_mesh_access();
-    let shared = world.extension::<SharedPoses>();
-    shared.begin();
-    let players: Vec<(Entity, Option<Arc<Driven>>)> = world
-        .query::<&AnimationComponent>()
-        .map(|(entity, player)| (entity, player.anim.driven.clone()))
-        .collect();
-    let prepared: Vec<Prepared> = {
-        profiling::profile_scope!("Animation::prepare");
-        let world: &World = world;
-        players
-            .into_par_iter()
-            .map(|(instance, known)| prepare(world, meshes, instance, known, delta_seconds))
-            .collect()
-    };
-    for prepared in &prepared {
-        // A change the world hears of: its assets load by it.
-        if let Some(binding) = &prepared.binding
-            && let Some(mut player) = world.get_mut::<AnimationComponent>(prepared.instance)
-        {
-            player.follow_mesh(Some(binding.clone()));
+///
+/// It is done in pieces ([`go_on`](Self::go_on)), between which others may
+/// have the world. What can be seen changes in the last piece alone, for
+/// everyone at once: nobody has moved and still shows the pose of before.
+pub struct AnimationPhase {
+    seconds: f32,
+    next: Piece,
+    prepared: Vec<Prepared>,
+    /// How many of `prepared` have had their turn to step.
+    turns: usize,
+    /// What their steps left, a list of each piece, by their place in
+    /// `prepared`: kept as the cores wrote them.
+    stepped: Vec<Vec<(usize, Stepped)>>,
+    threshold: f32,
+}
+
+enum Piece {
+    Prepare,
+    Settle,
+    Steps,
+    Show,
+}
+
+impl AnimationPhase {
+    pub fn new(seconds: f32) -> Self {
+        Self {
+            seconds,
+            next: Piece::Prepare,
+            prepared: Vec::new(),
+            turns: 0,
+            stepped: Vec::new(),
+            threshold: 0.0,
         }
     }
-    let threshold = super::share::threshold(prepared.iter().filter_map(|p| p.span));
-    {
-        let players = world.query_mut::<&mut AnimationComponent>();
-        for ((instance, player), prepared) in players.zip(&prepared) {
-            debug_assert!(instance == prepared.instance);
-            player.anim.steps = prepared.live;
-        }
-    }
-    course::follow(world, delta_seconds);
 
-    let stepped: Vec<Stepped> = {
-        profiling::profile_scope!("Animation::steps");
-        let mut players: Vec<(Entity, &mut AnimationComponent)> =
-            world.query_mut::<&mut AnimationComponent>().collect();
-        if players
-            .iter()
-            .zip(&prepared)
-            .any(|(p, q)| p.0 != q.instance)
-        {
-            // Something was added to a player's own object meanwhile.
-            let order: std::collections::HashMap<Entity, usize> =
-                (prepared.iter().map(|p| p.instance)).zip(0..).collect();
-            players.sort_by_key(|(instance, _)| order[instance]);
-        }
-        players
-            .into_par_iter()
-            .zip(&prepared)
-            .enumerate()
-            .map(|(turn, ((_, player), prepared))| {
-                player.phase(turn as u32, prepared, threshold, &shared, delta_seconds)
-            })
-            .collect()
-    };
-
-    move_owners(world, &prepared, &stepped);
-    profiling::profile_scope!("Animation::show");
-    let mut own = Vec::new();
-    let mut together = Vec::new();
-    for (prepared, stepped) in prepared.iter().zip(stepped) {
-        let driven = &prepared.driven.set.meshes;
-        match stepped.shown {
-            Some(Shown::Own(bones, pose)) => own.extend(own_poses(driven, bones, pose)),
-            Some(Shown::Shared(pose)) => {
-                together.extend(driven.iter().map(|mesh| (*mesh, pose.clone())));
+    /// Do the next piece. `Break`: it was the last. An animator that is gone
+    /// since the piece before is passed over.
+    pub fn go_on(&mut self, world: &mut World) -> ControlFlow<()> {
+        profiling::profile_scope!("Animation::phase");
+        self.next = match self.next {
+            Piece::Prepare => {
+                self.prepare(world);
+                Piece::Settle
             }
-            None => {}
-        }
+            Piece::Settle => {
+                self.settle(world);
+                Piece::Steps
+            }
+            Piece::Steps => {
+                self.step_some(world);
+                if self.turns < self.prepared.len() {
+                    Piece::Steps
+                } else {
+                    Piece::Show
+                }
+            }
+            Piece::Show => {
+                self.show(world);
+                return ControlFlow::Break(());
+            }
+        };
+        ControlFlow::Continue(())
     }
-    // The meshes any animator drives: the others hold their own pose.
-    if let Some(access) = meshes {
-        (access.show_poses)(world, own);
-        (access.show_shared)(world, &together);
-        let driven = prepared.iter().flat_map(|p| &p.driven.set.meshes);
-        let all = driven.clone().fold(1u64, |sum, mesh| {
-            sum.wrapping_add((mesh.bits() + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-        });
-        let before = world.extension::<DrivenBefore>();
-        if before.0.swap(all, std::sync::atomic::Ordering::Relaxed) != all {
-            (access.set_animated)(world, &driven.copied().collect());
+
+    fn prepare(&mut self, world: &World) {
+        profiling::profile_scope!("Animation::prepare");
+        let meshes = helio_component::skinning::skinned_mesh_access();
+        let seconds = self.seconds;
+        world.extension::<SharedPoses>().begin();
+        let players: Vec<(Entity, Option<Arc<Driven>>)> = world
+            .query::<&AnimationComponent>()
+            .map(|(entity, player)| (entity, player.anim.driven.clone()))
+            .collect();
+        self.prepared = players
+            .into_par_iter()
+            .map(|(instance, known)| prepare(world, meshes, instance, known, seconds))
+            .collect();
+    }
+
+    /// What concerns all of them together, before anyone's step.
+    fn settle(&mut self, world: &mut World) {
+        profiling::profile_scope!("Animation::settle");
+        for prepared in &self.prepared {
+            // A change the world hears of: its assets load by it.
+            if let Some(binding) = &prepared.binding
+                && let Some(mut player) = world.get_mut::<AnimationComponent>(prepared.instance)
+            {
+                player.follow_mesh(Some(binding.clone()));
+            }
+        }
+        self.threshold = super::share::threshold(self.prepared.iter().filter_map(|p| p.span));
+        for (turn, player) in players_of(world, &self.prepared, 0..self.prepared.len()) {
+            player.anim.steps = self.prepared[turn].live;
+        }
+        course::follow(world, self.seconds);
+    }
+
+    fn step_some(&mut self, world: &mut World) {
+        profiling::profile_scope!("Animation::steps");
+        let shared = world.extension::<SharedPoses>();
+        let turns = self.turns..self.prepared.len().min(self.turns + PIECE);
+        self.turns = turns.end;
+        let (prepared, threshold, seconds) = (&self.prepared, self.threshold, self.seconds);
+        let stepped = players_of(world, prepared, turns)
+            .into_par_iter()
+            .map(|(turn, player)| {
+                let prepared = &prepared[turn];
+                let stepped = player.phase(turn as u32, prepared, threshold, &shared, seconds);
+                (turn, stepped)
+            })
+            .collect();
+        self.stepped.push(stepped);
+    }
+
+    fn show(&mut self, world: &mut World) {
+        move_owners(world, &self.prepared, &self.stepped);
+        profiling::profile_scope!("Animation::show");
+        let mut own = Vec::new();
+        let mut together = Vec::new();
+        for (turn, stepped) in self.stepped.drain(..).flatten() {
+            let driven = &self.prepared[turn].driven.set.meshes;
+            match stepped.shown {
+                Some(Shown::Own(bones, pose)) => own.extend(own_poses(driven, bones, pose)),
+                Some(Shown::Shared(pose)) => {
+                    together.extend(driven.iter().map(|mesh| (*mesh, pose.clone())));
+                }
+                None => {}
+            }
+        }
+        // The meshes any animator drives: the others hold their own pose.
+        if let Some(access) = helio_component::skinning::skinned_mesh_access() {
+            (access.show_poses)(world, own);
+            (access.show_shared)(world, &together);
+            let driven = self.prepared.iter().flat_map(|p| &p.driven.set.meshes);
+            let all = driven.clone().fold(1u64, |sum, mesh| {
+                sum.wrapping_add((mesh.bits() + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            });
+            let before = world.extension::<DrivenBefore>();
+            if before.0.swap(all, std::sync::atomic::Ordering::Relaxed) != all {
+                (access.set_animated)(world, &driven.copied().collect());
+            }
         }
     }
 }
 
+/// The animators of `prepared[range]` that are still there, in its order, each
+/// with its place in it.
+fn players_of<'w>(
+    world: &'w mut World,
+    prepared: &[Prepared],
+    range: Range<usize>,
+) -> Vec<(usize, &'w mut AnimationComponent)> {
+    let asked = prepared[range.clone()].iter().map(|p| p.instance);
+    let in_place = world
+        .query::<&AnimationComponent>()
+        .skip(range.start)
+        .take(range.len())
+        .map(|(instance, _)| instance)
+        .eq(asked.clone());
+    let players = world.query_mut::<&mut AnimationComponent>();
+    if in_place {
+        return range
+            .clone()
+            .zip(players.skip(range.start).map(|(_, player)| player))
+            .collect();
+    }
+    // The world changed since they were prepared: one is gone, or something was
+    // added to a player's own object.
+    let places: HashMap<Entity, usize> = asked.zip(range).collect();
+    let mut players: Vec<_> = players
+        .filter_map(|(instance, player)| Some((*places.get(&instance)?, player)))
+        .collect();
+    players.sort_by_key(|(turn, _)| *turn);
+    players
+}
+
 /// Move the objects of the animators whose motion moves them.
-fn move_owners(world: &World, prepared: &[Prepared], stepped: &[Stepped]) {
+fn move_owners(world: &World, prepared: &[Prepared], stepped: &[Vec<(usize, Stepped)>]) {
     profiling::profile_scope!("Animation::move");
-    let moves = |(prepared, stepped): (&Prepared, &Stepped)| {
-        if let (Some(delta), Some(owner)) = (&stepped.moved, prepared.owner) {
+    let moves = |(turn, stepped): &(usize, Stepped)| {
+        if let (Some(delta), Some(owner)) = (&stepped.moved, prepared[*turn].owner) {
             apply_root_motion(world, owner, delta);
         }
     };
-    let alone = |prepared: &Prepared| !prepared.driven.set.together;
-    (prepared.par_iter().zip(stepped))
-        .filter(|(prepared, _)| alone(prepared))
+    let alone = |turn: usize| !prepared[turn].driven.set.together;
+    (stepped.par_iter().flatten())
+        .filter(|(turn, _)| alone(*turn))
         .for_each(moves);
     // Several on one object move it one after the other, in their order.
-    (prepared.iter().zip(stepped))
-        .filter(|(prepared, _)| !alone(prepared))
+    (stepped.iter().flatten())
+        .filter(|(turn, _)| !alone(*turn))
         .for_each(moves);
 }
 
