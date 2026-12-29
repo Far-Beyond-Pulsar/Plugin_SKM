@@ -63,6 +63,7 @@ pub(crate) use share::SharedPoses;
 mod notifies;
 pub use notifies::{
     AnimStateEvent, AnimationNotifyCatalog, AnimationNotifyDiagnostic, AnimationNotifyEvent,
+    AnimationPhase,
     MONTAGE_LIFECYCLE_KINDS, MontageLifecycleEvent, SkeletalAnimationEvents,
     SkeletalAnimationEventsEventWriterExt, anim_state_descriptor, animation_notify_descriptor,
     animation_notify_state_descriptor, animation_source_for_file,
