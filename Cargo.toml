@@ -25,6 +25,8 @@ plugin_editor_api = { workspace = true, optional = true }
 # Animation files changed on disk are asset updates (`engine_fs::AssetChangeKind`).
 engine_fs = { workspace = true }
 ui_types_common = { workspace = true }
+# The contract its timeline driver is registered through.
+pulsar_timeline = { workspace = true }
 # The plugin gate and the registrations' collection.
 pulsar_plugins = { workspace = true }
 # The plugin's crates.

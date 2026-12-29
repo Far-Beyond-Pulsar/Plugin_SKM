@@ -57,6 +57,8 @@ use crate::anim_source::ProjectAnimSource;
 mod rig;
 #[path = "share.rs"]
 mod share;
+#[path = "timeline.rs"]
+mod timeline;
 pub(crate) use share::SharedPoses;
 
 #[path = "notifies.rs"]
@@ -71,6 +73,7 @@ pub use notifies::{
     register_animation_notifies, register_montage_events, register_notify_events,
     run_animation_phase, show_pose,
 };
+pub(crate) use notifies::{follow_driven_mesh, load_sequence_for_events};
 
 /// The animator's class name: its records, events and script references.
 pub const ANIMATION_COMPONENT: &str = "AnimationComponent";
@@ -352,6 +355,9 @@ pub struct AnimationComponent {
     /// Per-component animation state: the instance, parameters and Montages.
     #[serde(skip)]
     anim: AnimRuntime,
+    /// Clips a sequence has on it, over everything above.
+    #[serde(skip)]
+    anim_timeline: timeline::TimelineLayer,
     /// Evaluated parent-composed transforms in skeleton-local space, ordered
     /// exactly like `loaded_skeleton.bones`. These are pre-inverse-bind and
     /// intended for runtime consumers such as articulated physics bodies.
@@ -554,6 +560,7 @@ impl AnimationComponent {
         // teardown ends every active notify state once, and each Montage reports Cancelled
         self.notify_playback.end_all(EndReason::Teardown);
         self.notify_playback.push_lifecycle_events(&cancelled);
+        self.clear_timeline();
         self.pending_root_motion = None;
         self.root_motion_moves.clear();
         self.physics_bone_overrides.clear();
@@ -727,7 +734,7 @@ impl AnimationComponent {
         let Some(instance) = self.anim.instance.as_mut() else {
             return;
         };
-        let pose = instance.catch_up().clone();
+        let mut pose = instance.catch_up().clone();
         self.anim.share.shown = None;
         let Some(runtime) = &self.anim.skeleton else {
             return;
@@ -737,6 +744,9 @@ impl AnimationComponent {
             return;
         }
         self.name_bones();
+        if self.on_timeline() {
+            self.with_timeline(Arc::make_mut(&mut pose));
+        }
         let Some(runtime) = &self.anim.skeleton else {
             return;
         };
@@ -1339,6 +1349,7 @@ pub fn animation_asset_changed(world: &mut World, changed: &Path) -> usize {
     if !is_animation_asset_file(changed) {
         return 0;
     }
+    crate::timeline_driver::forget(changed);
     reload_animation_dependencies(world, changed)
 }
 
@@ -1448,7 +1459,7 @@ impl AnimationComponent {
 
 /// The skeletal mesh component a script or Blueprint reference names: the
 /// instance itself, or the first one on its owner object.
-fn player_instance(world: &World, entity: Entity) -> Result<Entity, String> {
+pub(crate) fn player_instance(world: &World, entity: Entity) -> Result<Entity, String> {
     if world.get::<AnimationComponent>(entity).is_some() {
         return Ok(entity);
     }

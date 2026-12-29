@@ -22,6 +22,15 @@ other crates register nothing. A game links the root without `editor`; the
 editor links it with. The editor crate still builds as a DLL plugin
 (`export_plugin!`, without `builtin`).
 
+## Sequences
+
+The root registers the `animation` driver of `pulsar_timeline` for `.animseq` clips. A clip poses the animator
+of the object its track is bound to, over whatever that animator plays, by the clip's weight; clips that overlap
+blend by their weights. Nothing the component saves changes, so releasing a clip, saving or starting Play needs
+no restore. A playing clip raises the notifies it passes (a loop's wrap included); scrubbing, baking and jumps
+raise none. The sequence file is read off the calling thread, so `length` and `ready` answer once it has arrived.
+Clips carry no root motion onto the object: the sequence's transform track places it.
+
 ## Controls
 
 The status bar of every editor shows what the pointer and keys do there. These work everywhere:

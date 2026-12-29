@@ -3,7 +3,7 @@
 
 use animation_component::{
     animation_asset_changed, flush_animation_notifies, records, register_notify_events,
-    relink_animators, run_animation_phase, show_pose, AnimationComponent,
+    relink_animators, run_animation_phase, show_pose, AnimationComponent, AnimationTimelineDriver,
 };
 use engine_backend::scene::game_hooks::{
     AssetChangedRegistration, AssetLinksChangedRegistration, ScriptVariableResolver,
@@ -55,6 +55,17 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "animation.asset_links",
         relink: relink_animators,
+    });
+
+    // ── Timelines ───────────────────────────────────────────────────────────
+
+    // A sequence's animation clips pose the bound object's animator.
+    p.add(pulsar_timeline::DriverRegistration {
+        origin: p.origin(),
+        name: "animation",
+        label: "Animation",
+        extensions: &["animseq"],
+        driver: &AnimationTimelineDriver,
     });
 
     // ── Skinning ────────────────────────────────────────────────────────────

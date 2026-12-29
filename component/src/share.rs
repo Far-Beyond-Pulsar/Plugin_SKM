@@ -160,7 +160,9 @@ impl AnimationComponent {
     pub(crate) fn plan_share(&mut self, span: Option<f32>, threshold: f32) {
         let shares_now = self.anim.share.shown.is_some();
         let under = threshold * if shares_now { LEAVES_ABOVE } else { 1.0 };
-        let held = self.physics_pose.is_some() || !self.physics_bone_overrides.is_empty();
+        let held = self.physics_pose.is_some()
+            || !self.physics_bone_overrides.is_empty()
+            || self.on_timeline();
         let step = span
             .filter(|span| *span < under && self.playing && !held && self.loaded_skeleton.is_some())
             .map(|span| if span < TINY { TINY_STEP } else { STEP });

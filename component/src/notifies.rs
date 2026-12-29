@@ -31,7 +31,7 @@ use skeletal_assets::notifies::{AnimationNotify, NotifyField, NotifyTarget, Noti
 use skeletal_assets::runtime::trajectory::Stand;
 use smallvec::SmallVec;
 
-pub(super) fn load_sequence_for_events(path: &std::path::Path) -> Result<AnimSeqAsset, String> {
+pub(crate) fn load_sequence_for_events(path: &std::path::Path) -> Result<AnimSeqAsset, String> {
     let text = skeletal_assets::assets::read_text(path).map_err(|e| e.to_string())?;
     let sequence = AnimSeqAsset::parse(&text)?;
     if !sequence.features.notifies.is_empty() && AnimSeqAsset::peek_id(&text).is_none() {
@@ -1282,6 +1282,22 @@ fn driven_meshes(
     }
 }
 
+/// Bring animator `instance` onto the skeleton of the mesh it drives, as the
+/// animation phase does: a sequence poses it where no phase runs.
+pub(crate) fn follow_driven_mesh(world: &mut World, instance: Entity) {
+    let Some(access) = helio_component::skinning::skinned_mesh_access() else {
+        return;
+    };
+    let Some(leader) = driven_meshes(world, access, instance).leader else {
+        return;
+    };
+    if let Some(binding) = (access.binding)(world, leader)
+        && let Some(mut player) = world.get_mut::<AnimationComponent>(instance)
+    {
+        player.follow_mesh(Some(binding));
+    }
+}
+
 /// Show animator `instance`'s pose on every mesh it drives now, if it changed (a
 /// physics rig drove or released bones after the animation phase).
 pub fn show_pose(world: &mut World, instance: Entity) {
@@ -1675,6 +1691,20 @@ impl NotifyPlayback {
         result
     }
 
+    /// Queue what the timeline's clips raised. Where nothing delivers (an
+    /// editor preview) the oldest go.
+    pub(super) fn push_played(&mut self, occurrences: Vec<NotifyOccurrence>) {
+        const MOST_WAITING: usize = 1024;
+        let generation = self.generation;
+        self.pending.extend(
+            occurrences
+                .into_iter()
+                .map(|played| PendingNotify::new(Raised::Played(played), generation)),
+        );
+        let over = self.pending.len().saturating_sub(MOST_WAITING);
+        self.pending.drain(..over);
+    }
+
     pub(super) fn push_lifecycle_events(&mut self, events: &[MontageEvent]) {
         let generation = self.generation;
         self.push_lifecycle(events.iter(), generation);
@@ -1720,6 +1750,12 @@ impl NotifyPlayback {
                 .into_iter()
                 .map(|played| PendingNotify::new(Raised::Played(played), generation)),
         );
+    }
+
+    /// Occurrences not yet delivered.
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> usize {
+        self.pending.len()
     }
 
     /// Notify states currently active across all playbacks.

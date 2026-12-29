@@ -325,6 +325,15 @@ impl NotifyTracker {
         Self::default()
     }
 
+    /// A tracker whose playback instances are numbered after `first`, for an
+    /// owner that keeps several.
+    pub fn numbered_from(first: u64) -> Self {
+        Self {
+            next_instance: first,
+            ..Self::default()
+        }
+    }
+
     /// Number of live playbacks (with or without notify content).
     pub fn live_playbacks(&self) -> usize {
         self.playbacks.len()
