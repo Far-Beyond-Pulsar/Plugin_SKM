@@ -7,7 +7,7 @@
 //!   and shows its pose on that mesh
 //!   (`helio_component::skinning::SkinnedMeshAccess`, the meshes').
 //! - What the engine runs for it: the animation phase and the notifies
-//!   ([`run_animation_phase`], [`flush_animation_notifies`],
+//!   ([`AnimationPhase`], [`flush_animation_notifies`],
 //!   [`component_animation_notify_events`]), the pose a physics rig reads and
 //!   drives ([`AnimationComponent::apply_physics_bones`], [`show_pose`]) and
 //!   the record migration that split the animator from the skinned mesh

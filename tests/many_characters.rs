@@ -12,7 +12,7 @@ use skeletal_animation_plugin as _;
 
 use std::sync::Arc;
 
-use animation_component::{run_animation_phase, AnimationComponent};
+use animation_component::{run_animation_phase, AnimationComponent, AnimationPhase};
 use common::{open_project_of, Game, Project, PROJECT};
 use meshes_component::components::{ShownShared, SkeletalMeshComponent};
 use pulsar_reflection::{AssetRef, SkeletonAssetKind};
@@ -254,6 +254,48 @@ fn far_ones_move_their_clocks_once_a_pose_in_turn() {
         run_animation_phase(w, 0.1);
         let after = clocks(w);
         assert!(before.iter().zip(&after).all(|(a, b)| a.0 != b.0));
+    });
+}
+
+/// A frame may be drawn between two pieces of the phase, and an editor's panel
+/// may take a character away there.
+#[test]
+fn a_phase_in_pieces_shows_everyone_at_once_and_passes_over_who_is_gone() {
+    let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
+    let project = open_project_of(BONES);
+    let (game, mut animators) = crowd(&project, 2_100);
+    game.with(|w| {
+        let shown = |w: &World| -> std::collections::HashMap<Entity, u64> {
+            let shown = w.query::<&ShownShared>();
+            shown.map(|(mesh, pose)| (mesh, pose.0.id())).collect()
+        };
+        let clock = |w: &World, a: Entity| animator(w, a).animation().unwrap().report.spans[0].to;
+        drawn_as(w, 0.01);
+        for _ in 0..12 {
+            run_animation_phase(w, 1.0 / 60.0);
+        }
+        let before = shown(w);
+        assert_eq!(before.len(), animators.len());
+        let clocks: Vec<f64> = animators.iter().map(|a| clock(w, *a)).collect();
+        // Longer than a pose stands for: everyone's turn.
+        let mut phase = AnimationPhase::new(0.1);
+        let mut pieces = 1;
+        while phase.go_on(w).is_continue() {
+            pieces += 1;
+            if pieces == 3 {
+                w.despawn(animators.remove(7));
+            }
+            let now = shown(w);
+            assert!(before.iter().all(|(mesh, pose)| now[mesh] == *pose));
+        }
+        assert_eq!(pieces, 5, "both halves of the crowd have their own");
+        let now = shown(w);
+        let moved = before.iter().filter(|(mesh, pose)| now[*mesh] != **pose);
+        assert_eq!(moved.count(), animators.len());
+        let clocks = clocks.iter().enumerate().filter(|(i, _)| *i != 7);
+        for (a, (_, before)) in animators.iter().zip(clocks) {
+            assert_ne!(clock(w, *a), *before);
+        }
     });
 }
 
