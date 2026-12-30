@@ -32,6 +32,8 @@ ui_common         = { workspace = true }
 # Assets are read in editor tasks.
 editor_task_queue = { workspace = true }
 engine_fs         = { workspace = true }
+# Which project is open.
+engine_state      = { workspace = true }
 # The asset reference property editors (`asset_ref_editors`) are GPUI-typed.
 pulsar_reflection = { workspace = true, features = ["prims-gpui"] }
 # The physics plugin's .physasset schema: the viewport draws a rig's bodies,

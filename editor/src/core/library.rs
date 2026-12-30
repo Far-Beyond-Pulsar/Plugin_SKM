@@ -1,7 +1,7 @@
 //! Which project a file belongs to, and the project's files by extension.
 //! What the files hold and refer to is [`super::asset_index`]'s.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Directories never scanned.
 const SKIPPED_DIRS: [&str; 5] = ["target", "node_modules", ".git", ".pulsar", ".cargo"];
@@ -30,6 +30,47 @@ pub fn project_root(file: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// [`project_root`] of the file an editor shows: the open project when the file
+/// is in it. That needs no disk access, as an editor is made on the UI thread.
+/// Only a file outside it is looked up on disk.
+pub fn editor_project_root(file: &Path) -> PathBuf {
+    let open = engine_state::get_project_path().map_or_else(PathBuf::new, PathBuf::from);
+    root_in(file, &open)
+}
+
+fn root_in(file: &Path, open_project: &Path) -> PathBuf {
+    let is_inside =
+        !open_project.as_os_str().is_empty() && path_key(file).starts_with(path_key(open_project));
+    if is_inside {
+        open_project.to_path_buf()
+    } else {
+        project_root(file)
+    }
+}
+
+/// `path` with `.` and `..` applied and, on Windows, its case folded and the
+/// verbatim prefix dropped.
+fn path_key(path: &Path) -> PathBuf {
+    let mut key = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !key.pop() {
+                    key.push(component);
+                }
+            }
+            other => key.push(other),
+        }
+    }
+    if cfg!(windows) {
+        let folded = key.to_string_lossy().to_lowercase();
+        return PathBuf::from(folded.strip_prefix(r"\\?\").unwrap_or(&folded));
+    }
+    key
+}
+
+/// Whether two paths name one file. Reads the disk: call it off the UI thread.
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -102,11 +143,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_file_of_the_open_project_needs_no_disk_access() {
+        // Nothing here exists, so a lookup on disk would find another root.
+        let root = std::env::temp_dir().join("skm_editor_no_such_project");
+        assert_eq!(root_in(&root.join("anim/./Human.skeleton"), &root), root);
+    }
+
+    #[test]
     fn the_project_root_is_found_from_a_file_inside_it() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Pulsar.toml"), "").unwrap();
         let file = dir.path().join("anim/rigs/Human.skeleton");
         assert_eq!(project_root(&file), dir.path());
+        assert_eq!(root_in(&file, &dir.path().join("another")), dir.path());
         let loose = tempfile::tempdir().unwrap();
         assert_eq!(project_root(&loose.path().join("A.skeleton")), loose.path());
     }

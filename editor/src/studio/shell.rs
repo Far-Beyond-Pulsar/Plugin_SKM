@@ -218,7 +218,7 @@ impl<E: Studio> Shell<E> {
 
     pub fn new(path: &Path, cx: &mut App) -> Self {
         Self {
-            root: crate::core::library::project_root(path),
+            root: crate::core::library::editor_project_root(path),
             focus: cx.focus_handle(),
             clock: Clock::default(),
             fields: Fields::default(),
@@ -404,21 +404,17 @@ fn watch_files<E: Studio>(this: &E, window: &mut Window, cx: &mut Context<E>) {
                 }
                 continue;
             }
-            let mine = touched
-                .iter()
-                .any(|path| crate::core::library::same_file(path, &own));
-            let others: Vec<PathBuf> = touched
-                .into_iter()
-                .filter(|path| !crate::core::library::same_file(path, &own))
-                .collect();
-            let changed = !others.is_empty();
-            let root = root.clone();
+            let (root, own) = (root.clone(), own.clone());
             let record = async move {
+                let (mine, others): (Vec<PathBuf>, Vec<PathBuf>) = touched
+                    .into_iter()
+                    .partition(|path| crate::core::library::same_file(path, &own));
                 others
                     .iter()
-                    .for_each(|path| asset_index::record_asset(&root, path))
+                    .for_each(|path| asset_index::record_asset(&root, path));
+                (!mine.is_empty(), !others.is_empty())
             };
-            cx.background_executor().spawn(record).await;
+            let (mine, changed) = cx.background_executor().spawn(record).await;
             let alive = this.update_in(cx, |this, window, cx| {
                 if mine && this.model().changed_on_disk() {
                     this.shell_mut().external_change = true;
