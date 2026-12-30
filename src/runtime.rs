@@ -4,7 +4,7 @@
 use animation_component::{
     animation_asset_changed, flush_animation_notifies, read_assets_ahead, records,
     register_notify_events, relink_animators, show_pose, AnimationComponent, AnimationPhase,
-    AnimationTimelineDriver,
+    AnimationTimelineDriver, SocketAttachmentComponent, follow_sockets,
 };
 use engine_backend::scene::game_hooks::{
     AssetChangedRegistration, AssetLinksChangedRegistration, AssetReadAheadRegistration,
@@ -25,6 +25,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         ..ClassSpec::default()
     });
 
+    // What a character holds at a socket or bone.
+    p.components()
+        .class::<SocketAttachmentComponent>(ClassSpec::default());
+
     // ── Game loop ───────────────────────────────────────────────────────────
 
     // The animation: its phase before the game's systems (physics reads this
@@ -37,6 +41,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             Box::new(move |world| phase.go_on(world))
         }),
         after_scripts: Some(publish_animation_notifies),
+    });
+    // Held objects go to their sockets after physics and the scripts have
+    // moved whoever holds them.
+    p.add(TickPhaseRegistration {
+        origin: p.origin(),
+        name: "skeletal_animation_sockets",
+        before_systems: None,
+        after_scripts: Some(|world, _, _| follow_sockets(world, SOCKET_SEARCH_STEP)),
     });
 
     // An animator's events, for scripts, are the notifies its animation
@@ -132,6 +144,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         kind_of: animation_change,
     });
 }
+
+/// How much the search for a holder named by a name that nothing has yet
+/// advances each tick: the phase is not told how long the tick was.
+const SOCKET_SEARCH_STEP: f32 = 1.0 / 60.0;
 
 /// What the animators play can be subscribed to before the first script runs.
 const NOTIFY_EVENTS: System = System::new("pulsar.animation.notify_events", |frame| {
