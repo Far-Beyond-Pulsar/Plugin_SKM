@@ -84,6 +84,14 @@ pub struct UpdateReport {
     pub substeps: u32,
 }
 
+/// How the character holds itself, for the parameters that follow it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub crouching: bool,
+    pub swimming: bool,
+    pub falling: bool,
+}
+
 pub struct AnimInstance {
     skeleton: Arc<RuntimeSkeleton>,
     graph: Option<Arc<CompiledGraph>>,
@@ -337,17 +345,20 @@ impl AnimInstance {
         !self.following.is_empty()
     }
 
-    /// The character stands here, `seconds` after it was last said: fill the
-    /// parameters that follow how it moves.
-    pub fn follow_motion(&mut self, stand: Stand, seconds: f32) {
+    /// The character stands here and holds itself so, `seconds` after it was
+    /// last said: fill the parameters that follow how it moves.
+    pub fn follow_motion(&mut self, stand: Stand, held: Held, seconds: f32) {
         self.pace.note(stand.at, seconds);
         for &(i, motion) in &self.following {
             let value = match motion {
-                Motion::Speed => Some(self.pace.speed() * 100.0),
-                Motion::Direction => self.pace.direction(stand.rotation),
+                Motion::Speed => Some(Value::Float(self.pace.speed() * 100.0)),
+                Motion::Direction => self.pace.direction(stand.rotation).map(Value::Float),
+                Motion::Crouching => Some(Value::Bool(held.crouching)),
+                Motion::Swimming => Some(Value::Bool(held.swimming)),
+                Motion::Falling => Some(Value::Bool(held.falling)),
             };
             if let Some(value) = value {
-                self.params.values[i] = Value::Float(value);
+                self.params.values[i] = value;
             }
         }
     }

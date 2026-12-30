@@ -1037,6 +1037,9 @@ SkeletalEditor.GraphProperties.On: "Ligado"
 SkeletalEditor.GraphProperties.Off: "Desligado"
 SkeletalEditor.GraphProperties.Scripts: "Scripts"
 SkeletalEditor.GraphProperties.HowFastItMovesCmS: "Quão rápido se move (cm/s)"
+SkeletalEditor.GraphProperties.WhetherItCrouches: "Se está agachado"
+SkeletalEditor.GraphProperties.WhetherItSwims: "Se está nadando"
+SkeletalEditor.GraphProperties.WhetherItIsInTheAir: "Se está no ar"
 SkeletalEditor.GraphProperties.WhichWayItMovesDegrees: "Para onde se move (graus)"
 
 # Shell

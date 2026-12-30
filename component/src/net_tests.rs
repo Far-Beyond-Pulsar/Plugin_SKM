@@ -137,3 +137,124 @@ fn drain_twice() -> usize {
     assert!(!c.drain_root_motion_moves().is_empty());
     c.drain_root_motion_moves().len()
 }
+
+/// The Montage both machines have in their project.
+fn shared_montage() -> Arc<CompiledMontage> {
+    let rig = rig();
+    compile_montage_asset(
+        &rig,
+        &montage_asset(&rig, skeletal_assets::montage::MontageRootMotion::Montage),
+    )
+}
+
+/// A walking character with `montage` at hand, after its first frame.
+fn animated(
+    world: &mut World,
+    hub: &pulsar_events::EventHub,
+    state: &mut ComponentRuntimeState,
+    montage: &Arc<CompiledMontage>,
+) -> (pulsar_scenedb::Entity, pulsar_scenedb::Entity) {
+    let rig = rig();
+    let graph = walk_graph(&rig, true);
+    let owner = owner_with_transform(world);
+    let mut c = component(&rig, &graph);
+    c.root_motion_mode = RootMotionModeSetting::RootMotionFromEverything;
+    let instance = pulsar_world_registry::attach_value(world, owner, c).unwrap();
+    frame(world, hub, 0.0, state);
+    // What the player's machine compiles from the project's files.
+    let cache = &mut animator(world, instance).anim.montages;
+    cache.insert(montage.id.clone(), montage.clone());
+    (owner, instance)
+}
+
+fn animator(world: &mut World, instance: pulsar_scenedb::Entity) -> &mut AnimationComponent {
+    world
+        .get_mut::<AnimationComponent>(instance)
+        .unwrap()
+        .into_inner()
+}
+
+/// How many Montages the instance has running.
+fn running(component: &AnimationComponent) -> usize {
+    component.animation().unwrap().montages.instances().len()
+}
+
+#[test]
+fn a_players_machine_does_with_montages_what_the_server_says() {
+    let hub = registered_hub();
+    let (mut server, mut client) = (World::new(), World::new());
+    let (mut there, mut here) = Default::default();
+    let montage = shared_montage();
+    let (_, theirs) = animated(&mut server, &hub, &mut there, &montage);
+    let (_, mine) = animated(&mut client, &hub, &mut here, &montage);
+    let handle = animator(&mut server, theirs)
+        .play_compiled_montage(montage, 1.0, None)
+        .unwrap();
+    animator(&mut server, theirs).say_montages(0.0);
+    let said = animator(&mut server, theirs).net_montages.clone();
+
+    let player = animator(&mut client, mine);
+    player.net_montages = said.clone();
+    player.follow_montages(0.0);
+    assert_eq!(running(player), 1, "{said}");
+    player.follow_montages(0.0);
+    assert_eq!(running(player), 1, "heard again, not played again");
+
+    animator(&mut server, theirs).stop_montage(handle, Some(0.0));
+    animator(&mut server, theirs).say_montages(0.0);
+    let stopped = animator(&mut server, theirs).net_montages.clone();
+    let player = animator(&mut client, mine);
+    player.net_montages = stopped;
+    player.follow_montages(0.0);
+    frame(&mut client, &hub, 0.25, &mut here);
+    assert_eq!(running(animator(&mut client, mine)), 0);
+}
+
+#[test]
+fn a_montage_a_player_started_is_not_started_again_by_the_servers_word() {
+    let hub = registered_hub();
+    let (mut server, mut client) = (World::new(), World::new());
+    let (mut there, mut here) = Default::default();
+    let montage = shared_montage();
+    let (_, theirs) = animated(&mut server, &hub, &mut there, &montage);
+    let (_, mine) = animated(&mut client, &hub, &mut here, &montage);
+    for (world, instance) in [(&mut server, theirs), (&mut client, mine)] {
+        animator(world, instance)
+            .play_compiled_montage(montage.clone(), 1.0, None)
+            .unwrap();
+    }
+    animator(&mut server, theirs).say_montages(0.0);
+    let said = animator(&mut server, theirs).net_montages.clone();
+    let player = animator(&mut client, mine);
+    player.net_montages = said;
+    player.follow_montages(0.1);
+    assert_eq!(running(player), 1);
+    assert_eq!(player.montage_net.followed_serials(), [1]);
+}
+
+#[test]
+fn root_motion_over_a_network_is_left_to_whoever_walks_or_moves_the_object() {
+    use pulsar_world_registry::pulsar_scene_model::motion::{Drawn, Mirrored};
+    let hub = registered_hub();
+    let mut world = World::new();
+    let mut state = ComponentRuntimeState::default();
+    let montage = shared_montage();
+    let (owner, _) = animated(&mut world, &hub, &mut state, &montage);
+    let start = owner_position(&world, owner);
+
+    world.insert(owner, Drawn::default());
+    for _ in 0..4 {
+        frame(&mut world, &hub, 0.25, &mut state);
+    }
+    assert_eq!(owner_position(&world, owner), start, "its steps walk it");
+    let drawn = world.get_mut::<Drawn>(owner).unwrap().take();
+    assert!(
+        (drawn.length() - 4.0).abs() < 1e-2,
+        "1 s of walking: {drawn}"
+    );
+
+    world.remove::<Drawn>(owner);
+    world.insert(owner, Mirrored::default());
+    frame(&mut world, &hub, 0.25, &mut state);
+    assert_eq!(owner_position(&world, owner), start, "the server moves it");
+}
