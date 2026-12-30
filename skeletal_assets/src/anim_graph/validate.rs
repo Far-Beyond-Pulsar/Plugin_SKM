@@ -88,13 +88,17 @@ pub fn validate(asset: &AnimationGraphAsset) -> Vec<Diagnostic> {
                 .at(&parameter.id),
             );
         }
-        if parameter.follows.is_some() && parameter.ty != ParamType::Float {
+        if let Some(motion) = parameter.follows.filter(|m| m.ty() != parameter.ty) {
             out.push(
                 Diagnostic::error(
                     "graph.parameter_follows",
                     format!(
-                        "Parameter `{}` follows how the character moves, which only a number can",
-                        parameter.name
+                        "Parameter `{}` follows how the character moves, so it must be {}",
+                        parameter.name,
+                        match motion.ty() {
+                            ParamType::Bool => "on or off",
+                            _ => "a number",
+                        }
                     ),
                 )
                 .at(&parameter.id),

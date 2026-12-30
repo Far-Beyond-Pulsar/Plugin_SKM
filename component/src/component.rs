@@ -527,11 +527,12 @@ impl AnimationComponent {
     pub(crate) fn follow_motion(
         &mut self,
         stand: Option<skeletal_assets::runtime::trajectory::Stand>,
+        held: skeletal_assets::runtime::anim_instance::Held,
         seconds: f32,
     ) {
         self.anim.unmeasured += seconds;
         if let (Some(instance), Some(stand)) = (self.anim.instance.as_mut(), stand) {
-            instance.follow_motion(stand, std::mem::take(&mut self.anim.unmeasured));
+            instance.follow_motion(stand, held, std::mem::take(&mut self.anim.unmeasured));
         }
     }
 

@@ -1,0 +1,37 @@
+{
+  "version": 2,
+  "id": "5ce1e7a3-0000-4000-8000-000000000004",
+  "name": "Humanoid Swim",
+  "skeleton": "5ce1e7a0-0000-4000-8000-000000000001",
+  "x_axis": {
+    "name": "Speed",
+    "min": 0.0,
+    "max": 150.0,
+    "grid_divisions": 2,
+    "edge": "clamp",
+    "smoothing_time": 0.15
+  },
+  "samples": [
+    {
+      "id": "s-idle",
+      "sequence": "5ce1e7a2-0000-4000-8000-000000000009",
+      "x": 0.0,
+      "play_rate": 1.0,
+      "looping": "loop",
+      "phase_offset": 0.0
+    },
+    {
+      "id": "s-move",
+      "sequence": "5ce1e7a2-0000-4000-8000-00000000000a",
+      "x": 150.0,
+      "play_rate": 1.0,
+      "looping": "loop",
+      "phase_offset": 0.0
+    }
+  ],
+  "sync": {
+    "mode": "phase",
+    "leader": "s-move"
+  },
+  "description": "A 1D blend space on Speed (cm/s): treading water at rest, crawl at 150."
+}

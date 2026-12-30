@@ -911,6 +911,7 @@ struct Prepared {
     span: Option<f32>,
     /// Where it is, for one whose graph follows how it moves.
     stand: Option<Stand>,
+    held: skeletal_assets::runtime::anim_instance::Held,
 }
 
 /// What one animator's step leaves for the world.
@@ -1188,6 +1189,10 @@ fn prepare(
     let stand = link
         .filter(|_| follows)
         .and_then(|(_, owner)| course::stand(world, owner));
+    let held = link
+        .filter(|_| follows)
+        .map(|(_, owner)| course::held(world, owner))
+        .unwrap_or_default();
     Prepared {
         instance,
         owner: link.map(|(_, owner)| owner),
@@ -1196,6 +1201,7 @@ fn prepare(
         binding,
         span,
         stand,
+        held,
     }
 }
 
@@ -1222,7 +1228,7 @@ impl AnimationComponent {
         if prepared.live {
             self.plan_share(prepared.span, threshold);
             if let Some(seconds) = self.clocks_due(seconds) {
-                self.follow_motion(prepared.stand, seconds);
+                self.follow_motion(prepared.stand, prepared.held, seconds);
                 // a failed suffix is retried in the next AfterScripts publication phase.
                 self.animation_phase_step(seconds);
                 self.find_shared(shared);

@@ -1034,6 +1034,9 @@ SkeletalEditor.GraphProperties.On: "オン"
 SkeletalEditor.GraphProperties.Off: "オフ"
 SkeletalEditor.GraphProperties.Scripts: "スクリプト"
 SkeletalEditor.GraphProperties.HowFastItMovesCmS: "移動する速さ (cm/s)"
+SkeletalEditor.GraphProperties.WhetherItCrouches: "しゃがんでいるか"
+SkeletalEditor.GraphProperties.WhetherItSwims: "泳いでいるか"
+SkeletalEditor.GraphProperties.WhetherItIsInTheAir: "空中にいるか"
 SkeletalEditor.GraphProperties.WhichWayItMovesDegrees: "移動する方向 (度)"
 
 # Shell
