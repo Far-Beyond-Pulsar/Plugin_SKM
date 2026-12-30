@@ -8,7 +8,7 @@ use animation_component::{
 };
 use engine_backend::scene::game_hooks::{
     AssetChangedRegistration, AssetLinksChangedRegistration, AssetReadAheadRegistration,
-    ScriptVariableResolver, TickPhaseRegistration,
+    BeforeSaveRegistration, ScriptVariableResolver, TickPhaseRegistration,
 };
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use helio_component::skinning::{SkeletalPose, SkeletalPoseAccess};
@@ -37,6 +37,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             Box::new(move |world| phase.go_on(world))
         }),
         after_scripts: Some(publish_animation_notifies),
+    });
+
+    // A saved game keeps where each sequence was (the component says what
+    // else).
+    p.add(BeforeSaveRegistration {
+        origin: p.origin(),
+        name: "animation.playback",
+        before_save: |world, _scope| animation_component::keep_playback(world),
     });
 
     // An animator's events, for scripts, are the notifies its animation
