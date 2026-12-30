@@ -1,5 +1,5 @@
 {
-  "description": "Locomotion for the example humanoid: a state machine (Idle, Locomotion, Jump) driven by two parameters, then a Slot where montages (slash, wave) play on the upper body. The Locomotion state plays the 1D blend space by the Speed parameter; the transitions are small rule graphs.",
+  "description": "Locomotion for the example humanoid: a state machine (Idle, Locomotion, Crouch, Jump, Swim) driven by parameters that follow the character, then a Slot where montages (slash, wave) play on the upper body. The Locomotion, Crouch and Swim states each play a 1D blend space by the Speed parameter; the transitions are small rule graphs.",
   "id": "5ce1e7a5-0000-4000-8000-000000000001",
   "main": {
     "comments": [],
@@ -139,9 +139,26 @@
     },
     {
       "default": false,
-      "description": "True while the character is in the air.",
+      "description": "True while the character is in the air. It follows the character until a script sets it.",
+      "follows": "falling",
       "id": "param-is-falling",
       "name": "IsFalling",
+      "type": "bool"
+    },
+    {
+      "default": false,
+      "description": "True while the character is crouched. It follows the character until a script sets it.",
+      "follows": "crouching",
+      "id": "param-is-crouching",
+      "name": "IsCrouching",
+      "type": "bool"
+    },
+    {
+      "default": false,
+      "description": "True while the character swims. It follows the character until a script sets it.",
+      "follows": "swimming",
+      "id": "param-is-swimming",
+      "name": "IsSwimming",
       "type": "bool"
     }
   ],
@@ -238,6 +255,150 @@
             "source_pin": "arrive",
             "target_node": "t_land",
             "target_pin": "to"
+          },
+          {
+            "connection_type": "Data",
+            "id": "idle.leave->t_swim_idle.from",
+            "source_node": "idle",
+            "source_pin": "leave",
+            "target_node": "t_swim_idle",
+            "target_pin": "from"
+          },
+          {
+            "connection_type": "Data",
+            "id": "swim.arrive->t_swim_idle.to",
+            "source_node": "swim",
+            "source_pin": "arrive",
+            "target_node": "t_swim_idle",
+            "target_pin": "to"
+          },
+          {
+            "connection_type": "Data",
+            "id": "loco.leave->t_swim_loco.from",
+            "source_node": "loco",
+            "source_pin": "leave",
+            "target_node": "t_swim_loco",
+            "target_pin": "from"
+          },
+          {
+            "connection_type": "Data",
+            "id": "swim.arrive->t_swim_loco.to",
+            "source_node": "swim",
+            "source_pin": "arrive",
+            "target_node": "t_swim_loco",
+            "target_pin": "to"
+          },
+          {
+            "connection_type": "Data",
+            "id": "crouch.leave->t_swim_crouch.from",
+            "source_node": "crouch",
+            "source_pin": "leave",
+            "target_node": "t_swim_crouch",
+            "target_pin": "from"
+          },
+          {
+            "connection_type": "Data",
+            "id": "swim.arrive->t_swim_crouch.to",
+            "source_node": "swim",
+            "source_pin": "arrive",
+            "target_node": "t_swim_crouch",
+            "target_pin": "to"
+          },
+          {
+            "connection_type": "Data",
+            "id": "jump.leave->t_swim_jump.from",
+            "source_node": "jump",
+            "source_pin": "leave",
+            "target_node": "t_swim_jump",
+            "target_pin": "from"
+          },
+          {
+            "connection_type": "Data",
+            "id": "swim.arrive->t_swim_jump.to",
+            "source_node": "swim",
+            "source_pin": "arrive",
+            "target_node": "t_swim_jump",
+            "target_pin": "to"
+          },
+          {
+            "connection_type": "Data",
+            "id": "swim.leave->t_leave_water.from",
+            "source_node": "swim",
+            "source_pin": "leave",
+            "target_node": "t_leave_water",
+            "target_pin": "from"
+          },
+          {
+            "connection_type": "Data",
+            "id": "idle.arrive->t_leave_water.to",
+            "source_node": "idle",
+            "source_pin": "arrive",
+            "target_node": "t_leave_water",
+            "target_pin": "to"
+          },
+          {
+            "connection_type": "Data",
+            "id": "idle.leave->t_crouch_idle.from",
+            "source_node": "idle",
+            "source_pin": "leave",
+            "target_node": "t_crouch_idle",
+            "target_pin": "from"
+          },
+          {
+            "connection_type": "Data",
+            "id": "crouch.arrive->t_crouch_idle.to",
+            "source_node": "crouch",
+            "source_pin": "arrive",
+            "target_node": "t_crouch_idle",
+            "target_pin": "to"
+          },
+          {
+            "connection_type": "Data",
+            "id": "loco.leave->t_crouch_loco.from",
+            "source_node": "loco",
+            "source_pin": "leave",
+            "target_node": "t_crouch_loco",
+            "target_pin": "from"
+          },
+          {
+            "connection_type": "Data",
+            "id": "crouch.arrive->t_crouch_loco.to",
+            "source_node": "crouch",
+            "source_pin": "arrive",
+            "target_node": "t_crouch_loco",
+            "target_pin": "to"
+          },
+          {
+            "connection_type": "Data",
+            "id": "crouch.leave->t_fall_crouch.from",
+            "source_node": "crouch",
+            "source_pin": "leave",
+            "target_node": "t_fall_crouch",
+            "target_pin": "from"
+          },
+          {
+            "connection_type": "Data",
+            "id": "jump.arrive->t_fall_crouch.to",
+            "source_node": "jump",
+            "source_pin": "arrive",
+            "target_node": "t_fall_crouch",
+            "target_pin": "to"
+          },
+          {
+            "connection_type": "Data",
+            "id": "crouch.leave->t_stand.from",
+            "source_node": "crouch",
+            "source_pin": "leave",
+            "target_node": "t_stand",
+            "target_pin": "from"
+          },
+          {
+            "connection_type": "Data",
+            "id": "idle.arrive->t_stand.to",
+            "source_node": "idle",
+            "source_pin": "arrive",
+            "target_node": "t_stand",
+            "target_pin": "to"
           }
         ],
         "custom_event_defs": {},
@@ -249,6 +410,62 @@
           "version": "1.0.0"
         },
         "nodes": {
+          "crouch": {
+            "id": "crouch",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "default",
+                "name": "default",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.state",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "leave",
+                "name": "leave",
+                "pin_type": "Output"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "arrive",
+                "name": "arrive",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 220.0,
+              "y": 260.0
+            },
+            "properties": {
+              "name": "Crouch",
+              "pose_graph": "pose_crouch",
+              "reset_on_entry": true
+            }
+          },
           "entry": {
             "id": "entry",
             "inputs": [],
@@ -442,6 +659,197 @@
               "reset_on_entry": true
             }
           },
+          "swim": {
+            "id": "swim",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "default",
+                "name": "default",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.state",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "leave",
+                "name": "leave",
+                "pin_type": "Output"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "arrive",
+                "name": "arrive",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 700.0,
+              "y": 260.0
+            },
+            "properties": {
+              "name": "Swim",
+              "pose_graph": "pose_swim",
+              "reset_on_entry": true
+            }
+          },
+          "t_crouch_idle": {
+            "id": "t_crouch_idle",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "from",
+                "name": "from",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "to",
+                "name": "to",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.transition",
+            "outputs": [],
+            "position": {
+              "x": 420.0,
+              "y": 620.0
+            },
+            "properties": {
+              "allow_reentry": false,
+              "curve": "ease_in_out",
+              "duration": 0.2,
+              "interrupt": "none",
+              "priority": 2,
+              "rule": "rule_crouch"
+            }
+          },
+          "t_crouch_loco": {
+            "id": "t_crouch_loco",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "from",
+                "name": "from",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "to",
+                "name": "to",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.transition",
+            "outputs": [],
+            "position": {
+              "x": 420.0,
+              "y": 680.0
+            },
+            "properties": {
+              "allow_reentry": false,
+              "curve": "ease_in_out",
+              "duration": 0.2,
+              "interrupt": "none",
+              "priority": 2,
+              "rule": "rule_crouch"
+            }
+          },
+          "t_fall_crouch": {
+            "id": "t_fall_crouch",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "from",
+                "name": "from",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "to",
+                "name": "to",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.transition",
+            "outputs": [],
+            "position": {
+              "x": 420.0,
+              "y": 740.0
+            },
+            "properties": {
+              "allow_reentry": false,
+              "curve": "ease_in_out",
+              "duration": 0.1,
+              "interrupt": "none",
+              "priority": 1,
+              "rule": "rule_fall"
+            }
+          },
           "t_fall_idle": {
             "id": "t_fall_idle",
             "inputs": [
@@ -483,7 +891,7 @@
               "curve": "ease_in_out",
               "duration": 0.1,
               "interrupt": "none",
-              "priority": 0,
+              "priority": 1,
               "rule": "rule_fall"
             }
           },
@@ -528,7 +936,7 @@
               "curve": "ease_in_out",
               "duration": 0.1,
               "interrupt": "none",
-              "priority": 0,
+              "priority": 1,
               "rule": "rule_fall"
             }
           },
@@ -573,8 +981,98 @@
               "curve": "ease_in_out",
               "duration": 0.15,
               "interrupt": "none",
-              "priority": 0,
+              "priority": 1,
               "rule": "rule_land"
+            }
+          },
+          "t_leave_water": {
+            "id": "t_leave_water",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "from",
+                "name": "from",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "to",
+                "name": "to",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.transition",
+            "outputs": [],
+            "position": {
+              "x": 420.0,
+              "y": 560.0
+            },
+            "properties": {
+              "allow_reentry": false,
+              "curve": "ease_in_out",
+              "duration": 0.25,
+              "interrupt": "none",
+              "priority": 0,
+              "rule": "rule_leave_water"
+            }
+          },
+          "t_stand": {
+            "id": "t_stand",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "from",
+                "name": "from",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "to",
+                "name": "to",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.transition",
+            "outputs": [],
+            "position": {
+              "x": 420.0,
+              "y": 800.0
+            },
+            "properties": {
+              "allow_reentry": false,
+              "curve": "ease_in_out",
+              "duration": 0.2,
+              "interrupt": "none",
+              "priority": 2,
+              "rule": "rule_stand"
             }
           },
           "t_start": {
@@ -618,7 +1116,7 @@
               "curve": "ease_in_out",
               "duration": 0.2,
               "interrupt": "none",
-              "priority": 1,
+              "priority": 3,
               "rule": "rule_start"
             }
           },
@@ -663,8 +1161,188 @@
               "curve": "ease_in_out",
               "duration": 0.25,
               "interrupt": "none",
-              "priority": 1,
+              "priority": 3,
               "rule": "rule_stop"
+            }
+          },
+          "t_swim_crouch": {
+            "id": "t_swim_crouch",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "from",
+                "name": "from",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "to",
+                "name": "to",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.transition",
+            "outputs": [],
+            "position": {
+              "x": 420.0,
+              "y": 440.0
+            },
+            "properties": {
+              "allow_reentry": false,
+              "curve": "ease_in_out",
+              "duration": 0.25,
+              "interrupt": "none",
+              "priority": 0,
+              "rule": "rule_swim"
+            }
+          },
+          "t_swim_idle": {
+            "id": "t_swim_idle",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "from",
+                "name": "from",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "to",
+                "name": "to",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.transition",
+            "outputs": [],
+            "position": {
+              "x": 420.0,
+              "y": 320.0
+            },
+            "properties": {
+              "allow_reentry": false,
+              "curve": "ease_in_out",
+              "duration": 0.25,
+              "interrupt": "none",
+              "priority": 0,
+              "rule": "rule_swim"
+            }
+          },
+          "t_swim_jump": {
+            "id": "t_swim_jump",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "from",
+                "name": "from",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "to",
+                "name": "to",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.transition",
+            "outputs": [],
+            "position": {
+              "x": 420.0,
+              "y": 500.0
+            },
+            "properties": {
+              "allow_reentry": false,
+              "curve": "ease_in_out",
+              "duration": 0.25,
+              "interrupt": "none",
+              "priority": 0,
+              "rule": "rule_swim"
+            }
+          },
+          "t_swim_loco": {
+            "id": "t_swim_loco",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "from",
+                "name": "from",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::StateFlow",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "to",
+                "name": "to",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "sm.transition",
+            "outputs": [],
+            "position": {
+              "x": 420.0,
+              "y": 380.0
+            },
+            "properties": {
+              "allow_reentry": false,
+              "curve": "ease_in_out",
+              "duration": 0.25,
+              "interrupt": "none",
+              "priority": 0,
+              "rule": "rule_swim"
             }
           }
         }
@@ -1537,6 +2215,716 @@
       "id": "rule_land",
       "kind": "transition_rule",
       "name": "Landed"
+    },
+    {
+      "graph": {
+        "comments": [],
+        "connections": [
+          {
+            "connection_type": "Data",
+            "id": "speed.value->space.x",
+            "source_node": "speed",
+            "source_pin": "value",
+            "target_node": "space",
+            "target_pin": "x"
+          },
+          {
+            "connection_type": "Data",
+            "id": "space.pose->result.pose",
+            "source_node": "space",
+            "source_pin": "pose",
+            "target_node": "result",
+            "target_pin": "pose"
+          }
+        ],
+        "custom_event_defs": {},
+        "metadata": {
+          "created_at": "2026-01-01T00:00:00+00:00",
+          "description": "Crouch pose",
+          "modified_at": "2026-01-01T00:00:00+00:00",
+          "name": "state",
+          "version": "1.0.0"
+        },
+        "nodes": {
+          "result": {
+            "id": "result",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::Pose",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "pose",
+                "name": "pose",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "anim.state_result",
+            "outputs": [],
+            "position": {
+              "x": 540.0,
+              "y": 0.0
+            },
+            "properties": {}
+          },
+          "space": {
+            "id": "space",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "f32",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "x",
+                "name": "x",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "f32",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "y",
+                "name": "y",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "anim.blend_space_player",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::Pose",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "pose",
+                "name": "pose",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 240.0,
+              "y": 0.0
+            },
+            "properties": {
+              "blend_space": "5ce1e7a3-0000-4000-8000-000000000003",
+              "looping": "inherit",
+              "play_rate": 1.0,
+              "sync_group": "pose_crouch",
+              "sync_role": "auto",
+              "x": 0.0,
+              "y": 0.0
+            }
+          },
+          "speed": {
+            "id": "speed",
+            "inputs": [],
+            "node_type": "anim.get_parameter",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "f32",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "value",
+                "name": "value",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "properties": {
+              "parameter": "Speed"
+            }
+          }
+        }
+      },
+      "id": "pose_crouch",
+      "kind": "state_pose",
+      "name": "Crouch pose"
+    },
+    {
+      "graph": {
+        "comments": [],
+        "connections": [
+          {
+            "connection_type": "Data",
+            "id": "speed.value->space.x",
+            "source_node": "speed",
+            "source_pin": "value",
+            "target_node": "space",
+            "target_pin": "x"
+          },
+          {
+            "connection_type": "Data",
+            "id": "space.pose->result.pose",
+            "source_node": "space",
+            "source_pin": "pose",
+            "target_node": "result",
+            "target_pin": "pose"
+          }
+        ],
+        "custom_event_defs": {},
+        "metadata": {
+          "created_at": "2026-01-01T00:00:00+00:00",
+          "description": "Swim pose",
+          "modified_at": "2026-01-01T00:00:00+00:00",
+          "name": "state",
+          "version": "1.0.0"
+        },
+        "nodes": {
+          "result": {
+            "id": "result",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::Pose",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "pose",
+                "name": "pose",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "anim.state_result",
+            "outputs": [],
+            "position": {
+              "x": 540.0,
+              "y": 0.0
+            },
+            "properties": {}
+          },
+          "space": {
+            "id": "space",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "f32",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "x",
+                "name": "x",
+                "pin_type": "Input"
+              },
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "f32",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "y",
+                "name": "y",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "anim.blend_space_player",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "anim::Pose",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "pose",
+                "name": "pose",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 240.0,
+              "y": 0.0
+            },
+            "properties": {
+              "blend_space": "5ce1e7a3-0000-4000-8000-000000000004",
+              "looping": "inherit",
+              "play_rate": 1.0,
+              "sync_group": "pose_swim",
+              "sync_role": "auto",
+              "x": 0.0,
+              "y": 0.0
+            }
+          },
+          "speed": {
+            "id": "speed",
+            "inputs": [],
+            "node_type": "anim.get_parameter",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "f32",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "value",
+                "name": "value",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "properties": {
+              "parameter": "Speed"
+            }
+          }
+        }
+      },
+      "id": "pose_swim",
+      "kind": "state_pose",
+      "name": "Swim pose"
+    },
+    {
+      "graph": {
+        "comments": [],
+        "connections": [
+          {
+            "connection_type": "Data",
+            "id": "falling.value->res.can_enter",
+            "source_node": "falling",
+            "source_pin": "value",
+            "target_node": "res",
+            "target_pin": "can_enter"
+          }
+        ],
+        "custom_event_defs": {},
+        "metadata": {
+          "created_at": "2026-01-01T00:00:00+00:00",
+          "description": "Crouching",
+          "modified_at": "2026-01-01T00:00:00+00:00",
+          "name": "rule",
+          "version": "1.0.0"
+        },
+        "nodes": {
+          "falling": {
+            "id": "falling",
+            "inputs": [],
+            "node_type": "anim.get_parameter",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "value",
+                "name": "value",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "properties": {
+              "parameter": "IsCrouching"
+            }
+          },
+          "res": {
+            "id": "res",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "can_enter",
+                "name": "can_enter",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "rule.result",
+            "outputs": [],
+            "position": {
+              "x": 260.0,
+              "y": 0.0
+            },
+            "properties": {}
+          }
+        }
+      },
+      "id": "rule_crouch",
+      "kind": "transition_rule",
+      "name": "Crouching"
+    },
+    {
+      "graph": {
+        "comments": [],
+        "connections": [
+          {
+            "connection_type": "Data",
+            "id": "falling.value->not.value",
+            "source_node": "falling",
+            "source_pin": "value",
+            "target_node": "not",
+            "target_pin": "value"
+          },
+          {
+            "connection_type": "Data",
+            "id": "not.result->res.can_enter",
+            "source_node": "not",
+            "source_pin": "result",
+            "target_node": "res",
+            "target_pin": "can_enter"
+          }
+        ],
+        "custom_event_defs": {},
+        "metadata": {
+          "created_at": "2026-01-01T00:00:00+00:00",
+          "description": "Stood up",
+          "modified_at": "2026-01-01T00:00:00+00:00",
+          "name": "rule",
+          "version": "1.0.0"
+        },
+        "nodes": {
+          "falling": {
+            "id": "falling",
+            "inputs": [],
+            "node_type": "anim.get_parameter",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "value",
+                "name": "value",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "properties": {
+              "parameter": "IsCrouching"
+            }
+          },
+          "not": {
+            "id": "not",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "value",
+                "name": "value",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "logic.not",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "result",
+                "name": "result",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 230.0,
+              "y": 0.0
+            },
+            "properties": {}
+          },
+          "res": {
+            "id": "res",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "can_enter",
+                "name": "can_enter",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "rule.result",
+            "outputs": [],
+            "position": {
+              "x": 440.0,
+              "y": 0.0
+            },
+            "properties": {}
+          }
+        }
+      },
+      "id": "rule_stand",
+      "kind": "transition_rule",
+      "name": "Stood up"
+    },
+    {
+      "graph": {
+        "comments": [],
+        "connections": [
+          {
+            "connection_type": "Data",
+            "id": "falling.value->res.can_enter",
+            "source_node": "falling",
+            "source_pin": "value",
+            "target_node": "res",
+            "target_pin": "can_enter"
+          }
+        ],
+        "custom_event_defs": {},
+        "metadata": {
+          "created_at": "2026-01-01T00:00:00+00:00",
+          "description": "Swimming",
+          "modified_at": "2026-01-01T00:00:00+00:00",
+          "name": "rule",
+          "version": "1.0.0"
+        },
+        "nodes": {
+          "falling": {
+            "id": "falling",
+            "inputs": [],
+            "node_type": "anim.get_parameter",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "value",
+                "name": "value",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "properties": {
+              "parameter": "IsSwimming"
+            }
+          },
+          "res": {
+            "id": "res",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "can_enter",
+                "name": "can_enter",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "rule.result",
+            "outputs": [],
+            "position": {
+              "x": 260.0,
+              "y": 0.0
+            },
+            "properties": {}
+          }
+        }
+      },
+      "id": "rule_swim",
+      "kind": "transition_rule",
+      "name": "Swimming"
+    },
+    {
+      "graph": {
+        "comments": [],
+        "connections": [
+          {
+            "connection_type": "Data",
+            "id": "falling.value->not.value",
+            "source_node": "falling",
+            "source_pin": "value",
+            "target_node": "not",
+            "target_pin": "value"
+          },
+          {
+            "connection_type": "Data",
+            "id": "not.result->res.can_enter",
+            "source_node": "not",
+            "source_pin": "result",
+            "target_node": "res",
+            "target_pin": "can_enter"
+          }
+        ],
+        "custom_event_defs": {},
+        "metadata": {
+          "created_at": "2026-01-01T00:00:00+00:00",
+          "description": "Out of the water",
+          "modified_at": "2026-01-01T00:00:00+00:00",
+          "name": "rule",
+          "version": "1.0.0"
+        },
+        "nodes": {
+          "falling": {
+            "id": "falling",
+            "inputs": [],
+            "node_type": "anim.get_parameter",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "value",
+                "name": "value",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "properties": {
+              "parameter": "IsSwimming"
+            }
+          },
+          "not": {
+            "id": "not",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "value",
+                "name": "value",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "logic.not",
+            "outputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "result",
+                "name": "result",
+                "pin_type": "Output"
+              }
+            ],
+            "position": {
+              "x": 230.0,
+              "y": 0.0
+            },
+            "properties": {}
+          },
+          "res": {
+            "id": "res",
+            "inputs": [
+              {
+                "connected_to": [],
+                "data_type": {
+                  "Data": {
+                    "base_type": "bool",
+                    "is_wildcard": false,
+                    "wrappers": []
+                  }
+                },
+                "id": "can_enter",
+                "name": "can_enter",
+                "pin_type": "Input"
+              }
+            ],
+            "node_type": "rule.result",
+            "outputs": [],
+            "position": {
+              "x": 440.0,
+              "y": 0.0
+            },
+            "properties": {}
+          }
+        }
+      },
+      "id": "rule_leave_water",
+      "kind": "transition_rule",
+      "name": "Out of the water"
     }
   ],
   "version": 2
