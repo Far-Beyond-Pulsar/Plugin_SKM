@@ -18,6 +18,7 @@ use skeletal_assets::anim_graph::AnimationGraphAsset;
 use skeletal_assets::bone_mask::NamedBoneMask;
 use skeletal_assets::runtime::graph::compile::AssetSource;
 use skeletal_assets::runtime::graph::machine::Live;
+use skeletal_assets::runtime::pose::Curves;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::{DropdownMenu, PopupMenu};
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
@@ -94,6 +95,7 @@ pub struct GraphEditor {
     built: Option<u64>,
     live: Live,
     world: World,
+    curves: Curves,
     /// What the preview's parameters were set to.
     values: HashMap<String, Value>,
     ranges: HashMap<String, [f32; 2]>,
@@ -190,6 +192,7 @@ impl GraphEditor {
                 built: None,
                 live: Live::default(),
                 world: World::new(),
+                curves: Curves::new(),
                 values: HashMap::new(),
                 ranges: HashMap::new(),
                 library: Vec::new(),
@@ -268,10 +271,12 @@ impl GraphEditor {
                 preview.advance(dt, dt == 0.0);
                 self.live = preview.live();
                 self.world = world_of(&rig, preview.pose());
+                self.curves.clone_from(&preview.pose().curves);
             }
             None => {
                 self.live = Live::default();
                 self.world = rig::bind_world(&rig.skeleton);
+                self.curves.clear();
             }
         }
     }
@@ -293,6 +298,7 @@ impl GraphEditor {
         if let Some(rig) = &self.rig.rig {
             let mut actor = Actor::new(&rig.skeleton, &self.world);
             actor.mesh = rig.mesh.as_ref();
+            actor.curves = Some(&self.curves);
             actor.pickable = false;
             scene.actors.push(actor);
         }

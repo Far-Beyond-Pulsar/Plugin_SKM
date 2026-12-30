@@ -268,6 +268,7 @@ impl AnimationComponent {
         if pose.bones.len() != runtime.len() {
             return None;
         }
+        let curves = Arc::new(pose.curves.clone());
         let pose = runtime
             .to_mesh_space(&pose.bones)
             .iter()
@@ -280,7 +281,10 @@ impl AnimationComponent {
             .map(|span| span.clip.clone())
             .collect();
         let made_of = (self.loaded_graph.clone(), skeleton, clips);
-        Some((made_of, SharedPose::new(self.bone_ids.clone(), pose)))
+        Some((
+            made_of,
+            SharedPose::new(self.bone_ids.clone(), pose, curves),
+        ))
     }
 
     /// The pose its meshes are to be told of, once per change.

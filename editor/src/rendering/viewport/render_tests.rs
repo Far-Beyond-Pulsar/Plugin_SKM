@@ -43,6 +43,7 @@ fn render_shot(gpu: &Gpu, shot: Shot) -> Vec<u8> {
         tracers: None,
         skin: shot.skin.then_some(SkinInput {
             mesh: &prepared,
+            morphs: &[],
             weights_of: shot.selected,
         }),
         physics: None,
@@ -330,7 +331,7 @@ fn gpu_vertex_shader_render_matches_cpu_skinned_render() {
                     }
                 })
                 .collect();
-            let corners = mesh.lods[0].posed_bounds(&skin.joints).unwrap();
+            let corners = mesh.lods[0].posed_bounds(&skin.joints, &[]).unwrap();
             let (center, radius) = super::camera::bounding_sphere(&corners).unwrap();
             let mut camera = OrbitCamera::default();
             camera.frame_sphere(center, radius);

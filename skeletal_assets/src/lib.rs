@@ -22,6 +22,7 @@ pub mod diagnostics;
 pub mod ids;
 pub mod issue;
 pub mod math;
+pub mod morph;
 pub mod skeleton;
 pub mod skinning;
 pub mod skmesh;

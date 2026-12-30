@@ -123,7 +123,7 @@ fn gpu_skinning_matches_cpu_reference() {
             wgpu::BufferUsages::UNIFORM,
         );
         let vertices = upload(
-            bytemuck::cast_slice(&mesh.pack_vertices(0)),
+            bytemuck::cast_slice(&mesh.pack_vertices(0, &[])),
             wgpu::BufferUsages::STORAGE,
         );
         let size = mesh.lods[0].vertex_count as u64 * 48;

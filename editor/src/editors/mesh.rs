@@ -13,7 +13,9 @@ use physics_api::SkeletalPhysicsAsset;
 use plugin_editor_api::PluginError;
 use pulsar_reflection::{AssetKind, SkeletonAssetKind};
 use skeletal_assets::assets::AnimSeqAsset;
+use skeletal_assets::runtime::clip::curves_at;
 use skeletal_assets::runtime::graph::compile::AssetSource;
+use skeletal_assets::runtime::pose::Curves;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
 use ui::{v_flex, ActiveTheme, IconName, Selectable, Sizable};
@@ -28,7 +30,7 @@ use crate::core::{evaluate_world_transforms, material_ids};
 use crate::studio::assets;
 use crate::studio::bones::{self, TreeSpec};
 use crate::studio::clock::play_bar;
-use crate::studio::fields::{self, Ui};
+use crate::studio::fields::{self, Num, Ui};
 use crate::studio::model::EditorModel;
 use crate::studio::reading::with_read;
 use crate::studio::rig::{self, bind_world, RigSlot};
@@ -46,6 +48,10 @@ pub struct MeshEditor {
     stage: Entity<Stage<Self>>,
     clip: Option<(String, Arc<AnimSeqAsset>)>,
     world: World,
+    /// The weights of morph targets held by hand: they win over the clip's.
+    shapes: Curves,
+    /// The weights shown.
+    curves: Curves,
     posed_at: f32,
     shut: HashSet<String>,
     /// The picked bone, for the skin it holds.
@@ -91,6 +97,8 @@ impl MeshEditor {
                 stage,
                 clip: None,
                 world: World::new(),
+                shapes: Curves::new(),
+                curves: Curves::new(),
                 posed_at: 0.0,
                 shut: HashSet::new(),
                 held: HashMap::new(),
@@ -246,6 +254,16 @@ impl MeshEditor {
             (Some(rig), None) => bind_world(&rig.skeleton),
             _ => World::new(),
         };
+        self.reshape();
+    }
+
+    fn reshape(&mut self) {
+        self.curves = match &self.clip {
+            Some((_, a)) => curves_at(&a.features.curves, self.posed_at),
+            None => Curves::new(),
+        };
+        let held = self.shapes.iter().map(|(name, v)| (name.clone(), *v));
+        self.curves.extend(held);
     }
 
     fn pick(&mut self, bone: Option<String>) {
@@ -267,6 +285,7 @@ impl MeshEditor {
         };
         let mut actor = Actor::new(&rig.skeleton, &self.world);
         actor.mesh = Some(&self.model.mesh);
+        actor.curves = Some(&self.curves);
         actor.lod = self.lod;
         actor.physics = self.physics.as_ref().filter(|_| self.show_physics);
         if let AnimSelection::Bone { id } = &self.model.selection {
@@ -382,6 +401,68 @@ impl MeshEditor {
             .collect()
     }
 
+    // ---- morph targets ----------------------------------------------------
+
+    /// A slider for each, to try it: nothing of it is saved.
+    fn morph_section(&self, ui: &Ui<Self>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let names = &self.model.mesh.morph_targets;
+        if names.is_empty() {
+            return None;
+        }
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(names.len() + 1);
+        for (i, name) in names.iter().enumerate() {
+            let now = self.curves.get(name).copied().unwrap_or(0.0);
+            let (key, set) = (format!("morph-{i}"), name.clone());
+            let slider = ui.slider(
+                &key,
+                now,
+                Num::range(0.0, 1.0),
+                move |e, weight, _, cx| {
+                    e.shapes.insert(set.clone(), weight);
+                    e.reshape();
+                    cx.notify();
+                },
+                cx,
+            );
+            let mut controls = vec![slider];
+            if self.shapes.contains_key(name) {
+                let name = name.clone();
+                controls.push(Self::let_go(("morph-clear", i), cx, move |shapes| {
+                    shapes.remove(&name);
+                }));
+            }
+            rows.push(ui.row(name, controls, cx));
+        }
+        rows.push(ui.note(
+            t!("SkeletalEditor.Mesh.ACurveWithTheSameNameMovesIt").to_string(),
+            cx,
+        ));
+        let title = t!("SkeletalEditor.Mesh.MorphTargets").to_string();
+        let clear =
+            (!self.shapes.is_empty()).then(|| Self::let_go(("morphs-clear", 0), cx, Curves::clear));
+        Some(ui.section(title, clear, rows, cx))
+    }
+
+    /// The button that leaves morph targets to the clip again.
+    fn let_go(
+        id: (&'static str, usize),
+        cx: &mut Context<Self>,
+        clear: impl Fn(&mut Curves) + 'static,
+    ) -> AnyElement {
+        Button::new(id)
+            .icon(IconName::Close)
+            .ghost()
+            .xsmall()
+            .tooltip(t!("SkeletalEditor.Mesh.LeaveItToTheAnimation").to_string())
+            .on_click(cx.listener(move |e, _, _, cx| {
+                cx.stop_propagation();
+                clear(&mut e.shapes);
+                e.reshape();
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
     // ---- properties -------------------------------------------------------
 
     fn value(text: String) -> AnyElement {
@@ -486,7 +567,8 @@ impl MeshEditor {
             stat(&t!("SkeletalEditor.Mesh.DetailLevels"), stats.lods),
         ];
         let materials = self.material_rows(ui, cx);
-        vec![
+        let morphs = self.morph_section(ui, cx);
+        let mut rows = vec![
             ui.heading(
                 IconName::Cube,
                 title.unwrap_or_default(),
@@ -506,6 +588,9 @@ impl MeshEditor {
                 materials,
                 cx,
             ),
+        ];
+        rows.extend(morphs);
+        rows.extend([
             ui.section(
                 t!("SkeletalEditor.Mesh.Geometry").to_string(),
                 None,
@@ -517,7 +602,8 @@ impl MeshEditor {
                 cx,
             ),
             used_by(self, ui, cx),
-        ]
+        ]);
+        rows
     }
 }
 

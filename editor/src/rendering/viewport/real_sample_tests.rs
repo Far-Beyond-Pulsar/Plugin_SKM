@@ -108,6 +108,7 @@ fn render_real_sample() {
             tracers: None,
             skin: Some(SkinInput {
                 mesh: &prepared,
+                morphs: &[],
                 weights_of: selected,
             }),
             physics: None,

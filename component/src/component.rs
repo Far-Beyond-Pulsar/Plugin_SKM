@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engine_class_derive::{engine_class, register_scene_props_applier, world_component};
+use helio_component::skinning::PoseCurves;
 use pulsar_reflection::{
     AnimationGraphAssetKind, AnimationMontageAssetKind, AnimationSequenceAssetKind, AssetKind,
     AssetRef, Reflectable, ScenePropsProjector, SkeletonAssetKind,
@@ -47,7 +48,7 @@ use skeletal_assets::runtime::montage::{
     CompiledMontage, MontageEvent, MontageHandle, PlayRefused,
 };
 use skeletal_assets::runtime::playback::EndReason;
-use skeletal_assets::runtime::pose::{RootMotion, RuntimeSkeleton, keep_scale};
+use skeletal_assets::runtime::pose::{Curves, RootMotion, RuntimeSkeleton, keep_scale};
 use skeletal_assets::runtime::rootmotion::{RootMotionMode, RootMotionPolicy, RootRotation};
 use std::collections::HashMap;
 
@@ -65,8 +66,7 @@ pub(crate) use share::SharedPoses;
 mod notifies;
 pub use notifies::{
     AnimStateEvent, AnimationNotifyCatalog, AnimationNotifyDiagnostic, AnimationNotifyEvent,
-    AnimationPhase,
-    MONTAGE_LIFECYCLE_KINDS, MontageLifecycleEvent, SkeletalAnimationEvents,
+    AnimationPhase, MONTAGE_LIFECYCLE_KINDS, MontageLifecycleEvent, SkeletalAnimationEvents,
     SkeletalAnimationEventsEventWriterExt, anim_state_descriptor, animation_notify_descriptor,
     animation_notify_state_descriptor, animation_source_for_file,
     component_animation_notify_events, flush_animation_notifies, montage_lifecycle_descriptor,
@@ -370,6 +370,10 @@ pub struct AnimationComponent {
     /// owns and the physics blend applied. Ordered like [`Self::bone_ids`].
     #[serde(skip)]
     pub drawn_pose: Arc<[[[f32; 4]; 4]]>,
+    /// The named curves of the drawn pose: what a mesh weighs its morph targets
+    /// by. Physics leaves them as the animation has them.
+    #[serde(skip)]
+    pub drawn_curves: PoseCurves,
     /// The skeleton's bone ids, in pose order (shared with the mesh).
     #[serde(skip)]
     pub bone_ids: Arc<[String]>,
@@ -406,6 +410,15 @@ impl ScenePropsProjector for AnimationComponent {
         props.remove("animation");
         props.remove("looping");
     }
+}
+
+/// A pose for the meshes an animator drives.
+#[derive(Clone, Debug)]
+pub struct ShownPose {
+    pub bones: Arc<[String]>,
+    /// One model-space matrix per bone.
+    pub pose: Vec<[[f32; 4]; 4]>,
+    pub curves: PoseCurves,
 }
 
 /// A `World` class; the plugin's root crate registers it.
@@ -466,12 +479,24 @@ impl AnimationComponent {
 
     /// The drawn pose to show on the mesh, once per change: `None` when the
     /// mesh shows the latest one already, or one shared with others.
-    pub fn take_shown_pose(&mut self) -> Option<(Arc<[String]>, Vec<[[f32; 4]; 4]>)> {
+    pub fn take_shown_pose(&mut self) -> Option<ShownPose> {
         if self.shares_pose() || self.shown_generation == self.pose_generation {
             return None;
         }
         self.shown_generation = self.pose_generation;
-        Some((self.bone_ids.clone(), self.drawn_pose.to_vec()))
+        Some(ShownPose {
+            bones: self.bone_ids.clone(),
+            pose: self.drawn_pose.to_vec(),
+            curves: self.drawn_curves.clone(),
+        })
+    }
+
+    /// The curves of the pose drawn next.
+    fn set_drawn_curves(&mut self, curves: &Curves) {
+        if *curves != *self.drawn_curves {
+            self.drawn_curves = Arc::new(curves.clone());
+            self.pose_generation += 1;
+        }
     }
 
     fn set_drawn_pose(&mut self, pose: Arc<[[[f32; 4]; 4]]>) {
@@ -483,6 +508,7 @@ impl AnimationComponent {
 
     fn clear_pose(&mut self) {
         self.bone_world_pose = Arc::default();
+        self.set_drawn_curves(&Curves::new());
         self.set_drawn_pose(Arc::default());
     }
 
@@ -748,6 +774,7 @@ impl AnimationComponent {
         if self.on_timeline() {
             self.with_timeline(Arc::make_mut(&mut pose));
         }
+        self.set_drawn_curves(&pose.curves);
         let Some(runtime) = &self.anim.skeleton else {
             return;
         };
@@ -1158,8 +1185,8 @@ pub fn read_assets_ahead(class_name: &str, data: &Value) {
         return;
     }
     let named = |key: &str| data.get(key).and_then(Value::as_str);
-    if let Some(graph) = named("animation_graph")
-        .and_then(AssetRef::<AnimationGraphAssetKind>::parse)
+    if let Some(graph) =
+        named("animation_graph").and_then(AssetRef::<AnimationGraphAssetKind>::parse)
     {
         path_for_ref(&graph);
     }
