@@ -16,6 +16,7 @@ use ui::button::{Button, ButtonVariants};
 use ui::input::{InputEvent, InputState, TextInput};
 use ui::switch::Switch;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
+use ui_common::tokens;
 
 use super::model::{fmt_f32, parse_f32, EditorModel};
 use super::shell::Studio;
@@ -367,7 +368,7 @@ impl<E: Studio> Ui<E> {
             .h(px(24.0))
             .items_center()
             .overflow_hidden()
-            .rounded(px(4.0))
+            .rounded(theme.radius)
             .bg(theme.foreground.opacity(0.03))
             .border_1()
             .border_color(if live { theme.ring } else { theme.border })
@@ -394,7 +395,7 @@ impl<E: Studio> Ui<E> {
                 row.child(
                     div()
                         .pr_1p5()
-                        .text_size(px(11.0))
+                        .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(num.unit),
                 )
@@ -533,7 +534,7 @@ impl<E: Studio> Ui<E> {
             .px_1p5()
             .flex()
             .items_center()
-            .rounded(px(4.0))
+            .rounded(theme.radius)
             .bg(theme.foreground.opacity(0.03))
             .border_1()
             .border_color(theme.border)
@@ -608,7 +609,7 @@ impl<E: Studio> Ui<E> {
             .px_1p5()
             .gap_1()
             .items_center()
-            .rounded(px(4.0))
+            .rounded(theme.radius)
             .bg(theme.foreground.opacity(0.03))
             .border_1()
             .border_color(theme.border)
@@ -619,7 +620,7 @@ impl<E: Studio> Ui<E> {
             .child(div().flex_1().min_w_0().truncate().child(current.into()))
             .child(
                 Icon::new(IconName::ChevronDown)
-                    .size(px(12.0))
+                    .size(tokens::ICON_ROW)
                     .text_color(theme.muted_foreground),
             )
             .child(
@@ -792,7 +793,7 @@ impl<E: Studio> Ui<E> {
                         } else {
                             IconName::ChevronDown
                         })
-                        .size(px(14.0))
+                        .size(tokens::ICON_BUTTON)
                         .text_color(theme.muted_foreground),
                     )
                     .child(div().flex_1().text_xs().font_semibold().child(title))
@@ -833,7 +834,7 @@ impl<E: Studio> Ui<E> {
             .items_center()
             .border_b_1()
             .border_color(theme.border)
-            .child(Icon::new(icon).size(px(16.0)))
+            .child(Icon::new(icon).size(tokens::ICON_BAR))
             .child(
                 v_flex()
                     .flex_1()
@@ -960,7 +961,7 @@ pub fn overlay<E: Studio>(this: &E, cx: &mut Context<E>) -> Option<AnyElement> {
             .px_2()
             .gap_2()
             .items_center()
-            .rounded(px(4.0))
+            .rounded(theme.radius)
             .text_xs()
             .when(n == open.index, |r| r.bg(theme.accent))
             .when(!enabled, |r| r.text_color(theme.muted_foreground))
@@ -971,11 +972,15 @@ pub fn overlay<E: Studio>(this: &E, cx: &mut Context<E>) -> Option<AnyElement> {
                 r.child(
                     div().w(px(12.0)).children(
                         item.checked
-                            .then(|| Icon::new(IconName::Check).size(px(12.0))),
+                            .then(|| Icon::new(IconName::Check).size(tokens::ICON_ROW)),
                     ),
                 )
             })
-            .children(item.icon.clone().map(|i| Icon::new(i).size(px(14.0))))
+            .children(
+                item.icon
+                    .clone()
+                    .map(|i| Icon::new(i).size(tokens::ICON_BUTTON)),
+            )
             .children(
                 item.color
                     .map(|c| div().size(px(9.0)).rounded_full().bg(to_hsla(c))),
@@ -1059,7 +1064,7 @@ pub fn overlay<E: Studio>(this: &E, cx: &mut Context<E>) -> Option<AnyElement> {
                             l.child(
                                 TextInput::new(&open.search)
                                     .xsmall()
-                                    .prefix(Icon::new(IconName::Search).size(px(12.0))),
+                                    .prefix(Icon::new(IconName::Search).size(tokens::ICON_ROW)),
                             )
                         })
                         .child(list),
@@ -1110,7 +1115,7 @@ pub fn search_box(input: &Entity<InputState>, cx: &App) -> AnyElement {
         .child(
             TextInput::new(input)
                 .small()
-                .prefix(Icon::new(IconName::Search).size(px(13.0)))
+                .prefix(Icon::new(IconName::Search).size(tokens::ICON_BUTTON))
                 .cleanable(),
         )
         .into_any_element()

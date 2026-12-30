@@ -1017,7 +1017,7 @@ impl<E: 'static> Canvas2d<E> {
 fn text_run(font: &Font, len: usize, color: Rgba4, bold: bool) -> TextRun {
     let mut font = font.clone();
     if bold {
-        font.weight = FontWeight::BOLD;
+        font.weight = FontWeight::SEMIBOLD;
     }
     TextRun {
         len,

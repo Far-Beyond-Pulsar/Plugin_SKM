@@ -24,6 +24,7 @@ use skeletal_assets::runtime::posesearch::{DesiredTrajectory, FrameFeatures};
 use ui::button::{Button, ButtonVariants};
 use ui::menu::{DropdownMenu, PopupMenu};
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::anim_editors::graph_preview::ProjectAssets;
 use crate::anim_editors::ik_rig_model::words;
@@ -946,7 +947,7 @@ impl PoseSearchEditor {
             .gap_1()
             .items_center()
             .text_xs()
-            .child(Icon::new(icon).size(px(14.0)).text_color(color))
+            .child(Icon::new(icon).size(tokens::ICON_BUTTON).text_color(color))
             .child(text)
             .into_any_element()
     }
@@ -1047,14 +1048,8 @@ impl PoseSearchEditor {
     // ---- side panels ------------------------------------------------------
 
     fn title(&self, text: String, add: Option<AnyElement>, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        h_flex()
-            .w_full()
-            .h(px(30.0))
+        chrome::header(cx)
             .px_3()
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
             .child(div().flex_1().text_xs().font_semibold().child(text))
             .children(add)
             .into_any_element()
@@ -1106,7 +1101,7 @@ impl PoseSearchEditor {
                     }))
                     .child(
                         Icon::new(IconName::Movie)
-                            .size(px(14.0))
+                            .size(tokens::ICON_BUTTON)
                             .text_color(theme.muted_foreground),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(name))

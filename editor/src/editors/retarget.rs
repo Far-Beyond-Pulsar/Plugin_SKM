@@ -20,6 +20,7 @@ use skeletal_assets::runtime::retarget::RetargetPlan;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable};
+use ui_common::tokens;
 
 use crate::anim_editors::graph_preview::ProjectAssets;
 use crate::anim_editors::refs::{ProjectRefIndex, RefIndex};
@@ -739,7 +740,7 @@ impl RetargetEditor {
                                         } else {
                                             IconName::TriangleAlert
                                         })
-                                        .size(px(14.0)),
+                                        .size(tokens::ICON_BUTTON),
                                     )
                                     .child(state),
                             )
@@ -1540,7 +1541,7 @@ impl Studio for RetargetEditor {
             .right(px(10.0))
             .gap_2()
             .occlude()
-            .p(px(3.0))
+            .p_0p5()
             .rounded(theme.radius)
             .bg(theme.background.opacity(0.9))
             .child(view)

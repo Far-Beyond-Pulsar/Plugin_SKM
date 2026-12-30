@@ -9,6 +9,7 @@ use gpui::*;
 use ui::menu::context_menu::ContextMenuExt;
 use ui::menu::PopupMenu;
 use ui::{h_flex, ActiveTheme, Icon, IconName};
+use ui_common::tokens;
 
 use super::shell::Studio;
 use crate::core::Skeleton;
@@ -120,7 +121,7 @@ fn line<E: Studio>(
         .id(SharedString::from(format!("bone-{}", row.id)))
         .w_full()
         .h(px(26.0))
-        .pl(px(8.0 + row.depth as f32 * 13.0))
+        .pl(rems(0.5 + row.depth as f32))
         .pr_2()
         .gap_1p5()
         .items_center()
@@ -129,8 +130,8 @@ fn line<E: Studio>(
         .border_color(transparent_black())
         .when(!on, |r| r.hover(|s| s.bg(theme.secondary)))
         .when(on, |r| {
-            r.bg(theme.blue.opacity(0.22))
-                .border_color(theme.blue.opacity(0.7))
+            r.bg(theme.list_active)
+                .border_color(theme.list_active_border)
         })
         .child(match row.open {
             Some(open) => div()
@@ -142,7 +143,7 @@ fn line<E: Studio>(
                     } else {
                         IconName::ChevronRight
                     })
-                    .size(px(14.0))
+                    .size(tokens::ICON_BUTTON)
                     .text_color(theme.muted_foreground),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -158,7 +159,7 @@ fn line<E: Studio>(
         })
         .child(
             Icon::new(IconName::SelectPoint3d)
-                .size(px(14.0))
+                .size(tokens::ICON_BUTTON)
                 .text_color(theme.muted_foreground),
         )
         .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))

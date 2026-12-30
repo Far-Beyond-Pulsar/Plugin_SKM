@@ -21,6 +21,7 @@ use skeletal_assets::runtime::graph::machine::Live;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::{DropdownMenu, PopupMenu};
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 mod canvas;
 mod machine;
@@ -613,11 +614,11 @@ impl GraphEditor {
                 let glow = row.state.as_deref().map_or(0.0, |s| self.weight_of(s));
                 let target = row.graph.clone();
                 line(("graph", i), row.graph == active)
-                    .pl(px(8.0 + 14.0 * row.depth as f32))
+                    .pl(rems(0.5 + row.depth as f32))
                     .on_click(cx.listener(move |e, _, w, cx| e.go(target.clone(), w, cx)))
                     .child(
                         Icon::new(row.icon)
-                            .size(px(14.0))
+                            .size(tokens::ICON_BUTTON)
                             .text_color(theme.muted_foreground),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(row.name))
@@ -780,7 +781,7 @@ impl GraphEditor {
             .flat_map(|(i, (graph, name))| {
                 let arrow = (i > 0).then(|| {
                     Icon::new(IconName::ChevronRight)
-                        .size(px(12.0))
+                        .size(tokens::ICON_ROW)
                         .text_color(theme.muted_foreground)
                         .into_any_element()
                 });
@@ -793,15 +794,7 @@ impl GraphEditor {
                 arrow.into_iter().chain([crumb.into_any_element()])
             });
         let path: Vec<AnyElement> = path.collect();
-        h_flex()
-            .w_full()
-            .h(px(36.0))
-            .flex_shrink_0()
-            .px_2()
-            .gap_1()
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
+        chrome::toolbar(cx)
             .children(path)
             .child(div().flex_1())
             .child(
@@ -918,7 +911,7 @@ impl GraphEditor {
                     .border_b_1()
                     .border_color(theme.border)
                     .text_xs()
-                    .child(Icon::new(IconName::Eye).size(px(14.0)))
+                    .child(Icon::new(IconName::Eye).size(tokens::ICON_BUTTON))
                     .child(
                         div()
                             .flex_1()

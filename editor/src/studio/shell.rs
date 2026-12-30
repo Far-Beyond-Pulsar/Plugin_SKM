@@ -26,6 +26,7 @@ use ui::{
     h_flex, v_flex, ActiveTheme, ContextModal, Disableable, Icon, IconName, Selectable, Sizable,
 };
 use ui_common::in_task::InTask as _;
+use ui_common::{chrome, tokens};
 
 use super::assets::Assets;
 use super::clock::Clock;
@@ -752,13 +753,13 @@ pub fn links<E: Studio>(
                 .px_1()
                 .gap_1p5()
                 .items_center()
-                .rounded(px(4.0))
+                .rounded(theme.radius)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.secondary))
                 .text_xs()
                 .child(
                     Icon::new(IconName::Link)
-                        .size(px(13.0))
+                        .size(tokens::ICON_BUTTON)
                         .text_color(theme.muted_foreground),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(name))
@@ -869,7 +870,7 @@ fn problems_pill<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
         .collect();
     let worst = this.shell().derived.problems.first().map(|d| d.severity);
     let (icon, color) = match worst {
-        Some(Severity::Error) => (IconName::XmarkCircle, theme.danger),
+        Some(Severity::Error) => (IconName::CircleX, theme.danger),
         Some(Severity::Warning) => (IconName::TriangleAlert, theme.yellow),
         Some(Severity::Info) => (IconName::Info, theme.muted_foreground),
         None => (IconName::Check, theme.muted_foreground),
@@ -941,7 +942,6 @@ fn dock_toggle<E: Studio>(
 }
 
 fn commands<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
-    let theme = cx.theme().clone();
     let me = cx.entity().downgrade();
     let model = this.model();
     let (dirty, can_undo, can_redo) = (model.is_dirty(), model.can_undo(), model.can_redo());
@@ -970,15 +970,7 @@ fn commands<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
                 None => menu,
             }
         });
-    h_flex()
-        .w_full()
-        .h(px(36.0))
-        .flex_shrink_0()
-        .px_2()
-        .gap_1()
-        .items_center()
-        .border_b_1()
-        .border_color(theme.border)
+    chrome::toolbar(cx)
         .child(file_menu(this, cx))
         .child(edit_menu)
         .child(div().flex_1())
@@ -1030,37 +1022,18 @@ fn commands<E: Studio>(this: &E, cx: &mut Context<E>) -> AnyElement {
         .into_any_element()
 }
 
-fn banner(text: String, color: Hsla, actions: Vec<Button>, cx: &App) -> AnyElement {
-    h_flex()
-        .w_full()
-        .flex_shrink_0()
-        .px_3()
-        .py_1()
-        .gap_2()
-        .items_center()
-        .bg(color.opacity(0.12))
-        .border_b_1()
-        .border_color(color.opacity(0.4))
-        .text_xs()
-        .text_color(cx.theme().foreground)
-        .child(div().flex_1().child(text))
+fn banner(severity: chrome::Severity, text: String, actions: Vec<Button>, cx: &App) -> AnyElement {
+    chrome::message(severity, text, cx)
         .children(actions)
         .into_any_element()
 }
 
 fn status_bar<E: Studio>(this: &E, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    h_flex()
-        .w_full()
-        .h(px(24.0))
-        .flex_shrink_0()
-        .px_2p5()
+    chrome::status_bar(cx)
         .gap_3()
-        .items_center()
         .overflow_hidden()
-        .border_t_1()
-        .border_color(theme.border)
-        .text_size(px(11.0))
+        .text_xs()
         .text_color(theme.muted_foreground)
         .children(this.hints().into_iter().map(|(keys, what)| {
             h_flex()
@@ -1188,8 +1161,8 @@ pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
         let keep = cx.listener(|this: &mut E, _: &ClickEvent, w, cx| overwrite(this, w, cx));
         let theirs = cx.listener(|this: &mut E, _: &ClickEvent, w, cx| request_reload(this, w, cx));
         banners.push(banner(
+            chrome::Severity::Warning,
             t!("SkeletalEditor.Shell.ThisFileChangedOnDiskKeep").to_string(),
-            theme.yellow,
             vec![
                 Button::new("keep")
                     .label(t!("SkeletalEditor.Shell.KeepMine").to_string())
@@ -1209,10 +1182,11 @@ pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
             cx.notify();
         });
         banners.push(banner(
+            chrome::Severity::Error,
             status,
-            theme.danger,
             vec![Button::new("dismiss")
                 .icon(IconName::Close)
+                .tooltip(t!("SkeletalEditor.Shell.Dismiss").to_string())
                 .ghost()
                 .xsmall()
                 .on_click(close)],

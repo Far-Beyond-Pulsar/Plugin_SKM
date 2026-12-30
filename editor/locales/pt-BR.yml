@@ -309,6 +309,7 @@ SkeletalEditor.Fields.Search: "Buscar"
 SkeletalEditor.Fields.NothingMatches: "Nada corresponde."
 
 # Shell
+SkeletalEditor.Shell.Dismiss: Dispensar
 SkeletalEditor.Shell.NothingToFixInThisAsset: "Nada a corrigir neste asset."
 SkeletalEditor.Shell.Edit: "Editar"
 SkeletalEditor.Shell.Save: "Salvar"
