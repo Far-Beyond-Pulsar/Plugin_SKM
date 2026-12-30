@@ -4,8 +4,9 @@
 use glam::{DVec3, Vec3};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_matrix_of;
-use pulsar_world_registry::pulsar_scene_model::motion::{Course, Stance};
+use pulsar_world_registry::pulsar_scene_model::motion::{Course, Posture, Stance};
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Parent};
+use skeletal_assets::runtime::anim_instance::Held;
 use skeletal_assets::runtime::trajectory::{Heading, Stand};
 
 use crate::component::AnimationComponent;
@@ -52,6 +53,21 @@ pub(crate) fn follow(world: &mut World, seconds: f32) {
 pub(crate) fn stand(world: &World, object: Entity) -> Option<Stand> {
     let (_, rotation, at) = world_matrix_of(world, object)?.to_scale_rotation_translation();
     Some(Stand { at, rotation })
+}
+
+/// How whoever moves the object says it holds itself: the nearest object above
+/// it, or itself, that says.
+pub(crate) fn held(world: &World, object: Entity) -> Held {
+    let up = |&object: &Entity| world.get::<Parent>(object).map(|parent| parent.0);
+    std::iter::successors(Some(object), up)
+        .take(LEVELS)
+        .find_map(|object| world.get::<Posture>(object))
+        .map(|posture| Held {
+            crouching: posture.crouching,
+            swimming: posture.swimming,
+            falling: posture.falling,
+        })
+        .unwrap_or_default()
 }
 
 /// Where the object is taken. Those that nobody was asked about yet are left

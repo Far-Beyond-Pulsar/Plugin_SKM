@@ -23,14 +23,17 @@ it is a note the engine ignores and the editors keep when they save. The
 | `animations/` | `humanoid_walk.animseq` | Animation Sequence | 1.5 m/s with feet that stay where they land, root motion, notifies with a typed payload schema, a step curve |
 | `animations/` | `humanoid_run.animseq` | Animation Sequence | 4.5 m/s, a cycle for blending with the walk |
 | `animations/` | `humanoid_jump.animseq` | Animation Sequence | a one-shot with notifies, a notify state (begin, tick, end) and a float curve |
+| `animations/` | `humanoid_crouch_idle.animseq`, `humanoid_crouch_walk.animseq` | Animation Sequence | crouched at rest and at 1.5 m/s |
+| `animations/` | `humanoid_swim_idle.animseq`, `humanoid_swim.animseq` | Animation Sequence | treading water and a front crawl |
 | `animations/` | `humanoid_wave.animseq` | Animation Sequence | only the right arm keyed, an overlay |
 | `animations/` | `humanoid_slash.animseq` | Animation Sequence | an upper-body attack |
 | `animations/` | `humanoid_recorded_*.animseq` | Animation Sequence | nine cuts of a recorded person who stands, walks, runs, steps aside, turns and stops, for motion matching |
 | `blend_spaces/` | `humanoid_locomotion.blendspace` | Blend Space | 1D by speed, phase sync |
 | `blend_spaces/` | `humanoid_strafe.blendspace` | Blend Space | 2D by direction (wrapping) and speed |
+| `blend_spaces/` | `humanoid_crouch.blendspace`, `humanoid_swim.blendspace` | Blend Space | 1D by speed, for the Crouch and Swim states |
 | `montages/` | `sword_slash.montage` | Animation Montage | a masked upper-body slot track, sections that chain, blend in and out, notifies |
 | `montages/` | `wave_twice.montage` | Animation Montage | an inline mask, a trimmed clip looped twice, overlap interruption |
-| `animation_graphs/` | `humanoid_locomotion.animgraph` | Animation Graph | a state machine (Idle, Locomotion, Jump) with transition rules driven by parameters, then a slot for montages; its `Speed` follows how fast the character moves |
+| `animation_graphs/` | `humanoid_locomotion.animgraph` | Animation Graph | a state machine (Idle, Locomotion, Crouch, Jump, Swim) with transition rules driven by parameters, then a slot for montages; `Speed`, `IsCrouching`, `IsFalling` and `IsSwimming` follow what the character does |
 | `animation_graphs/` | `humanoid_upper_body_layer.animgraph` | Animation Graph | a layered blend per bone through a skeleton mask |
 | `animation_graphs/` | `humanoid_motion_matching.animgraph` | Animation Graph | motion matching: one Pose Search node over the recorded clips, which follows the character without any parameter |
 | `ik_rigs/` | `humanoid.ikrig` | IK Rig | chains, goals, two-bone and FABRIK solvers, joint limits |
