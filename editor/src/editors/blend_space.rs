@@ -12,8 +12,10 @@ use pulsar_reflection::{
 };
 use skeletal_assets::blend_space::{BlendSpaceAsset, EdgePolicy, SampleLoop, SyncMode};
 use skeletal_assets::runtime::blendspace::smooth;
+use skeletal_assets::runtime::pose::Curves;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
+use ui::timeline::Clock;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Selectable, Sizable};
 
 use crate::anim_editors::blend_space_model::BlendSpaceModel;
@@ -23,7 +25,7 @@ use crate::anim_editors::selection::AnimSelection;
 use crate::anim_editors::skin_preview::{world_of, BlendSpacePreview, OverlaySource};
 use crate::anim_editors::store::FsStore;
 use crate::studio::assets;
-use crate::studio::clock::{choices, play_bar, tool, Choice, Clock, LiveView};
+use crate::studio::clock::{choices, play_bar, tool, Choice, LiveView};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
 use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, open_asset, used_by, Kind, Shell, Studio};
@@ -85,6 +87,7 @@ pub struct BlendSpaceEditor {
     trouble: Option<String>,
     built: Option<u64>,
     world: World,
+    curves: Curves,
     /// Where the puck was put. The input follows it by the axes' smoothing.
     puck: (f32, f32),
     /// Seconds along the automatic path.
@@ -149,6 +152,7 @@ impl BlendSpaceEditor {
                 trouble: None,
                 built: None,
                 world: World::new(),
+                curves: Curves::new(),
                 puck,
                 drive: None,
                 grab: (0.0, 0.0),
@@ -215,10 +219,13 @@ impl BlendSpaceEditor {
         let Some(rig) = &self.rig.rig else {
             return;
         };
+        self.curves.clear();
         self.world = match &mut self.preview {
             Some(preview) => {
                 preview.set_input(self.model.input.0, self.model.input.1);
-                world_of(rig, &preview.advance(dt))
+                let pose = preview.advance(dt);
+                self.curves.clone_from(&pose.curves);
+                world_of(rig, &pose)
             }
             None => rig::bind_world(&rig.skeleton),
         };
@@ -237,6 +244,7 @@ impl BlendSpaceEditor {
         if let Some(rig) = &self.rig.rig {
             let mut actor = Actor::new(&rig.skeleton, &self.world);
             actor.mesh = rig.mesh.as_ref();
+            actor.curves = Some(&self.curves);
             actor.pickable = false;
             scene.actors.push(actor);
         }

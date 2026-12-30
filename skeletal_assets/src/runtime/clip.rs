@@ -30,6 +30,28 @@ pub struct CompiledClip {
     pub source: Option<std::sync::Arc<AnimSeqAsset>>,
 }
 
+/// What `curves` are at `time`, by name.
+pub fn curves_at(curves: &[AnimationCurve], time: f32) -> Curves {
+    let mut out = Curves::new();
+    for curve in curves {
+        let Some(value) = curve.sample(time) else {
+            continue;
+        };
+        // Vector curves are exposed per component: `name.x`, `name.y`, `name.z`.
+        match value {
+            CurveValue::Float(v) => {
+                out.insert(curve.name().to_string(), v);
+            }
+            CurveValue::Vector(v) => {
+                out.insert(format!("{}.x", curve.name()), v.x);
+                out.insert(format!("{}.y", curve.name()), v.y);
+                out.insert(format!("{}.z", curve.name()), v.z);
+            }
+        }
+    }
+    out
+}
+
 impl CompiledClip {
     /// A clip with no tracks, for code that only needs a sample's place in a
     /// blend space (editor layout and weight preview), never its motion.
@@ -143,24 +165,7 @@ impl CompiledClip {
     }
 
     pub fn sample_curves(&self, time: f32) -> Curves {
-        let mut out = Curves::new();
-        for curve in &self.curves {
-            let Some(value) = curve.sample(time) else {
-                continue;
-            };
-            // Vector curves are exposed per component: `name.x`, `name.y`, `name.z`.
-            match value {
-                CurveValue::Float(v) => {
-                    out.insert(curve.name().to_string(), v);
-                }
-                CurveValue::Vector(v) => {
-                    out.insert(format!("{}.x", curve.name()), v.x);
-                    out.insert(format!("{}.y", curve.name()), v.y);
-                    out.insert(format!("{}.z", curve.name()), v.z);
-                }
-            }
-        }
-        out
+        curves_at(&self.curves, time)
     }
 
     fn motion_bone_mesh(&self, skel: &RuntimeSkeleton, bone: usize, time: f32) -> Mat4 {

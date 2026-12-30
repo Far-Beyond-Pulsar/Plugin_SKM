@@ -118,7 +118,7 @@ fn skinning_geometry_benchmark() {
                     [0.5; 4],
                 )
                 .unwrap();
-                let bounds = mesh.lods[0].posed_bounds(&frame.joints).unwrap();
+                let bounds = mesh.lods[0].posed_bounds(&frame.joints, &[]).unwrap();
                 black_box((bounding_sphere(&bounds), frame));
             });
             eprintln!(
@@ -191,7 +191,7 @@ fn skinning_render_benchmark() {
                     let (skin, cpu) = if gpu_skin {
                         let skin =
                             SkinFrame::new(prepared.clone(), 0, world, None, [0.5; 4]).unwrap();
-                        black_box(prepared.lods[0].posed_bounds(&skin.joints));
+                        black_box(prepared.lods[0].posed_bounds(&skin.joints, &[]));
                         (Some(skin), Vec::new())
                     } else {
                         (None, cpu_geometry(&asset, world))

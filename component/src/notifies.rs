@@ -19,7 +19,7 @@ use skeletal_assets::{
     },
 };
 
-use super::{AnimationComponent, RootMotionMove, SharedPoses};
+use super::{AnimationComponent, RootMotionMove, SharedPoses, ShownPose};
 use crate::course;
 use helio_component::skinning::{OwnPose, SharedPose, SkinnedMeshAccess};
 use pulsar_events::{
@@ -921,7 +921,7 @@ struct Stepped {
 }
 
 enum Shown {
-    Own(Arc<[String]>, Vec<[[f32; 4]; 4]>),
+    Own(ShownPose),
     Shared(Arc<SharedPose>),
 }
 
@@ -1073,7 +1073,7 @@ impl AnimationPhase {
         for (turn, stepped) in self.stepped.drain(..).flatten() {
             let driven = &self.prepared[turn].driven.set.meshes;
             match stepped.shown {
-                Some(Shown::Own(bones, pose)) => own.extend(own_poses(driven, bones, pose)),
+                Some(Shown::Own(pose)) => own.extend(own_poses(driven, pose)),
                 Some(Shown::Shared(pose)) => {
                     together.extend(driven.iter().map(|mesh| (*mesh, pose.clone())));
                 }
@@ -1259,7 +1259,7 @@ impl AnimationComponent {
         }
         let own = self.take_shown_pose();
         let shown = own
-            .map(|(bones, pose)| Shown::Own(bones, pose))
+            .map(Shown::Own)
             .or_else(|| self.take_shared().map(Shown::Shared));
         Stepped { moved, shown }
     }
@@ -1442,17 +1442,23 @@ pub fn show_pose(world: &mut World, instance: Entity) {
             player.note_driven_meshes(&driven.meshes);
             player.take_shown_pose()
         });
-    if let Some((bones, pose)) = shown {
-        (access.show_poses)(world, own_poses(&driven.meshes, bones, pose));
+    if let Some(pose) = shown {
+        (access.show_poses)(world, own_poses(&driven.meshes, pose));
     }
 }
 
 /// One pose on each of `meshes`.
-fn own_poses(meshes: &[Entity], bones: Arc<[String]>, pose: Vec<[[f32; 4]; 4]>) -> Vec<OwnPose> {
+fn own_poses(meshes: &[Entity], shown: ShownPose) -> Vec<OwnPose> {
+    let ShownPose {
+        bones,
+        pose,
+        curves,
+    } = shown;
     let one = |instance: Entity, pose| OwnPose {
         instance,
         bones: bones.clone(),
         pose,
+        curves: curves.clone(),
     };
     let Some((last, others)) = meshes.split_last() else {
         return Vec::new();

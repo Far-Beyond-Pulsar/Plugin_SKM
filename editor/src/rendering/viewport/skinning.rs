@@ -7,6 +7,7 @@ use crate::core::{
     skmesh::{SkeletalMeshAsset, SkinnedVertex},
     Mat4, Vec3,
 };
+use skeletal_assets::morph::morphed;
 
 /// vertex attributes, not a storage struct: 64 bytes with no implicit padding.
 /// joints are expanded from the file's u16 values to portable Uint32x4 attributes.
@@ -83,15 +84,24 @@ pub struct SkinLod {
     pub(crate) indices: Vec<u32>,
     joint_bounds: Vec<Option<Bounds>>,
     unweighted: Option<Bounds>,
+    /// The farthest each morph target moves a vertex.
+    reach: Vec<f32>,
 }
 
 impl SkinLod {
     /// positive normalized blends lie inside the union of the joint boxes.
     /// transform eight corners per joint instead of skinning every vertex.
-    pub fn posed_bounds(&self, joints: &[SkinJoint]) -> Option<[Vec3; 8]> {
-        let mut bounds = self.unweighted;
+    /// Morph targets at `weights` grow each box by the most they move a vertex.
+    pub fn posed_bounds(&self, joints: &[SkinJoint], weights: &[f32]) -> Option<[Vec3; 8]> {
+        let reach = weights.iter().zip(&self.reach);
+        let far: f32 = reach.map(|(weight, reach)| weight.abs() * reach).sum();
+        let grown = |b: Bounds| Bounds {
+            min: b.min.sub(Vec3::new(far, far, far)),
+            max: b.max.add(Vec3::new(far, far, far)),
+        };
+        let mut bounds = self.unweighted.map(grown);
         for (b, joint) in self.joint_bounds.iter().zip(joints) {
-            if let Some(b) = b {
+            if let Some(b) = b.map(grown) {
                 for p in b.corners() {
                     Bounds::include(&mut bounds, Mat4(joint.matrix).transform_point(p));
                 }
@@ -115,9 +125,8 @@ pub struct PreparedSkin {
 
 impl PreparedSkin {
     // only pack a lod when it is first uploaded; don't retain a second cpu vertex array.
-    pub(crate) fn pack_vertices(&self, lod: usize) -> Vec<SkinVertex> {
-        self.asset.lods[lod]
-            .vertices
+    pub(crate) fn pack_vertices(&self, lod: usize, weights: &[f32]) -> Vec<SkinVertex> {
+        morphed(&self.asset.lods[lod], weights)
             .iter()
             .copied()
             .map(SkinVertex::from)
@@ -163,7 +172,13 @@ impl PreparedSkin {
                 .flatten()
                 .copied()
                 .collect();
+            let length = |[x, y, z]: [f32; 3]| Vec3::new(x, y, z).length();
+            let reach = lod.morphs.iter().map(|deltas| {
+                let far = deltas.iter().map(|delta| length(delta.position));
+                far.fold(0.0, f32::max)
+            });
             lods.push(SkinLod {
+                reach: reach.collect(),
                 vertex_count: lod.vertices.len(),
                 indices,
                 joint_bounds,
@@ -180,6 +195,8 @@ pub struct SkinFrame {
     pub(crate) lod: usize,
     pub(crate) joints: Vec<SkinJoint>,
     pub(crate) uniforms: SkinUniforms,
+    /// Of each morph target; empty while all are 0.
+    pub(crate) weights: Vec<f32>,
 }
 
 impl SkinFrame {
@@ -226,7 +243,20 @@ impl SkinFrame {
                 params: [count, u32::from(selected.is_some()), 0, 0],
                 tint: [0.0; 4],
             },
+            weights: Vec::new(),
         })
+    }
+
+    /// The frame with the morph targets at `weights`.
+    pub fn shaped(mut self, weights: &[f32]) -> Self {
+        if weights.iter().any(|weight| *weight != 0.0) {
+            self.weights = weights.to_vec();
+        }
+        self
+    }
+
+    pub fn bounds(&self) -> Option<[Vec3; 8]> {
+        self.mesh.lods[self.lod].posed_bounds(&self.joints, &self.weights)
     }
 
     /// Colour the mesh toward `color` by each bone's weight.

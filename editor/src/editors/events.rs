@@ -11,9 +11,9 @@ use crate::anim_editors::notify_edit::{NotifyKind, NotifyView};
 use crate::anim_editors::selection::AnimSelection;
 use crate::anim_editors::sequence_model::event_kind;
 use crate::studio::fields::{Item, Num, Ui, NUM};
-use crate::studio::lanes::{bar, flag, LaneEv, Lanes, Row};
 use crate::studio::shell::{edit, Studio};
 use crate::studio::surface::{Ev, HitKey, Painter, Pointer};
+use ui::timeline::{bar, flag, LaneEv, Lanes, Row};
 
 pub const NOTIFIES: u32 = 1;
 pub const STATES: u32 = 2;
@@ -87,14 +87,14 @@ pub fn rows<E: Events>(this: &E) -> [Row; 2] {
             LINE * flags as f32,
         )
         .color(look(0xeab308))
-        .add("SkeletalEditor.Events.AddANotifyAtThePlayhead"),
+        .add(t!("SkeletalEditor.Events.AddANotifyAtThePlayhead").to_string()),
         Row::new(
             STATES,
             t!("SkeletalEditor.Events.NotifyStates").to_string(),
             LINE * bars as f32,
         )
         .color(look(0x22c55e))
-        .add("SkeletalEditor.Events.AddANotifyStateAtThe"),
+        .add(t!("SkeletalEditor.Events.AddANotifyStateAtThe").to_string()),
     ]
 }
 

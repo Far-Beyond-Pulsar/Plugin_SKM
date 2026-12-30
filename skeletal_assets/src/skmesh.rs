@@ -12,10 +12,11 @@
 //! ```text
 //! offset  size  field
 //! 0       4     magic "PSKM"
-//! 4       4     format version (u32), currently 1
+//! 4       4     format version (u32): 1, or 2 for a mesh with morph targets
 //! 8       8     header length in bytes (u64)
 //! 16      H     header: UTF-8 JSON, see below
-//! 16+H    ..    payload: for each LOD in header order, its vertices then its indices
+//! 16+H    ..    payload: for each LOD in header order, its vertices, its indices
+//!               and then the vertices each morph target moves
 //! ```
 //!
 //! The JSON header holds the mesh's own [`SkeletalMeshId`], the [`SkeletonId`]
@@ -24,6 +25,11 @@
 //! the sections. A vertex is 56 bytes: position (3 x f32), normal (3 x f32),
 //! uv (2 x f32), joint indices (4 x u16) and weights (4 x f32). An index is a
 //! u32. A vertex has at most 4 influences; an unused one has weight 0.
+//!
+//! Version 2 adds morph targets: their names, and per LOD how many vertices
+//! each moves, are in the header; a moved vertex is 28 bytes, its index (u32)
+//! and what it adds to the position and the normal (3 x f32 each). A mesh
+//! without any is still written as version 1, which every build reads.
 //!
 //! Joint indices are positions in the header's joint table, not bone indices.
 //! The table maps each joint to a bone *id* of the referenced skeleton, so the
@@ -42,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{SkeletalMeshId, SkeletonId};
 use crate::issue::{Issue, Severity};
 use crate::math::Mat4;
+use crate::morph::MorphDelta;
 use crate::skeleton::Skeleton;
 
 /// File extension of skeletal mesh assets.
@@ -61,11 +68,15 @@ pub fn clusters_file(mesh: &Path) -> PathBuf {
 
 const MAGIC: &[u8; 4] = b"PSKM";
 /// Newest format version this build reads and writes. Newer files are refused.
-pub const SKMESH_VERSION: u32 = 1;
+pub const SKMESH_VERSION: u32 = 2;
+/// What a mesh without morph targets is written as.
+const VERSION_WITHOUT_MORPHS: u32 = 1;
 const PREFIX: usize = 4 + 4 + 8;
 const MAX_HEADER_BYTES: usize = 16 * 1024 * 1024;
 /// Bytes per vertex in the payload.
 const VERTEX_BYTES: usize = (3 + 3 + 2) * 4 + 4 * 2 + 4 * 4;
+/// Bytes per vertex a morph target moves.
+const MORPH_BYTES: usize = 4 + (3 + 3) * 4;
 
 /// Weights may differ from a sum of 1 by this much (they are stored as f32).
 pub const WEIGHT_TOLERANCE: f32 = 1e-3;
@@ -105,6 +116,8 @@ pub struct MeshLod {
     /// Triangle list into `vertices`.
     pub indices: Vec<u32>,
     pub sections: Vec<MeshSection>,
+    /// For each of the mesh's morph targets, the vertices it moves here.
+    pub morphs: Vec<Vec<MorphDelta>>,
 }
 
 /// One entry of the joint table.
@@ -170,6 +183,9 @@ pub struct SkeletalMeshAsset {
     pub skeleton: Option<SkeletonId>,
     pub joints: Vec<Joint>,
     pub material_slots: Vec<MaterialSlot>,
+    /// The names of the morph targets, each one once. An animation curve with
+    /// one of them is its weight ([`crate::morph`]).
+    pub morph_targets: Vec<String>,
     pub lods: Vec<MeshLod>,
 }
 
@@ -182,6 +198,8 @@ struct Header {
     joints: Vec<Joint>,
     #[serde(default)]
     material_slots: Vec<MaterialSlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    morph_targets: Vec<String>,
     #[serde(default)]
     lods: Vec<LodHeader>,
 }
@@ -194,6 +212,9 @@ struct LodHeader {
     index_count: u32,
     #[serde(default)]
     sections: Vec<MeshSection>,
+    /// How many vertices each morph target moves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    morphs: Vec<u32>,
 }
 
 impl SkeletalMeshAsset {
@@ -204,6 +225,7 @@ impl SkeletalMeshAsset {
             skeleton,
             joints: Vec::new(),
             material_slots: Vec::new(),
+            morph_targets: Vec::new(),
             lods: Vec::new(),
         }
     }
@@ -215,11 +237,23 @@ impl SkeletalMeshAsset {
 
     /// The file's bytes.
     pub fn encode(&self) -> Vec<u8> {
+        // A LOD that says nothing about a target does not move for it.
+        let targets = self.morph_targets.len();
+        let morphs = |lod: &MeshLod| -> Vec<Vec<MorphDelta>> {
+            let of = |target| lod.morphs.get(target).cloned().unwrap_or_default();
+            (0..targets).map(of).collect()
+        };
+        let version = if targets == 0 {
+            VERSION_WITHOUT_MORPHS
+        } else {
+            SKMESH_VERSION
+        };
         let header = Header {
             id: self.id.clone(),
             skeleton: self.skeleton.clone(),
             joints: self.joints.clone(),
             material_slots: self.material_slots.clone(),
+            morph_targets: self.morph_targets.clone(),
             lods: self
                 .lods
                 .iter()
@@ -228,6 +262,7 @@ impl SkeletalMeshAsset {
                     vertex_count: lod.vertices.len() as u32,
                     index_count: lod.indices.len() as u32,
                     sections: lod.sections.clone(),
+                    morphs: morphs(lod).iter().map(|m| m.len() as u32).collect(),
                 })
                 .collect(),
         };
@@ -241,11 +276,14 @@ impl SkeletalMeshAsset {
         let payload: usize = self
             .lods
             .iter()
-            .map(|l| l.vertices.len() * VERTEX_BYTES + l.indices.len() * 4)
+            .map(|l| {
+                let moved: usize = l.morphs.iter().map(Vec::len).sum();
+                l.vertices.len() * VERTEX_BYTES + l.indices.len() * 4 + moved * MORPH_BYTES
+            })
             .sum();
         let mut out = Vec::with_capacity(PREFIX + header.len() + payload);
         out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&SKMESH_VERSION.to_le_bytes());
+        out.extend_from_slice(&version.to_le_bytes());
         out.extend_from_slice(&(header.len() as u64).to_le_bytes());
         out.extend_from_slice(&header);
         for lod in &self.lods {
@@ -263,6 +301,12 @@ impl SkeletalMeshAsset {
             for i in &lod.indices {
                 out.extend_from_slice(&i.to_le_bytes());
             }
+            for delta in morphs(lod).iter().flatten() {
+                out.extend_from_slice(&delta.vertex.to_le_bytes());
+                for f in delta.position.iter().chain(&delta.normal) {
+                    out.extend_from_slice(&f.to_le_bytes());
+                }
+            }
         }
         out
     }
@@ -274,15 +318,24 @@ impl SkeletalMeshAsset {
         let mut lods = Vec::with_capacity(header.lods.len());
         for (lod_index, lod) in header.lods.iter().enumerate() {
             let (vc, ic) = (lod.vertex_count as usize, lod.index_count as usize);
+            if lod.morphs.len() != header.morph_targets.len() {
+                return Err("a LOD does not have the mesh's morph targets".to_string());
+            }
+            let moved = lod.morphs.iter().map(|n| *n as usize).sum::<usize>();
             let end = vc
                 .checked_mul(VERTEX_BYTES)
                 .and_then(|v| ic.checked_mul(4).and_then(|i| v.checked_add(i)))
+                .and_then(|n| n.checked_add(moved.checked_mul(MORPH_BYTES)?))
                 .and_then(|n| at.checked_add(n))
                 .filter(|end| *end <= bytes.len())
                 .ok_or("the geometry is cut short")?;
             let mut r = Reader { bytes, at };
             let vertices = (0..vc).map(|_| r.vertex()).collect();
             let indices = (0..ic).map(|_| r.u32()).collect();
+            let mut morphs = Vec::with_capacity(lod.morphs.len());
+            for count in &lod.morphs {
+                morphs.push((0..*count).map(|_| r.morph()).collect());
+            }
             at = end;
             lods.push(MeshLod {
                 screen_size_threshold: lod
@@ -291,6 +344,7 @@ impl SkeletalMeshAsset {
                 vertices,
                 indices,
                 sections: lod.sections.clone(),
+                morphs,
             });
         }
         if at != bytes.len() {
@@ -304,6 +358,7 @@ impl SkeletalMeshAsset {
             skeleton: header.skeleton,
             joints: header.joints,
             material_slots: with_ids(header.material_slots),
+            morph_targets: header.morph_targets,
             lods,
         })
     }
@@ -360,6 +415,7 @@ impl SkeletalMeshAsset {
             lods: self.lods.len(),
             sections: lod.map_or(0, |l| l.sections.len()),
             material_slots: self.material_slots.len(),
+            morph_targets: self.morph_targets.len(),
         }
     }
 }
@@ -375,6 +431,7 @@ pub struct MeshStats {
     pub lods: usize,
     pub sections: usize,
     pub material_slots: usize,
+    pub morph_targets: usize,
 }
 
 fn read_header(bytes: &[u8]) -> Result<(Header, usize), String> {
@@ -421,6 +478,13 @@ impl Reader<'_> {
     fn u32(&mut self) -> u32 {
         u32::from_le_bytes(self.take())
     }
+    fn morph(&mut self) -> MorphDelta {
+        MorphDelta {
+            vertex: self.u32(),
+            position: [self.f32(), self.f32(), self.f32()],
+            normal: [self.f32(), self.f32(), self.f32()],
+        }
+    }
     fn vertex(&mut self) -> SkinnedVertex {
         SkinnedVertex {
             position: [self.f32(), self.f32(), self.f32()],
@@ -459,6 +523,13 @@ pub fn validate_mesh(mesh: &SkeletalMeshAsset, skeleton: Option<&Skeleton>) -> V
                 "Joint {n} (\"{}\") has an inverse bind matrix with invalid numbers.",
                 joint.bone
             ));
+        }
+    }
+
+    let mut names = std::collections::HashSet::new();
+    for name in &mesh.morph_targets {
+        if !names.insert(name) {
+            error(format!("More than one morph target is named \"{name}\"."));
         }
     }
 
@@ -521,6 +592,21 @@ pub fn validate_mesh(mesh: &SkeletalMeshAsset, skeleton: Option<&Skeleton>) -> V
                     "{lod_label}{} vertices {what} ({}).",
                     list.len(),
                     examples(list)
+                ));
+            }
+        }
+
+        for (name, deltas) in mesh.morph_targets.iter().zip(&lod.morphs) {
+            let bad = deltas.iter().filter(|delta| {
+                let values = delta.position.iter().chain(&delta.normal);
+                delta.vertex as usize >= lod.vertices.len()
+                    || values.into_iter().any(|value| !value.is_finite())
+            });
+            let bad = bad.count();
+            if bad > 0 {
+                error(format!(
+                    "{lod_label}Morph target \"{name}\" has {bad} vertices with invalid numbers or \
+                     that are not in the mesh."
                 ));
             }
         }
@@ -668,8 +754,60 @@ mod tests {
                     index_count: 3,
                     material_slot: 0,
                 }],
+                morphs: Vec::new(),
             }],
+            morph_targets: Vec::new(),
         }
+    }
+
+    /// [`triangle`] with two targets, the second for its second LOD only.
+    fn with_morphs() -> SkeletalMeshAsset {
+        let mut mesh = triangle();
+        mesh.morph_targets = vec!["smile".into(), "blink".into()];
+        let delta = |vertex| MorphDelta {
+            vertex,
+            position: [0.0, 0.5, 0.25],
+            normal: [0.125, 0.0, 0.0],
+        };
+        let coarse = MeshLod {
+            screen_size_threshold: 0.5,
+            morphs: vec![vec![], vec![delta(0), delta(1)]],
+            ..mesh.lods[0].clone()
+        };
+        mesh.lods[0].morphs = vec![vec![delta(2)], vec![]];
+        mesh.lods.push(coarse);
+        mesh
+    }
+
+    #[test]
+    fn morph_targets_round_trip_and_only_they_need_the_new_version() {
+        let version = |bytes: &[u8]| u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        assert_eq!(version(&triangle().encode()), 1);
+        let mesh = with_morphs();
+        let bytes = mesh.encode();
+        assert_eq!(version(&bytes), 2);
+        assert_eq!(SkeletalMeshAsset::decode(&bytes).unwrap(), mesh);
+        assert!(SkeletalMeshAsset::decode(&bytes[..bytes.len() - 1]).is_err());
+        assert_eq!(mesh.stats().morph_targets, 2);
+        assert!(validate_mesh(&mesh, Some(&skeleton())).is_empty());
+    }
+
+    #[test]
+    fn broken_morph_targets_are_reported() {
+        let mut mesh = with_morphs();
+        mesh.morph_targets[1] = "smile".into();
+        mesh.lods[0].morphs[0][0].vertex = 3;
+        mesh.lods[1].morphs[1][0].normal[0] = f32::NAN;
+        let text = messages(&validate_mesh(&mesh, None));
+        assert!(text.contains("More than one morph target"), "{text}");
+        assert!(
+            text.contains("LOD 0: Morph target \"smile\" has 1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("LOD 1: Morph target \"smile\" has 1"),
+            "{text}"
+        );
     }
 
     fn messages(issues: &[Issue]) -> String {
@@ -748,7 +886,8 @@ mod tests {
                 max_influences: 2,
                 lods: 1,
                 sections: 1,
-                material_slots: 1
+                material_slots: 1,
+                morph_targets: 0,
             }
         );
         assert_eq!(SkeletalMeshAsset::new(None).stats(), MeshStats::default());

@@ -100,6 +100,8 @@ pub struct SkinInput<'a> {
     pub mesh: &'a Arc<PreparedSkin>,
     /// Color the mesh by this bone's influence (a weight heat map).
     pub weights_of: Option<&'a str>,
+    /// Of each morph target; empty for none at work.
+    pub morphs: &'a [f32],
 }
 
 #[derive(Default)]
@@ -374,9 +376,10 @@ pub fn build_scene(input: &SceneInput) -> SceneGeometry {
             world,
             skin.weights_of,
             plain,
-        );
+        )
+        .map(|frame| frame.shaped(skin.morphs));
         if let Some(frame) = &geo.skin {
-            if let Some(corners) = frame.mesh.lods[frame.lod].posed_bounds(&frame.joints) {
+            if let Some(corners) = frame.bounds() {
                 points.extend(corners);
             }
         }
@@ -940,6 +943,7 @@ mod tests {
             scene_input.time = time;
             scene_input.skin = with_mesh.then_some(SkinInput {
                 mesh: &mesh,
+                morphs: &[],
                 weights_of: None,
             });
             build_scene(&scene_input)
@@ -974,6 +978,7 @@ mod tests {
             let mut scene_input = input(&skeleton, &clip, &palette, weights_of);
             scene_input.skin = Some(SkinInput {
                 mesh: &mesh,
+                morphs: &[],
                 weights_of,
             });
             let geo = build_scene(&scene_input);

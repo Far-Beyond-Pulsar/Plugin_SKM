@@ -149,7 +149,9 @@ mod tests {
                     index_count: 3,
                     material_slot: 0,
                 }],
+                morphs: Vec::new(),
             }],
+            morph_targets: Vec::new(),
         }
     }
 

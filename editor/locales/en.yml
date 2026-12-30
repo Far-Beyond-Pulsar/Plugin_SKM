@@ -127,6 +127,9 @@ SkeletalEditor.IkRig.Skeleton: "Skeleton"
 # Mesh
 SkeletalEditor.Mesh.CollidersAndJointsOfThePhysics: "Colliders and joints of the physics rig"
 SkeletalEditor.Mesh.NextDetailLevel1IsThe: "Next detail level; 1 is the finest"
+SkeletalEditor.Mesh.MorphTargets: "Morph targets"
+SkeletalEditor.Mesh.ACurveWithTheSameNameMovesIt: "Try them here; nothing is saved. In an animation, the curve with the same name moves one."
+SkeletalEditor.Mesh.LeaveItToTheAnimation: "Leave it to the animation"
 SkeletalEditor.Mesh.ThisMeshHasNoMaterialSlots: "This mesh has no material slots."
 SkeletalEditor.Mesh.NoMaterial: "No material"
 SkeletalEditor.Mesh.NoSkinFollowsThisBoneIt: "No skin follows this bone. It only carries the bones below it."
@@ -1044,7 +1047,6 @@ SkeletalEditor.Shell.Assets: "Assets"
 SkeletalEditor.Mesh.ReadingTheMesh: "Reading the mesh"
 
 # Lanes
-SkeletalEditor.Lanes.Frames: "Frames"
 
 # Montage
 SkeletalEditor.Montage.Frames: "Frames"
