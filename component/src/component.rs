@@ -65,8 +65,7 @@ pub(crate) use share::SharedPoses;
 mod notifies;
 pub use notifies::{
     AnimStateEvent, AnimationNotifyCatalog, AnimationNotifyDiagnostic, AnimationNotifyEvent,
-    AnimationPhase,
-    MONTAGE_LIFECYCLE_KINDS, MontageLifecycleEvent, SkeletalAnimationEvents,
+    AnimationPhase, MONTAGE_LIFECYCLE_KINDS, MontageLifecycleEvent, SkeletalAnimationEvents,
     SkeletalAnimationEventsEventWriterExt, anim_state_descriptor, animation_notify_descriptor,
     animation_notify_state_descriptor, animation_source_for_file,
     component_animation_notify_events, flush_animation_notifies, montage_lifecycle_descriptor,
@@ -1159,8 +1158,8 @@ pub fn read_assets_ahead(class_name: &str, data: &Value) {
         return;
     }
     let named = |key: &str| data.get(key).and_then(Value::as_str);
-    if let Some(graph) = named("animation_graph")
-        .and_then(AssetRef::<AnimationGraphAssetKind>::parse)
+    if let Some(graph) =
+        named("animation_graph").and_then(AssetRef::<AnimationGraphAssetKind>::parse)
     {
         path_for_ref(&graph);
     }
