@@ -1047,7 +1047,6 @@ SkeletalEditor.Shell.Assets: "Assets"
 SkeletalEditor.Mesh.ReadingTheMesh: "正在读取网格体"
 
 # Lanes
-SkeletalEditor.Lanes.Frames: "帧"
 
 # Montage
 SkeletalEditor.Montage.Frames: "帧"

@@ -4,7 +4,6 @@ pub mod assets;
 pub mod bones;
 pub mod clock;
 pub mod fields;
-pub mod lanes;
 pub mod model;
 pub mod reading;
 pub mod rig;

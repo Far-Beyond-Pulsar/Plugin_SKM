@@ -15,6 +15,7 @@ use skeletal_assets::runtime::blendspace::smooth;
 use skeletal_assets::runtime::pose::Curves;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
+use ui::timeline::Clock;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Selectable, Sizable};
 
 use crate::anim_editors::blend_space_model::BlendSpaceModel;
@@ -24,7 +25,7 @@ use crate::anim_editors::selection::AnimSelection;
 use crate::anim_editors::skin_preview::{world_of, BlendSpacePreview, OverlaySource};
 use crate::anim_editors::store::FsStore;
 use crate::studio::assets;
-use crate::studio::clock::{choices, play_bar, tool, Choice, Clock, LiveView};
+use crate::studio::clock::{choices, play_bar, tool, Choice, LiveView};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
 use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, open_asset, used_by, Kind, Shell, Studio};

@@ -21,6 +21,7 @@ use skeletal_assets::runtime::graph::machine::Live;
 use skeletal_assets::runtime::pose::Curves;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::{DropdownMenu, PopupMenu};
+use ui::timeline::Clock;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
 
 mod canvas;
@@ -37,7 +38,7 @@ use crate::anim_editors::selection::AnimSelection;
 use crate::anim_editors::skeleton_masks;
 use crate::anim_editors::skin_preview::world_of;
 use crate::anim_editors::store::FsStore;
-use crate::studio::clock::{tool, Clock, LiveView};
+use crate::studio::clock::{tool, LiveView};
 use crate::studio::fields::{Num, Ui};
 use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, Kind, Shell, Studio};

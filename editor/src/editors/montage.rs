@@ -37,7 +37,6 @@ use crate::core::{evaluate_world_transforms, Vec3};
 use crate::studio::assets;
 use crate::studio::clock::{tool, transport};
 use crate::studio::fields::{Item, Num, Ui};
-use crate::studio::lanes::{LaneEv, Lanes, Row, RULER};
 use crate::studio::reading::{unread, with_read};
 use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, open_asset, used_by, Kind, Shell, Studio};
@@ -46,6 +45,7 @@ use crate::studio::surface::{
     alpha, hex, mix, to_hsla, Align, AssetDrag, Canvas2d, CanvasSpec, Ev, HitKey, Painter, Pointer,
     Pt, Rgba4,
 };
+use ui::timeline::{LaneEv, Lanes, Row, RULER};
 
 const SECTIONS: u32 = 3;
 const TRACK: u32 = 10;
@@ -163,7 +163,7 @@ impl MontageEditor {
                 rig: RigSlot::default(),
                 stage,
                 time,
-                lanes: Lanes::new("SkeletalEditor.Montage.Frames", 200.0),
+                lanes: Lanes::new(|| t!("SkeletalEditor.Montage.Frames").to_string(), 200.0),
                 source,
                 reading: None,
                 clips: HashMap::new(),
@@ -439,7 +439,7 @@ impl MontageEditor {
             32.0,
         )
         .color(p.look.fg)
-        .add("SkeletalEditor.Montage.StartASectionAtThePlayhead")];
+        .add(t!("SkeletalEditor.Montage.StartASectionAtThePlayhead").to_string())];
         for (i, track) in self.model.asset().tracks.iter().enumerate() {
             let on = matches!(&self.model.selection, AnimSelection::MontageSlot { track: t } if *t == track.id);
             rows.push(

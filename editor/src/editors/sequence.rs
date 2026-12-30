@@ -33,13 +33,13 @@ use crate::core::{
 use crate::studio::bones::{self, TreeSpec};
 use crate::studio::clock::{choices, tool, transport, Choice};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
-use crate::studio::lanes::{LaneEv, Lanes, Row, RULER};
 use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio, Unloaded};
 use crate::studio::stage::{rotate_in_world, Actor, Scene, Stage, StageEv, StageSpec, Tool, World};
 use crate::studio::surface::{
     alpha, hex, mix, Align, Canvas2d, CanvasSpec, Ev, HitKey, Painter, Pointer, Pt, Rgba4,
 };
+use ui::timeline::{LaneEv, Lanes, Row, RULER};
 
 const BONES: u32 = 3;
 const GRAPH: u32 = 4;
@@ -206,7 +206,7 @@ impl SequenceEditor {
             let mut shell = Shell::new(&path, cx);
             shell.live(&stage);
             shell.live(&time);
-            let mut lanes = Lanes::new("SkeletalEditor.Sequence.Frames", 200.0);
+            let mut lanes = Lanes::new(|| t!("SkeletalEditor.Sequence.Frames").to_string(), 200.0);
             lanes.boxes = true;
             let mut this = Self {
                 model,
@@ -448,7 +448,7 @@ impl SequenceEditor {
             rows.push(
                 Row::new(CURVE + i as u32, curve.name(), 36.0)
                     .color(hex(CYAN))
-                    .add("SkeletalEditor.Sequence.AddAKeyAtThePlayhead")
+                    .add(t!("SkeletalEditor.Sequence.AddAKeyAtThePlayhead").to_string())
                     .selected(on),
             );
         }
