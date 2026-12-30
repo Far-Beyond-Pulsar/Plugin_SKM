@@ -142,6 +142,48 @@ fn one_animator_drives_every_mesh_on_its_skeleton_and_a_late_mesh_gets_the_pose(
     }
 }
 
+/// A sequence's curve weighs the morph target with its name on every mesh that
+/// has one, each frame.
+#[test]
+fn a_curve_named_like_a_morph_target_is_its_weight() {
+    use skeletal_assets::curves::{AnimationCurve, CurveData, CurveKey};
+    let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
+    let project = open_project();
+    let mut sequence = skeletal_assets::assets::load_animseq_asset(&project.sequence_path).unwrap();
+    let smile = CurveData::Float(vec![CurveKey::new(0.0, 0.0), CurveKey::new(2.0, 1.0)]);
+    let smile = AnimationCurve::from_data("smile_id".into(), "smile".into(), smile).unwrap();
+    sequence.features.curves.push(smile);
+    skeletal_assets::assets::save_animseq_asset(&project.sequence_path, &sequence).unwrap();
+
+    let mut game = Game::new();
+    let (animator, face, body) = game.with(|w| {
+        let owner = w.spawn();
+        let animator = attach_animator(w, owner, &project, 1.0);
+        let [face, body] = [(); 2].map(|()| attach_mesh(w, owner, Some(&project.skeleton_id)));
+        let mut mesh = w.get_mut::<SkeletalMeshComponent>(face).unwrap();
+        let mut asset =
+            skeletal_assets::skmesh::SkeletalMeshAsset::clone(mesh.loaded_mesh.as_ref().unwrap());
+        asset.morph_targets = vec!["blink".into(), "smile".into()];
+        mesh.loaded_mesh = Some(Arc::new(asset));
+        (animator, face, body)
+    });
+    settle(&mut game, &[animator]);
+    // b1 slides 4 metres while the smile goes from 0 to 1.
+    for _ in 0..3 {
+        game.tick(1);
+        let done = x(&animator_pose(&game, animator)) / 4.0;
+        assert!(done > 0.0);
+        game.with(|w| {
+            let mesh = w.get::<SkeletalMeshComponent>(face).unwrap();
+            let smile = mesh.morph_target("smile");
+            assert!((smile - done).abs() < 1e-3, "{smile} at {done}");
+            assert_eq!(mesh.morph_target("blink"), 0.0);
+            let body = w.get::<SkeletalMeshComponent>(body).unwrap();
+            assert!(body.morph_weights().is_empty());
+        });
+    }
+}
+
 #[test]
 fn two_animators_never_share_a_mesh() {
     let _guard = PROJECT.lock().unwrap_or_else(|e| e.into_inner());
