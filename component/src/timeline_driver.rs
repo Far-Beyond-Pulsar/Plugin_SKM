@@ -36,6 +36,22 @@ fn file_of(asset: &str) -> Option<PathBuf> {
     Some(Path::new(&engine_state::get_project_path()?).join(path))
 }
 
+/// Puts what became of reading `file` where it is asked for. Reading that panics has failed too:
+/// nobody waits for it any longer.
+struct Reading {
+    file: PathBuf,
+    slot: Slot,
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        // Unless the file changed meanwhile, which asks for another read.
+        if let Some(entry) = sequences().get_mut(&self.file) {
+            *entry = self.slot.clone();
+        }
+    }
+}
+
 /// The sequence, once read. The first ask starts reading it off this thread.
 fn sequence(asset: &str) -> Option<Arc<AnimSeqAsset>> {
     let file = file_of(asset)?;
@@ -49,16 +65,14 @@ fn sequence(asset: &str) -> Option<Arc<AnimSeqAsset>> {
         std::collections::hash_map::Entry::Vacant(slot) => slot.insert(Slot::Loading),
     };
     rayon::spawn(move || {
-        let slot = match component::load_sequence_for_events(&file) {
-            Ok(sequence) => Slot::Ready(Arc::new(sequence)),
+        let slot = Slot::Failed;
+        let mut reading = Reading { file, slot };
+        match component::load_sequence_for_events(&reading.file) {
+            Ok(sequence) => reading.slot = Slot::Ready(Arc::new(sequence)),
             Err(error) => {
-                tracing::warn!(%error, file = %file.display(), "could not read a timeline sequence");
-                Slot::Failed
+                let file = reading.file.display();
+                tracing::warn!(%error, %file, "could not read a timeline sequence");
             }
-        };
-        // Unless the file changed meanwhile, which asks for another read.
-        if let Some(entry) = sequences().get_mut(&file) {
-            *entry = slot;
         }
     });
     None
@@ -158,5 +172,27 @@ impl TimelineDriver for AnimationTimelineDriver {
 
     fn ready(&self, asset: &str) -> bool {
         sequence(asset).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sequence_whose_reading_panics_has_failed() {
+        let file = PathBuf::from("a_sequence_whose_reading_panics.animseq");
+        sequences().insert(file.clone(), Slot::Loading);
+        let reading = Reading {
+            file: file.clone(),
+            slot: Slot::Failed,
+        };
+        let job = std::thread::spawn(move || {
+            let _reading = reading;
+            panic!("a broken file");
+        });
+        assert!(job.join().is_err());
+        let slot = sequences().remove(&file);
+        assert!(matches!(slot, Some(Slot::Failed)), "nobody waits for it");
     }
 }
