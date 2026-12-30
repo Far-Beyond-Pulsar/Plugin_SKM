@@ -45,9 +45,19 @@ struct GpuLod {
     count: u32,
 }
 
+/// A character's own vertices, while morph targets are at work on them.
+/// They are added up here for each change of a weight: a preview has one face
+/// or a few.
+struct Shaped {
+    lod: usize,
+    weights: Vec<f32>,
+    vertices: wgpu::Buffer,
+}
+
 struct ResidentSkin {
     mesh: Arc<PreparedSkin>,
     lods: Vec<Option<GpuLod>>,
+    shaped: Option<Shaped>,
     palette: wgpu::Buffer,
     uniforms: wgpu::Buffer,
     bindings: wgpu::BindGroup,
@@ -216,6 +226,7 @@ impl SkinGpu {
             let lods = self.shared_lods(&frame.mesh);
             self.resident[slot] = Some(ResidentSkin {
                 lods,
+                shaped: None,
                 mesh: frame.mesh.clone(),
                 palette,
                 uniforms,
@@ -259,7 +270,7 @@ impl SkinGpu {
                     usage,
                 })
             };
-            let vertices = frame.mesh.pack_vertices(frame.lod);
+            let vertices = frame.mesh.pack_vertices(frame.lod, &[]);
             r.lods[frame.lod] = Some(GpuLod {
                 vertices: upload(
                     "viewport_skin_vertices",
@@ -274,6 +285,32 @@ impl SkinGpu {
                 count: lod.indices.len() as u32,
             });
         }
+        if frame.weights.is_empty() || lod.indices.is_empty() {
+            r.shaped = None;
+            return;
+        }
+        let shown = r.shaped.as_ref().filter(|s| s.lod == frame.lod);
+        if shown.is_some_and(|s| s.weights == frame.weights) {
+            return;
+        }
+        let vertices = frame.mesh.pack_vertices(frame.lod, &frame.weights);
+        let bytes = bytemuck::cast_slice(&vertices);
+        let vertices = match shown {
+            Some(shown) => {
+                queue.write_buffer(&shown.vertices, 0, bytes);
+                shown.vertices.clone()
+            }
+            None => device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("viewport_skin_shaped"),
+                contents: bytes,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            }),
+        };
+        r.shaped = Some(Shaped {
+            lod: frame.lod,
+            weights: frame.weights.clone(),
+            vertices,
+        });
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frames: &[SkinFrame]) {
@@ -286,7 +323,8 @@ impl SkinGpu {
             };
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(1, &r.bindings, &[]);
-            pass.set_vertex_buffer(0, lod.vertices.slice(..));
+            let vertices = r.shaped.as_ref().map_or(&lod.vertices, |s| &s.vertices);
+            pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(lod.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..lod.count, 0, 0..1);
         }

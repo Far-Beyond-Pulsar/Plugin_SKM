@@ -19,6 +19,7 @@ use skeletal_assets::montage::{
 use skeletal_assets::notifies::AnimationNotify;
 use skeletal_assets::notify_schema::{AnimationNotifyState, NotifyPayloadSchema};
 use skeletal_assets::runtime::graph::compile::AssetSource;
+use skeletal_assets::runtime::pose::Curves;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable, StyledExt};
@@ -103,6 +104,7 @@ pub struct MontageEditor {
     trouble: Option<String>,
     built: Option<u64>,
     world: World,
+    curves: Curves,
     /// Weights of the selected slot's bones.
     tint: Option<HashMap<String, f32>>,
     /// Top and height of each row on screen.
@@ -171,6 +173,7 @@ impl MontageEditor {
                 trouble: None,
                 built: None,
                 world: World::new(),
+                curves: Curves::new(),
                 tint: None,
                 places: Vec::new(),
                 held: Held::None,
@@ -314,9 +317,12 @@ impl MontageEditor {
 
     fn pose(&mut self) {
         if let (Some(rig), Some(preview)) = (&self.rig.rig, &mut self.preview) {
-            self.world = world_of(rig, &preview.pose_at(self.shell.clock.t));
+            let pose = preview.pose_at(self.shell.clock.t);
+            self.world = world_of(rig, &pose);
+            self.curves.clone_from(&pose.curves);
         } else if let Some(rig) = &self.rig.rig {
             self.world = rig::bind_world(&rig.skeleton);
+            self.curves.clear();
         }
     }
 
@@ -361,6 +367,7 @@ impl MontageEditor {
         if let Some(rig) = &self.rig.rig {
             let mut actor = Actor::new(&rig.skeleton, &self.world);
             actor.mesh = rig.mesh.as_ref();
+            actor.curves = Some(&self.curves);
             actor.pickable = false;
             actor.tint = self.tint.as_ref().map(|t| (t, hex(0x8b5cf6)));
             scene.actors.push(actor);
