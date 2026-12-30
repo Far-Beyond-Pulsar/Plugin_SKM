@@ -28,7 +28,7 @@
 //! physics ownership shows the animation again, which never stopped.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 
 use engine_class_derive::{engine_class, register_scene_props_applier, world_component};
 use pulsar_reflection::{
@@ -1143,63 +1143,31 @@ pub(crate) fn animation_link_diagnostics(
     out
 }
 
-/// The links [`path_for_ref`] resolved, as of one
-/// [`asset_link_generation`](engine_fs::asset_link_generation). An animator
-/// asks again on every write of it, and asking the index and the disk there
-/// stalls the thread that ticks the game.
-#[derive(Default)]
-struct ResolvedLinks {
-    generation: u64,
-    paths: HashMap<(PathBuf, &'static str, String), Option<PathBuf>>,
-}
-
-static RESOLVED_LINKS: LazyLock<Mutex<ResolvedLinks>> = LazyLock::new(Default::default);
-
-/// The project file a typed reference resolves to, through the file index.
+/// The project file a typed reference resolves to, through the file index. An
+/// animator asks again on every write of it, so the answer is kept until the
+/// asset links change.
 fn path_for_ref<K: AssetKind>(reference: &AssetRef<K>) -> Option<PathBuf> {
     let root = PathBuf::from(engine_state::get_project_path()?);
-    // Read before the index is asked: a change during the lookup moves it on.
-    let generation = engine_fs::asset_link_generation();
-    let key = (root, K::KIND, reference.as_str().to_owned());
+    engine_fs::asset_file_for_id(&root, K::KIND, reference.as_str())
+}
+
+/// Ask what attaching the animator saved as `data` asks about its files, on a
+/// level's loader thread (`AssetReadAheadRegistration`).
+pub fn read_assets_ahead(class_name: &str, data: &Value) {
+    if class_name != ANIMATION_COMPONENT {
+        return;
+    }
+    let named = |key: &str| data.get(key).and_then(Value::as_str);
+    if let Some(graph) = named("animation_graph")
+        .and_then(AssetRef::<AnimationGraphAssetKind>::parse)
     {
-        let mut links = RESOLVED_LINKS.lock().unwrap_or_else(|p| p.into_inner());
-        if links.generation != generation {
-            links.generation = generation;
-            links.paths.clear();
-        }
-        if let Some(path) = links.paths.get(&key) {
-            return path.clone();
-        }
+        path_for_ref(&graph);
     }
-    let root = &key.0;
-    // `None` while no index answered, which is not remembered.
-    let found = engine_fs::open_project_file_index(root)
-        .ok()
-        .flatten()
-        .and_then(|index| {
-            index
-                .path_for_asset_id_kind(K::KIND, reference.as_str())
-                .ok()
-        });
-    let path = found.clone().flatten().map(|path| {
-        let full_path = root.join(&path);
-        engine_fs::virtual_fs::canonicalize(&full_path).unwrap_or(full_path)
-    });
-    let first_miss = engine_fs::first_unresolved(K::KIND, reference.as_str(), path.is_some());
-    if path.is_none() && first_miss {
-        tracing::warn!(
-            kind = K::KIND,
-            id = reference.as_str(),
-            "skeletal asset id is not indexed in this project"
-        );
+    if let Some(sequence) =
+        named("animation").and_then(AssetRef::<AnimationSequenceAssetKind>::parse)
+    {
+        path_for_ref(&sequence);
     }
-    if found.is_some() {
-        let mut links = RESOLVED_LINKS.lock().unwrap_or_else(|p| p.into_inner());
-        if links.generation == generation {
-            links.paths.insert(key, path.clone());
-        }
-    }
-    path
 }
 
 fn asset_id_for_ref<K: AssetKind>(reference: Option<&AssetRef<K>>) -> AssetId {
