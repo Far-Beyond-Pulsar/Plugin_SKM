@@ -2,12 +2,13 @@
 //! runtime contribution, grouped by the engine seam it plugs into.
 
 use animation_component::{
-    animation_asset_changed, flush_animation_notifies, records, register_notify_events,
-    relink_animators, show_pose, AnimationComponent, AnimationPhase, AnimationTimelineDriver,
+    animation_asset_changed, flush_animation_notifies, read_assets_ahead, records,
+    register_notify_events, relink_animators, show_pose, AnimationComponent, AnimationPhase,
+    AnimationTimelineDriver,
 };
 use engine_backend::scene::game_hooks::{
-    AssetChangedRegistration, AssetLinksChangedRegistration, ScriptVariableResolver,
-    TickPhaseRegistration,
+    AssetChangedRegistration, AssetLinksChangedRegistration, AssetReadAheadRegistration,
+    ScriptVariableResolver, TickPhaseRegistration,
 };
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use helio_component::skinning::{SkeletalPose, SkeletalPoseAccess};
@@ -58,6 +59,11 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "animation.asset_links",
         relink: relink_animators,
+    });
+    p.add(AssetReadAheadRegistration {
+        origin: p.origin(),
+        name: "animation.asset_read_ahead",
+        read: read_assets_ahead,
     });
 
     // ── Timelines ───────────────────────────────────────────────────────────
