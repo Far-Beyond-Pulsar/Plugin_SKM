@@ -1047,7 +1047,6 @@ SkeletalEditor.Shell.Assets: "Assets"
 SkeletalEditor.Mesh.ReadingTheMesh: "Mesh wird gelesen"
 
 # Lanes
-SkeletalEditor.Lanes.Frames: "Frames"
 
 # Montage
 SkeletalEditor.Montage.Frames: "Frames"

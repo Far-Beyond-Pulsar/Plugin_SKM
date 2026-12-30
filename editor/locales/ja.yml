@@ -1047,7 +1047,6 @@ SkeletalEditor.Shell.Assets: "Assets"
 SkeletalEditor.Mesh.ReadingTheMesh: "メッシュを読み込み中"
 
 # Lanes
-SkeletalEditor.Lanes.Frames: "フレーム"
 
 # Montage
 SkeletalEditor.Montage.Frames: "フレーム"

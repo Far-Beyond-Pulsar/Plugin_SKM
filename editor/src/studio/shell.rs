@@ -28,13 +28,13 @@ use ui::{
 use ui_common::in_task::InTask as _;
 
 use super::assets::Assets;
-use super::clock::Clock;
 use super::fields::{self, Fields};
 use super::model::EditorModel;
 use crate::anim_editors::document::SaveOutcome;
 use crate::anim_editors::mask_share::{MaskLibraryShare, MasksChanged};
 use crate::anim_editors::refs::{self, DepNode, DepState, ProjectRefIndex, RefIndex, RefStatus};
 use crate::core::asset_index::{self, ProjectAssetSource, Referrer};
+use ui::timeline::Clock;
 
 /// What an editor is called and how its docks are named.
 pub struct Kind {
