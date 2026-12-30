@@ -27,6 +27,7 @@ use pulsar_events::{
     gamma::{DynEvent, DynValue, EventDescriptor, FieldType},
 };
 use pulsar_scenedb::{Entity, World};
+use pulsar_world_registry::pulsar_scene_model::motion::{Drawn, Mirrored};
 use rayon::prelude::*;
 use skeletal_assets::notifies::{AnimationNotify, NotifyField, NotifyTarget, NotifyValue};
 use skeletal_assets::runtime::trajectory::Stand;
@@ -1044,6 +1045,7 @@ impl AnimationPhase {
             player.anim.steps = self.prepared[turn].live;
         }
         course::follow(world, self.seconds);
+        say_and_follow_montages(world, &self.prepared, self.seconds);
     }
 
     fn step_some(&mut self, world: &mut World) {
@@ -1094,6 +1096,22 @@ impl AnimationPhase {
     }
 }
 
+/// A multiplayer server says what its animators play; a player's machine
+/// does as it says.
+fn say_and_follow_montages(world: &mut World, prepared: &[Prepared], seconds: f32) {
+    let authority = pulsar_class::replication::has_authority(world);
+    for (turn, player) in players_of(world, prepared, 0..prepared.len()) {
+        if !prepared[turn].live {
+            continue;
+        }
+        if authority {
+            player.say_montages(seconds);
+        } else {
+            player.follow_montages(seconds);
+        }
+    }
+}
+
 /// The animators of `prepared[range]` that are still there, in its order, each
 /// with its place in it.
 fn players_of<'w>(
@@ -1126,21 +1144,31 @@ fn players_of<'w>(
 }
 
 /// Move the objects of the animators whose motion moves them.
-fn move_owners(world: &World, prepared: &[Prepared], stepped: &[Vec<(usize, Stepped)>]) {
+fn move_owners(world: &mut World, prepared: &[Prepared], stepped: &[Vec<(usize, Stepped)>]) {
     profiling::profile_scope!("Animation::move");
+    let shared: &World = world;
     let moves = |(turn, stepped): &(usize, Stepped)| {
-        if let (Some(delta), Some(owner)) = (&stepped.moved, prepared[*turn].owner) {
-            apply_root_motion(world, owner, delta);
-        }
+        let (Some(delta), Some(owner)) = (&stepped.moved, prepared[*turn].owner) else {
+            return None;
+        };
+        apply_root_motion(shared, owner, delta).map(|by| (owner, by))
     };
     let alone = |turn: usize| !prepared[turn].driven.set.together;
-    (stepped.par_iter().flatten())
+    let mut drawn: Vec<_> = (stepped.par_iter().flatten())
         .filter(|(turn, _)| alone(*turn))
-        .for_each(moves);
+        .filter_map(moves)
+        .collect();
     // Several on one object move it one after the other, in their order.
-    (stepped.iter().flatten())
-        .filter(|(turn, _)| !alone(*turn))
-        .for_each(moves);
+    drawn.extend(
+        (stepped.iter().flatten())
+            .filter(|(turn, _)| !alone(*turn))
+            .filter_map(moves),
+    );
+    for (owner, by) in drawn {
+        if let Some(mut waiting) = world.get_mut::<Drawn>(owner) {
+            waiting.add(by);
+        }
+    }
 }
 
 /// Read what animator `instance` drives, its last answer being `known`, for a
@@ -1434,23 +1462,35 @@ fn own_poses(meshes: &[Entity], bones: Arc<[String]>, pose: Vec<[[f32; 4]; 4]>) 
     shown
 }
 
-/// Move `owner` by a root-motion delta in its own local frame. Moving is
+/// Move `owner` by a root-motion delta in its own local frame. What is left
+/// for its movement steps to walk is returned, in the world's axes. Moving is
 /// subject to the same gates as script moves (`Static` objects stay put); a
 /// refused move drops the delta.
+///
+/// Over a network the server decides where things are. What it moves here
+/// ([`Mirrored`]) is not moved by its animation too. A character a player
+/// controls is turned here, but how far it goes is left in [`Drawn`] for the
+/// steps that move it on both machines.
+///
+/// [`Mirrored`]: pulsar_world_registry::pulsar_scene_model::motion::Mirrored
+/// [`Drawn`]: pulsar_world_registry::pulsar_scene_model::motion::Drawn
 fn apply_root_motion(
     world: &World,
     owner: Entity,
     delta: &skeletal_assets::runtime::pose::RootMotion,
-) {
+) -> Option<[f32; 3]> {
     use pulsar_world_registry::pulsar_scene_model::components::{Transform, TransformValue};
     if let Err(reason) =
         pulsar_world_registry::pulsar_scene_model::motion::ensure_can_move(world, owner)
     {
         tracing::debug!(%reason, "root motion not applied");
-        return;
+        return None;
+    }
+    if world.get::<Mirrored>(owner).is_some() {
+        return None;
     }
     let Ok(current) = world.shared_view().read::<Transform>(owner) else {
-        return;
+        return None;
     };
     let (position, rotation) = skeletal_assets::runtime::rootmotion::advance_transform(
         current.position,
@@ -1458,6 +1498,14 @@ fn apply_root_motion(
         current.scale,
         delta,
     );
+    let mut position = position;
+    let mut drawn = None;
+    if world.get::<Drawn>(owner).is_some() {
+        drawn = Some(std::array::from_fn(|i| {
+            (position[i] - current.position[i]) as f32
+        }));
+        position = current.position;
+    }
     if position != current.position || rotation != current.rotation {
         let moved = |value: &mut TransformValue| {
             value.position = position;
@@ -1466,6 +1514,7 @@ fn apply_root_motion(
         // It was there a moment ago, and nothing removes it meanwhile.
         let _ = world.shared_view().update::<Transform>(owner, moved);
     }
+    drawn
 }
 
 /// The assets the animators of a world play that can raise events, by address,
