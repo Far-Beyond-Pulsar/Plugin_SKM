@@ -781,7 +781,7 @@ mod tests {
         assert_eq!(doc.value().to_text().unwrap(), two_states);
 
         let generation = doc.generation();
-        assert!(doc.replace_text("assistant", "{}").is_err());
+        assert!(doc.replace_text("assistant", "{ nope").is_err());
         assert_eq!(doc.generation(), generation, "nothing changed");
     }
 
