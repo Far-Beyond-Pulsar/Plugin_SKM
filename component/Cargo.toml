@@ -37,9 +37,9 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 profiling = { workspace = true }
-rayon = "1"
+rayon = { workspace = true }
 # Keys of the poses a crowd shares.
-rustc-hash = "2"
+rustc-hash = { workspace = true }
 smallvec = { workspace = true }
 glam = { workspace = true, features = ["serde"] }
 
