@@ -56,6 +56,9 @@ use crate::anim_source::ProjectAnimSource;
 
 #[path = "rig.rs"]
 mod rig;
+#[path = "saved.rs"]
+mod saved;
+pub use saved::keep_playback;
 #[path = "share.rs"]
 mod share;
 #[path = "timeline.rs"]
@@ -298,6 +301,13 @@ pub struct AnimationComponent {
     pub net_montages: String,
     #[serde(skip)]
     pub(crate) montage_net: montage_net::MontageNet,
+
+    /// What a saved game keeps of the running animation (see [`saved`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_playback: Option<saved::SavedPlayback>,
+    /// `saved_playback` came with the decoded data and is not applied yet.
+    #[serde(skip)]
+    restore_playback: bool,
 
     /// The skinned mesh this animator drives (its asset id), as the mesh
     /// reported it in the last animation phase.
@@ -550,6 +560,7 @@ impl AnimationComponent {
             self.begin_notify_playback();
             self.anim.started = true;
         }
+        self.restore_playback();
         if self.notify_playback.has_pending() {
             return;
         }
@@ -633,6 +644,7 @@ impl AnimationComponent {
     ) {
         if self.legacy_animation != sequence {
             self.pending_seek = None;
+            self.forget_sequence_time();
         }
         self.legacy_animation = sequence;
         self.legacy_looping = looping;
@@ -1018,9 +1030,11 @@ impl AnimationComponent {
     ) -> Result<(), ParamError> {
         self.ensure_runtime();
         match self.anim.instance.as_mut() {
-            Some(instance) => instance.set_parameter(name, value),
-            None => Err(ParamError::Unknown(name.to_string())),
+            Some(instance) => instance.set_parameter(name, value.clone())?,
+            None => return Err(ParamError::Unknown(name.to_string())),
         }
+        self.note_parameter(name, &value);
+        Ok(())
     }
 
     pub fn set_animation_float(&mut self, name: &str, value: f32) -> Result<(), ParamError> {
@@ -1673,6 +1687,7 @@ impl AnimationComponent {
         player.plays_single_sequences()?;
         player.play_sequence(Some(reference), looping);
         player.sequence_in_project()?;
+        player.note_sequence_time(0.0);
         player.seek_animation(0.0)
     }
 
@@ -1689,6 +1704,7 @@ impl AnimationComponent {
         let mut player = player_mut(world, entity)?;
         player.plays_single_sequences()?;
         player.scrub_sequence(reference, f64::from(seconds))?;
+        player.note_sequence_time(seconds);
         player.sequence_in_project()
     }
 
@@ -1705,7 +1721,9 @@ impl AnimationComponent {
         if player.legacy_animation.is_none() {
             return Err("the component plays no sequence".into());
         }
-        player.seek_animation(f64::from(seconds))
+        player.seek_animation(f64::from(seconds))?;
+        player.note_sequence_time(seconds);
+        Ok(())
     }
 
     /// Play a Montage (an asset id, or the file name of a unique Montage) from its
@@ -1911,6 +1929,7 @@ pulsar_scenedb::pulsar_reflection::inventory::submit! {
 fn decode_animation_component(data: &Value) -> Result<AnimationComponent, String> {
     let mut component: AnimationComponent = pulsar_world_registry::decode_json(data)?;
     component.attach_assets();
+    component.restore_playback = component.saved_playback.is_some();
     Ok(component)
 }
 
@@ -2017,6 +2036,65 @@ mod animation_runtime_tests {
         c.playing = true;
         c.playback_rate = 1.0;
         c
+    }
+
+    /// A saved game keeps a door open: the parameter a script set comes back
+    /// in the decoded component.
+    #[test]
+    fn a_parameter_set_by_a_script_is_applied_after_a_load() {
+        let (rig, graph, _) = rig();
+        let mut c = graph_component(&rig, &graph);
+        c.set_animation_float("speed", 0.25).unwrap();
+        let data = serde_json::to_value(&c).unwrap();
+
+        let mut loaded = decode_animation_component(&data).unwrap();
+        loaded.animation_graph = Some(AssetRef::parse("door.animgraph").unwrap());
+        // Nothing to apply it to yet: it waits, and another save keeps it.
+        loaded.animation_phase_step(0.1);
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap()["saved_playback"],
+            data["saved_playback"]
+        );
+        loaded.loaded_skeleton = Some(rig.skeleton.clone());
+        loaded.loaded_graph = Some(graph);
+        loaded.animation_phase_step(0.1);
+        assert_eq!(
+            loaded.animation().unwrap().parameter("speed"),
+            Some(&AnimValue::Float(0.25))
+        );
+    }
+
+    #[test]
+    fn a_sequence_goes_on_from_the_saved_time() {
+        let (rig, _, walk_id) = rig();
+        let clip = rig.source.sequences[&walk_id].clone();
+        let id = AssetId::of(ANIMATION_SEQUENCE_ASSET_KIND, "walk.animseq");
+        let ready = |c: &mut AnimationComponent| {
+            c.animation_asset_id = id;
+            c.bound_animation_id = id;
+            c.loaded_animation = Some(clip.clone());
+            c.loaded_skeleton = Some(rig.skeleton.clone());
+        };
+        let mut c = AnimationComponent::default();
+        c.legacy_animation = Some(AssetRef::parse(&walk_id).unwrap());
+        c.playing = true;
+        c.playback_rate = 1.0;
+        ready(&mut c);
+        c.animation_phase_step(0.25);
+        let mut world = World::new();
+        let instance = world.spawn((c,));
+        keep_playback(&mut world);
+        let data =
+            serde_json::to_value(&*world.get::<AnimationComponent>(instance).unwrap()).unwrap();
+
+        let mut loaded = decode_animation_component(&data).unwrap();
+        ready(&mut loaded);
+        loaded.animation_phase_step(0.25);
+        assert!(
+            (loaded.elapsed_seconds - 0.5).abs() < 1e-5,
+            "{}",
+            loaded.elapsed_seconds
+        );
     }
 
     fn registered_hub() -> EventHub {
