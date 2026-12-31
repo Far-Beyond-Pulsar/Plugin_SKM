@@ -24,9 +24,11 @@ pub mod anim_source;
 mod component;
 mod course;
 pub mod records;
+mod sockets;
 mod timeline_driver;
 
 pub use component::*;
+pub use sockets::{SOCKET_ATTACHMENT_COMPONENT, SocketAttachmentComponent, follow_sockets};
 pub use timeline_driver::AnimationTimelineDriver;
 
 // The unit tests attach animators to worlds, which takes a registered class.
@@ -34,3 +36,5 @@ pub use timeline_driver::AnimationTimelineDriver;
 // the class itself; every other build gets it from the root only.
 #[cfg(test)]
 pulsar_world_registry::submit_world_component!(AnimationComponent);
+#[cfg(test)]
+pulsar_world_registry::submit_world_component!(SocketAttachmentComponent);

@@ -431,6 +431,17 @@ pub struct ShownPose {
     pub curves: PoseCurves,
 }
 
+impl AnimationComponent {
+    /// The pose on the mesh now, ordered like [`Self::bone_ids`]: the one
+    /// shown with others, or else its own with what physics drives.
+    pub(crate) fn shown_pose(&self) -> &[[[f32; 4]; 4]] {
+        match &self.anim.share.shown {
+            Some(shared) => &shared.pose,
+            None => &self.drawn_pose,
+        }
+    }
+}
+
 /// A `World` class; the plugin's root crate registers it.
 #[world_component(
     decode = decode_animation_component,
@@ -1571,6 +1582,31 @@ fn refused(error: PlayRefused) -> String {
 /// phase, in call order.
 #[pulsar_scenedb::component_methods]
 impl AnimationComponent {
+    /// Hold the object named `object` (by name or id) at a socket or bone of
+    /// this character's skeleton. It follows the pose until detached.
+    #[world_method(category = "Animation|Sockets")]
+    fn anim_attach_to_socket(
+        world: &mut World,
+        entity: Entity,
+        object: String,
+        socket: String,
+    ) -> Result<(), String> {
+        let holder = crate::sockets::holder_of(world, entity)?;
+        crate::sockets::attach(world, holder, &object, &socket)
+    }
+
+    /// Let go of the object named `object`, where it is. False if this
+    /// character was not holding it.
+    #[world_method(category = "Animation|Sockets")]
+    fn anim_detach_from_socket(
+        world: &mut World,
+        entity: Entity,
+        object: String,
+    ) -> Result<bool, String> {
+        let holder = crate::sockets::holder_of(world, entity)?;
+        crate::sockets::detach(world, holder, &object)
+    }
+
     /// Set a float parameter of the running animation graph.
     #[world_method(category = "Animation|Graph")]
     fn anim_set_float(
@@ -2407,6 +2443,10 @@ mod link_tests {
 #[cfg(test)]
 #[path = "phase3_tests.rs"]
 mod phase3_tests;
+
+#[cfg(test)]
+#[path = "sockets_tests.rs"]
+mod sockets_tests;
 
 #[cfg(test)]
 #[path = "course_tests.rs"]
