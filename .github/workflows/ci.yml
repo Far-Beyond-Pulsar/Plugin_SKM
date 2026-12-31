@@ -1,0 +1,19 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ["**/*.md", "LICENSE*"]
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md", "LICENSE*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: Far-Beyond-Pulsar/Pulsar-Native/.github/workflows/plugin-ci.yml@main
+    with:
+      plugin_dir: plugins/vendor/skm_editor
