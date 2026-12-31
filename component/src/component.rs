@@ -1981,7 +1981,8 @@ mod animation_runtime_tests {
         ready(&mut c);
         c.animation_phase_step(0.25);
         let mut world = World::new();
-        let instance = world.spawn((c,));
+        let owner = world.spawn();
+        let instance = pulsar_world_registry::attach_value(&mut world, owner, c).unwrap();
         keep_playback(&mut world);
         let data =
             serde_json::to_value(&*world.get::<AnimationComponent>(instance).unwrap()).unwrap();
