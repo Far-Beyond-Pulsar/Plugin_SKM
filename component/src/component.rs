@@ -255,7 +255,15 @@ impl From<RootMotionRotationSetting> for RootRotation {
 /// A skeletal pose played on a skinned mesh. The authored links are typed
 /// UUIDs; loaded data and the evaluated pose are derived and never
 /// serialized.
-#[engine_class(category = "Animation", default, clone, debug, serialize, deserialize)]
+#[engine_class(
+    version = 2,
+    category = "Animation",
+    default,
+    clone,
+    debug,
+    serialize,
+    deserialize
+)]
 pub struct AnimationComponent {
     /// The Animation Graph this component runs. The one authored animation source.
     #[serde(default)]
@@ -304,6 +312,7 @@ pub struct AnimationComponent {
 
     /// What a saved game keeps of the running animation (see [`saved`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[added(in = 2)]
     saved_playback: Option<saved::SavedPlayback>,
     /// `saved_playback` came with the decoded data and is not applied yet.
     #[serde(skip)]
