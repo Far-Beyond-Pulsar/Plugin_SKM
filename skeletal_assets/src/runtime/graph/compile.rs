@@ -298,7 +298,7 @@ impl<'a> Cx<'a> {
                 name: p.name.clone(),
                 ty: p.ty,
                 default: json_value(p.ty, &p.default),
-                follows: p.follows.filter(|_| p.ty == ParamType::Float),
+                follows: p.follows.filter(|motion| motion.ty() == p.ty),
             })
             .collect();
         let scope = Scope {

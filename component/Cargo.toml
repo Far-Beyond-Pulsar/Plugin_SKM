@@ -26,6 +26,8 @@ pulsar_scenedb = { workspace = true }
 pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_events = { workspace = true }
+# Whether this game decides what happens: a client follows the server's Montages.
+pulsar_class = { workspace = true }
 # Clips a sequence lays over an animator (`AnimationTimelineDriver`).
 pulsar_timeline = { workspace = true }
 pulsar_scene_model = { workspace = true }

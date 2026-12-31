@@ -18,6 +18,17 @@ target_contract = "SceneDB#84; 07-assets-and-runtime-lifecycle.md"
 test = "plugins/vendor/skm_editor/component/src/component.rs (animation_runtime_tests) and the phase3/phase5/state_event/net/unified suites beside it"
 status = "verified"
 
+[[class]]
+name = "SocketAttachmentComponent"
+category = "Animation"
+world_registered = true
+own_gpu_columns = false
+owner = "animation_component::sockets"
+disposition = "gameplay: holds its object at a socket or bone of an animated character; follow_sockets writes the object's transform after scripts, from the pose shown that tick"
+target_contract = "SceneDB#84; 07-assets-and-runtime-lifecycle.md"
+test = "plugins/vendor/skm_editor/component/src/sockets_tests.rs"
+status = "verified"
+
 # ── Lifecycle call sites ────────────────────────────────────────
 
 [[site]]

@@ -1037,6 +1037,9 @@ SkeletalEditor.GraphProperties.On: "开"
 SkeletalEditor.GraphProperties.Off: "关"
 SkeletalEditor.GraphProperties.Scripts: "脚本"
 SkeletalEditor.GraphProperties.HowFastItMovesCmS: "移动速度 (cm/s)"
+SkeletalEditor.GraphProperties.WhetherItCrouches: "是否蹲伏"
+SkeletalEditor.GraphProperties.WhetherItSwims: "是否在游泳"
+SkeletalEditor.GraphProperties.WhetherItIsInTheAir: "是否在空中"
 SkeletalEditor.GraphProperties.WhichWayItMovesDegrees: "移动方向(度)"
 
 # Shell
