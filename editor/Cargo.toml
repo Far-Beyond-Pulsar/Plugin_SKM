@@ -55,7 +55,6 @@ serde_json = { workspace = true }
 anyhow     = { workspace = true }
 wgpu       = { workspace = true }
 image      = { workspace = true }
-smallvec   = { workspace = true }
 bytemuck   = { workspace = true }
 
 [dev-dependencies]
