@@ -2,9 +2,9 @@
 //! runtime contribution, grouped by the engine seam it plugs into.
 
 use animation_component::{
-    animation_asset_changed, flush_animation_notifies, read_assets_ahead, records,
+    animation_asset_changed, flush_animation_notifies, follow_sockets, read_assets_ahead, records,
     register_notify_events, relink_animators, show_pose, AnimationComponent, AnimationPhase,
-    AnimationTimelineDriver, SocketAttachmentComponent, follow_sockets,
+    AnimationTimelineDriver, SocketAttachmentComponent,
 };
 use engine_backend::scene::game_hooks::{
     AssetChangedRegistration, AssetLinksChangedRegistration, AssetReadAheadRegistration,
