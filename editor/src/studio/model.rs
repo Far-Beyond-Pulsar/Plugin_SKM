@@ -23,6 +23,8 @@ pub trait EditorModel {
     fn save_overwrite(&mut self) -> anyhow::Result<()>;
     fn reload(&mut self) -> Result<(), String>;
     fn changed_on_disk(&self) -> bool;
+    /// Hold what `text` says instead, as one undo step.
+    fn replace_text(&mut self, label: &str, text: &str) -> Result<(), String>;
     fn generation(&self) -> u64;
     /// The fields that replicate in shared editing.
     fn shared_fields() -> &'static [&'static str];
@@ -100,6 +102,9 @@ macro_rules! editor_model {
             }
             fn changed_on_disk(&self) -> bool {
                 self.doc.changed_on_disk()
+            }
+            fn replace_text(&mut self, label: &str, text: &str) -> Result<(), String> {
+                self.doc.replace_text(label, text)
             }
             fn generation(&self) -> u64 {
                 self.doc.generation()

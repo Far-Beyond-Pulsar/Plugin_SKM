@@ -88,9 +88,14 @@ pub struct SkeletonEditor {
 }
 
 studio_panel!(SkeletonEditor, "skeleton-editor");
+edits_asset!(SkeletonEditor);
 
 impl SkeletonEditor {
-    pub fn open(path: PathBuf, _: &mut Window, cx: &mut App) -> Result<Entity<Self>, PluginError> {
+    pub fn open(
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, PluginError> {
         let model = SkeletonModel::open(Arc::new(FsStore), &path)
             .map_err(|message| PluginError::Other { message })?;
         Ok(cx.new(|cx| {
@@ -102,6 +107,8 @@ impl SkeletonEditor {
             };
             let stage = Stage::new(&me, spec, cx);
             let mut shell = Shell::new(&path, cx);
+            shell.window = Some(window.window_handle());
+            plugin_editor_api::track_asset(cx);
             shell.live(&stage);
             let files = ProjectAssets::new(&shell.root);
             let mut this = Self {

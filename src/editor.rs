@@ -10,6 +10,11 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         p.origin(),
     ));
 
+    // The files an assistant can read, check and write (the editor's MCP tools).
+    for format in skeletal_animation_editor::asset_formats::formats(p.origin()) {
+        p.add(format);
+    }
+
     // ── Asset editors ───────────────────────────────────────────────────────
 
     // Skeletons, sequences, skeletal meshes and every higher-level animation

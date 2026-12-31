@@ -117,9 +117,14 @@ pub struct MontageEditor {
 
 crate::editor_model!(MontageModel, AnimationMontageAssetKind::KIND);
 studio_panel!(MontageEditor, "animation-montage-editor");
+edits_asset!(MontageEditor);
 
 impl MontageEditor {
-    pub fn open(path: PathBuf, _: &mut Window, cx: &mut App) -> Result<Entity<Self>, PluginError> {
+    pub fn open(
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, PluginError> {
         let text = AnimationMontageAsset::default()
             .to_text()
             .unwrap_or_default();
@@ -154,6 +159,8 @@ impl MontageEditor {
                 cx,
             );
             let mut shell = Shell::new(&path, cx);
+            shell.window = Some(window.window_handle());
+            plugin_editor_api::track_asset(cx);
             shell.live(&stage);
             shell.live(&time);
             let source = ProjectAssets::new(&shell.root);

@@ -18,6 +18,28 @@ use super::{data_connection, instantiate_node, AnimationGraphAsset, ANIM_GRAPH_V
 use crate::blend_space::Migration;
 use crate::codec::{CodecError, Extra};
 
+/// What [`from_v1`] does not carry over, as JSON pointers. Fields of the file
+/// itself are kept, and so is every connection it drops.
+pub fn lost_fields(value: &Value) -> Vec<String> {
+    let known: [(&str, &[&str]); 2] = [
+        ("nodes", &["id", "type", "name", "sequence", "blend_space"]),
+        ("connections", &["from", "to"]),
+    ];
+    let mut lost = Vec::new();
+    for (list, known) in known {
+        let items = value.get(list).and_then(Value::as_array);
+        for (i, item) in items.into_iter().flatten().enumerate() {
+            let fields = item.as_object().into_iter().flat_map(|o| o.keys());
+            lost.extend(
+                fields
+                    .filter(|field| !known.contains(&field.as_str()))
+                    .map(|field| format!("/{list}/{i}/{field}")),
+            );
+        }
+    }
+    lost
+}
+
 pub fn from_v1(value: Value) -> Result<(AnimationGraphAsset, Migration), CodecError> {
     let Value::Object(object) = value else {
         return Err(CodecError::Malformed("expected a JSON object".into()));
@@ -84,13 +106,16 @@ pub fn from_v1(value: Value) -> Result<(AnimationGraphAsset, Migration), CodecEr
         .filter_map(|n| n.get("id").and_then(Value::as_str).map(str::to_string))
         .collect();
     let mut level = 0;
-    while !frontier.is_empty() && level < old_nodes.len() + 1 {
+    while !frontier.is_empty() {
         let mut next = Vec::new();
         for id in frontier {
-            depth.entry(id.clone()).or_insert(level);
-            for from in incoming.get(&id).into_iter().flatten() {
-                next.push(from.clone());
+            // Each node once: a loop ends here, and connections that are there
+            // twice do not double the work at every level.
+            if depth.contains_key(&id) {
+                continue;
             }
+            next.extend(incoming.get(&id).into_iter().flatten().cloned());
+            depth.insert(id, level);
         }
         frontier = next;
         level += 1;

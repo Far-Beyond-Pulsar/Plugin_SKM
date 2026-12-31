@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::*;
-use plugin_editor_api::{PluginError, UndoService};
+use plugin_editor_api::{PluginError, UndoService, NEW_ID_PLACEHOLDER};
 use serde_json::Value;
 use skeletal_assets::anim_graph::AnimationGraphAsset;
 use skeletal_assets::blend_space::BlendSpaceAsset;
@@ -113,8 +113,8 @@ impl AnimationAssetEditorKind {
         }
     }
 
-    /// The text of a new, valid, empty asset of this kind. Used as the create
-    /// menu's default content and when a file is opened before it has any.
+    /// The text of a new, valid, empty asset of this kind, with an id of its
+    /// own. Used when a file is opened before it has any.
     pub fn default_text(self) -> String {
         match self {
             Self::BlendSpace => BlendSpaceAsset::default().to_text(),
@@ -130,9 +130,15 @@ impl AnimationAssetEditorKind {
         .unwrap_or_default()
     }
 
-    /// The default content as JSON, the form file type definitions take.
+    /// The default content as JSON, the form file type definitions take. Its id
+    /// is made with each new file: the definition is made once, so an id in it
+    /// would be that of every file.
     pub fn default_json(self) -> Value {
-        serde_json::from_str(&self.default_text()).unwrap_or(Value::Null)
+        let mut content = serde_json::from_str(&self.default_text()).unwrap_or(Value::Null);
+        if let Some(fields) = content.as_object_mut() {
+            fields.insert("id".to_string(), NEW_ID_PLACEHOLDER.into());
+        }
+        content
     }
 }
 

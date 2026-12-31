@@ -23,8 +23,8 @@ struct Record {
     bone_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     packed: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    keyframes: Vec<Keyframe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keyframes: Option<Vec<Keyframe>>,
 }
 
 /// What of `key` holds until the next one, of [`STEPS`]. `None` for a key the
@@ -133,7 +133,7 @@ impl Serialize for BoneTrack {
             return Record {
                 bone_id: self.bone_id.clone(),
                 packed: Some(pack(&self.keyframes)),
-                keyframes: Vec::new(),
+                keyframes: None,
             }
             .serialize(serializer);
         }
@@ -153,12 +153,18 @@ impl Serialize for BoneTrack {
 impl<'de> Deserialize<'de> for BoneTrack {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let record = Record::deserialize(deserializer)?;
-        let keyframes = match record.packed {
-            Some(packed) => unpack(&packed).ok_or_else(|| {
-                let of = &record.bone_id;
+        let of = &record.bone_id;
+        let keyframes = match (record.packed, record.keyframes) {
+            // One of them would be dropped, and which was meant cannot be told.
+            (Some(_), Some(_)) => {
+                return Err(serde::de::Error::custom(format!(
+                    "the track of `{of}` has both `packed` and `keyframes`: leave one of them out"
+                )))
+            }
+            (Some(packed), None) => unpack(&packed).ok_or_else(|| {
                 serde::de::Error::custom(format!("the packed keys of `{of}` are damaged"))
             })?,
-            None => record.keyframes,
+            (None, keyframes) => keyframes.unwrap_or_default(),
         };
         Ok(Self {
             bone_id: record.bone_id,
@@ -209,6 +215,9 @@ mod tests {
             assert_eq!(a.scale_interpolation, b.scale_interpolation);
         }
         assert!(!is_packed(&turning(5)), "a few keys stay readable");
+        let both = text.replacen('{', "{\"keyframes\":[],", 1);
+        let why = serde_json::from_str::<BoneTrack>(&both).unwrap_err();
+        assert!(why.to_string().contains("`hips` has both"), "{why}");
         let cut = text.replace("packed\":\"AA", "packed\":\"");
         assert_ne!(cut, text);
         assert!(serde_json::from_str::<BoneTrack>(&cut).is_err());

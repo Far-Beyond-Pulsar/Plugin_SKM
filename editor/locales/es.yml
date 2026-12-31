@@ -312,6 +312,7 @@ SkeletalEditor.Fields.Search: "Buscar"
 SkeletalEditor.Fields.NothingMatches: "No hay coincidencias."
 
 # Shell
+SkeletalEditor.Shell.AssistantEdit: "Edición del asistente"
 SkeletalEditor.Shell.NothingToFixInThisAsset: "No hay nada que corregir en este asset."
 SkeletalEditor.Shell.Edit: "Editar"
 SkeletalEditor.Shell.Save: "Guardar"

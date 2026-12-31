@@ -342,6 +342,18 @@ impl<A: AnimAsset> AnimDocument<A> {
         }
     }
 
+    /// Hold what `text` says instead, as one undo step. `Err` when it cannot
+    /// be read, and nothing changed.
+    pub fn replace_text(&mut self, label: &str, text: &str) -> Result<(), String> {
+        let (value, _) = A::parse_text(text)?;
+        self.edit(label, None, |held| {
+            let changed = held.shared_json() != value.shared_json();
+            *held = value;
+            (changed, ())
+        });
+        Ok(())
+    }
+
     /// Like [`edit`](Self::edit) for a change that always applies.
     pub fn apply(&mut self, label: &str, change: impl FnOnce(&mut A)) {
         self.edit(label, None, |a| {
@@ -733,6 +745,44 @@ mod tests {
             "four drags undo at once"
         );
         assert!(!doc.can_undo() && doc.can_redo());
+    }
+
+    #[test]
+    fn a_text_replaces_the_document_as_one_undo_step() {
+        let store = MemStore::default();
+        let example = |name: &str| {
+            let text = skeletal_assets::anim_graph::authoring::describe();
+            let text: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let mut file = text["example"].clone();
+            file["name"] = name.into();
+            let made = skeletal_assets::anim_graph::authoring::read(&file.to_string());
+            made.unwrap().text
+        };
+        store.put(
+            "a.animgraph",
+            &AnimationGraphAsset::default().to_text().unwrap(),
+        );
+        let path = Path::new("a.animgraph");
+        let mut doc =
+            AnimDocument::<AnimationGraphAsset>::open(Arc::new(store.clone()), path, "").unwrap();
+        let before = doc.value().to_text().unwrap();
+
+        let two_states = example("Two States");
+        doc.replace_text("assistant", &two_states).unwrap();
+        assert_eq!(doc.value().to_text().unwrap(), two_states);
+        assert!(doc.is_dirty());
+        assert_eq!(doc.save().unwrap(), SaveOutcome::Saved);
+        assert_eq!(store.text("a.animgraph").as_deref(), Some(&*two_states));
+
+        assert!(doc.undo());
+        assert_eq!(doc.value().to_text().unwrap(), before);
+        assert!(!doc.can_undo(), "it was one step");
+        assert!(doc.redo());
+        assert_eq!(doc.value().to_text().unwrap(), two_states);
+
+        let generation = doc.generation();
+        assert!(doc.replace_text("assistant", "{}").is_err());
+        assert_eq!(doc.generation(), generation, "nothing changed");
     }
 
     #[test]

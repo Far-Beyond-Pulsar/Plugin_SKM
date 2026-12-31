@@ -122,12 +122,20 @@ pub struct SequenceEditor {
 }
 
 studio_panel!(SequenceEditor, "animation-sequence-editor");
+edits_asset!(SequenceEditor);
 
 impl SequenceEditor {
-    pub fn open(path: PathBuf, _: &mut Window, cx: &mut App) -> Result<Entity<Self>, PluginError> {
+    pub fn open(
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, PluginError> {
         let model = SequenceModel::open(Arc::new(FsStore), &path)
             .map_err(|message| PluginError::Other { message })?;
-        Self::build(path, model, true, cx)
+        let editor = Self::build(path, model, true, cx)?;
+        let shown_in = window.window_handle();
+        editor.update(cx, |this, _| this.shell.window = Some(shown_in));
+        Ok(editor)
     }
 
     /// The editor for an old `.skelanim` folder: it is converted off the UI
@@ -204,6 +212,7 @@ impl SequenceEditor {
                 cx,
             );
             let mut shell = Shell::new(&path, cx);
+            plugin_editor_api::track_asset(cx);
             shell.live(&stage);
             shell.live(&time);
             let mut lanes = Lanes::new(|| t!("SkeletalEditor.Sequence.Frames").to_string(), 200.0);

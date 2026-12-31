@@ -5,11 +5,14 @@
 //! the animation-owned parts Graphy has no concept of: typed parameters and the
 //! sub-graphs that state machines, states, transition rules and layers refer
 //! to. Node and pin semantics live in [`catalogue`]; [`validate`] reports
-//! problems; [`migrate`] reads the version 1 Sequence/BlendSpace/Output schema.
+//! problems; [`migrate`] reads the version 1 Sequence/BlendSpace/Output schema;
+//! [`authoring`] describes the file to a writer without the editor and reads
+//! what they wrote.
 //!
 //! Camera, selection, active-state highlighting and preview inputs are editor
 //! state and never stored here.
 
+pub mod authoring;
 pub mod builder;
 pub mod catalogue;
 pub mod migrate;
@@ -58,6 +61,14 @@ pub enum Motion {
 }
 
 impl Motion {
+    pub const ALL: [Self; 5] = [
+        Self::Speed,
+        Self::Direction,
+        Self::Crouching,
+        Self::Swimming,
+        Self::Falling,
+    ];
+
     /// The type a parameter that follows this must have.
     pub fn ty(self) -> ParamType {
         match self {

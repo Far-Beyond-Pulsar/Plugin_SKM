@@ -171,6 +171,67 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// `key` as one step of a JSON pointer.
+pub fn pointer_step(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+/// The fields of `read` that are not in `kept`, as JSON pointers: what a codec
+/// that parsed `read` and writes `kept` would lose. `left_out` names the fields
+/// the codec leaves out when they are empty.
+pub fn lost_fields(read: &Value, kept: &Value, left_out: &[&str]) -> Vec<String> {
+    fn empty(value: &Value) -> bool {
+        match value {
+            Value::Null => true,
+            Value::String(text) => text.is_empty(),
+            Value::Array(items) => items.is_empty(),
+            _ => false,
+        }
+    }
+    fn walk(at: &str, read: &Value, kept: &Value, left_out: &[&str], lost: &mut Vec<String>) {
+        match (read, kept) {
+            (Value::Object(read), Value::Object(kept)) => {
+                for (key, value) in read {
+                    let at = format!("{at}/{}", pointer_step(key));
+                    match kept.get(key) {
+                        Some(kept) => walk(&at, value, kept, left_out, lost),
+                        None if left_out.contains(&key.as_str()) && empty(value) => {}
+                        None => lost.push(at),
+                    }
+                }
+            }
+            (Value::Array(read), Value::Array(kept)) => {
+                for (i, value) in read.iter().enumerate() {
+                    // A shorter list is a change of content, not of fields.
+                    if let Some(kept) = kept.get(i) {
+                        walk(&format!("{at}/{i}"), value, kept, left_out, lost);
+                    }
+                }
+            }
+            // An older shape: a list written by name (pins), or a pair or a
+            // colour written with names for its numbers.
+            (Value::Object(read), Value::Array(kept)) => {
+                if read.len() != kept.len() {
+                    lost.push(at.to_string());
+                    return;
+                }
+                for (key, value) in read {
+                    let same = |item: &&Value| item.get("id").and_then(Value::as_str) == Some(key);
+                    if let Some(item) = kept.iter().find(same) {
+                        let at = format!("{at}/{}", pointer_step(key));
+                        walk(&at, value, item, left_out, lost);
+                    }
+                }
+            }
+            (Value::Object(_), _) => lost.push(at.to_string()),
+            _ => {}
+        }
+    }
+    let mut lost = Vec::new();
+    walk("", read, kept, left_out, &mut lost);
+    lost
+}
+
 /// Pretty JSON with every object's keys sorted, so documents that hold hash
 /// maps (Graphy graphs) write the same bytes every time and diff cleanly.
 pub fn to_stable_pretty<T: serde::Serialize>(value: &T) -> Result<String, serde_json::Error> {

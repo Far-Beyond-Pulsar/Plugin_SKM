@@ -3,6 +3,8 @@
 pub mod assets;
 pub mod bones;
 pub mod clock;
+#[macro_use]
+pub mod edits_asset;
 pub mod fields;
 pub mod model;
 pub mod reading;

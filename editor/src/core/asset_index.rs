@@ -17,6 +17,8 @@ use skeletal_assets::dependencies::{
 };
 use skeletal_assets::picker::{describe, PickerCandidate};
 
+use super::library::FileStamp;
+
 /// Resolves `(kind, id)` through the project index and reads the file.
 pub struct ProjectAssetSource {
     index: Arc<ProjectFileIndex>,
@@ -72,21 +74,32 @@ fn dep_row(kind: &str, id: &str, edge: &skeletal_assets::dependencies::AssetEdge
     }
 }
 
+/// What became of [`record_asset`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recorded {
+    /// The index has the id and the references the file holds now.
+    Done,
+    /// The content is no asset of its type: another try gives the same.
+    Unreadable,
+    /// The file or the index could not be reached.
+    Failed,
+}
+
 /// Register the asset at `path`: its typed id and its dependency edges.
 /// Unreadable assets lose their edges (an unreadable file depends on nothing
 /// known) and keep any id they had. Failures are logged, never fatal: the
 /// index is derived data and is rebuilt on the next save.
-pub fn record_asset(root: &Path, path: &Path) {
+pub fn record_asset(root: &Path, path: &Path) -> Recorded {
     let Some(kind) = kind_of(path) else {
-        return;
+        return Recorded::Unreadable;
     };
     let Ok(Some(index)) = engine_fs::open_project_file_index(root) else {
-        return;
+        return Recorded::Failed;
     };
-    let result = (|| -> anyhow::Result<()> {
+    let result = (|| -> anyhow::Result<Recorded> {
         index.refresh_path(path)?;
         let bytes = engine_fs::virtual_fs::read_file(path)?;
-        match extract(kind, &bytes) {
+        let recorded = match extract(kind, &bytes) {
             Ok(extracted) => {
                 index.record_typed_asset_id(kind, &extracted.id, path)?;
                 let rows: Vec<AssetDep> = extracted
@@ -96,18 +109,21 @@ pub fn record_asset(root: &Path, path: &Path) {
                     .collect();
                 index.replace_asset_deps(path, kind, &extracted.id, &rows)?;
                 note_content(kind, &extracted.id, &bytes);
+                Recorded::Done
             }
             Err(message) => {
                 log::debug!("not indexing dependencies of {}: {message}", path.display());
                 index.clear_asset_deps(path)?;
+                Recorded::Unreadable
             }
-        }
+        };
         remember(path, describe_bytes(root, path, &bytes));
-        Ok(())
+        Ok(recorded)
     })();
-    if let Err(error) = result {
+    result.unwrap_or_else(|error| {
         log::debug!("could not index {}: {error:#}", path.display());
-    }
+        Recorded::Failed
+    })
 }
 
 /// An asset that references another, for the Used By list.
@@ -199,9 +215,24 @@ fn note_content(kind: &str, id: &str, bytes: &[u8]) {
     }
 }
 
-type Scans = Mutex<HashMap<PathBuf, Arc<OnceLock<()>>>>;
+/// How far the files of one project have been read into the index.
+#[derive(Default)]
+struct Scan {
+    done_once: OnceLock<()>,
+    seen: Mutex<Seen>,
+}
 
-fn scan_of(root: &Path) -> Arc<OnceLock<()>> {
+#[derive(Default)]
+struct Seen {
+    /// [`engine_fs::events::generation`] before the last scan.
+    generation: Option<u64>,
+    /// The files as they were when they were recorded.
+    files: HashMap<PathBuf, FileStamp>,
+}
+
+type Scans = Mutex<HashMap<PathBuf, Arc<Scan>>>;
+
+fn scan_of(root: &Path) -> Arc<Scan> {
     static SCANS: OnceLock<Scans> = OnceLock::new();
     let scans = SCANS.get_or_init(Scans::default);
     let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
@@ -210,20 +241,72 @@ fn scan_of(root: &Path) -> Arc<OnceLock<()>> {
 
 /// Whether every animation asset under `root` has been recorded.
 pub fn is_indexed(root: &Path) -> bool {
-    scan_of(root).get().is_some()
+    scan_of(root).done_once.get().is_some()
 }
 
 /// Record every animation asset under `root`, once per run: a project that was
 /// copied or cloned has files whose ids nothing has read yet. It reads files, so
 /// call it off the UI thread; a second caller waits for the first.
 pub fn ensure_indexed(root: &Path) {
-    scan_of(root).get_or_init(|| {
-        for extension in KINDS.into_iter().filter_map(extension_of) {
-            for path in super::library::collect(root, extension) {
-                record_asset(root, &path);
+    if !is_indexed(root) {
+        catch_up(root);
+    }
+}
+
+/// Record the animation assets under `root` that are new or changed since the
+/// last scan, by whatever wrote them. It reads files, so call it off the UI
+/// thread.
+///
+/// It costs next to nothing while no file of the project changes: the engine's
+/// change count is read before the index and the files, so a change during the
+/// scan makes the next call scan again.
+pub fn catch_up(root: &Path) {
+    let scan = scan_of(root);
+    let mut seen = scan.seen.lock().unwrap_or_else(|e| e.into_inner());
+    let generation = engine_fs::events::generation();
+    // Opening the index applies the changes that wait for it, which are those
+    // counted above.
+    let index = engine_fs::open_project_file_index(root).ok().flatten();
+    if seen.generation == Some(generation) {
+        return;
+    }
+    let mut all = index.is_some();
+    if let Some(index) = index {
+        // Only the files that are there now are carried over.
+        let before = std::mem::take(&mut seen.files);
+        for kind in KINDS {
+            let Some(extension) = extension_of(kind) else {
+                continue;
+            };
+            let Some(files) = super::library::listed(root, &index, extension) else {
+                all = false;
+                continue;
+            };
+            for (path, stamp) in files {
+                // The index forgets the id of a file that is deleted, and the file
+                // can come back as it was.
+                let has_id = || {
+                    let ids = index.asset_ids_for_path_kind(&path, kind);
+                    ids.is_ok_and(|ids| !ids.is_empty())
+                };
+                if before.get(&path) == Some(&stamp) && has_id() {
+                    seen.files.insert(path, stamp);
+                    continue;
+                }
+                // Before it is read: a write after that gives another stamp.
+                let settled = stamp.is_settled();
+                match record_asset(root, &path) {
+                    Recorded::Done if settled => {
+                        seen.files.insert(path, stamp);
+                    }
+                    Recorded::Failed => all = false,
+                    _ => {}
+                }
             }
         }
-    });
+    }
+    seen.generation = all.then_some(generation);
+    let _ = scan.done_once.set(());
 }
 
 /// What a picker shows for each file, so listings and reference rows are drawn
@@ -312,6 +395,70 @@ pub fn picker_candidates(root: &Path, kind: &str) -> Vec<PickerCandidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scan_finds_new_files_and_ids_that_changed() {
+        use skeletal_assets::assets::{save_skeleton_asset, SkeletonAsset};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let found = |id: &str| {
+            let source = ProjectAssetSource::open(root).unwrap();
+            matches!(source.read("skeleton", id), Lookup::Found(_))
+        };
+        catch_up(root);
+        assert!(is_indexed(root));
+
+        let first = SkeletonAsset::new(Default::default());
+        let path = root.join("Hero.skeleton");
+        save_skeleton_asset(&path, &first).unwrap();
+        catch_up(root);
+        assert!(found(first.id.as_str()));
+
+        // At once, and as long as the first: only the content tells them apart.
+        let second = SkeletonAsset::new(Default::default());
+        save_skeleton_asset(&path, &second).unwrap();
+        catch_up(root);
+        assert!(found(second.id.as_str()));
+        assert!(!found(first.id.as_str()));
+    }
+
+    #[test]
+    fn a_file_that_comes_back_as_it_was_is_found_again() {
+        use skeletal_assets::assets::{save_skeleton_asset, SkeletonAsset};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let asset = SkeletonAsset::new(Default::default());
+        let path = root.join("Hero.skeleton");
+        save_skeleton_asset(&path, &asset).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        // Old enough for its stamp to be kept.
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let set_time = || {
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(long_ago).unwrap();
+            drop(file);
+            engine_fs::emit(path.clone(), engine_fs::FsChangeKind::Modified);
+        };
+        let found = || {
+            catch_up(root);
+            let source = ProjectAssetSource::open(root).unwrap();
+            matches!(source.read("skeleton", asset.id.as_str()), Lookup::Found(_))
+        };
+        set_time();
+        assert!(found());
+
+        engine_fs::virtual_fs::delete_path(&path).unwrap();
+        // With and without a scan while it is gone.
+        for scanned in [true, false] {
+            if scanned {
+                assert!(!found());
+            }
+            engine_fs::virtual_fs::write_file(&path, &bytes).unwrap();
+            set_time();
+            assert!(found(), "scanned while it was gone: {scanned}");
+            engine_fs::virtual_fs::delete_path(&path).unwrap();
+        }
+    }
 
     #[test]
     fn a_description_is_served_from_memory_until_it_is_refreshed() {

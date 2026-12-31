@@ -190,6 +190,10 @@ pub struct Shell<E> {
     pub confirm: ConfirmHost,
     /// Another tab or tool changed the file since this document read it.
     pub external_change: bool,
+    /// Why the last save failed, until one succeeds.
+    pub save_failed: Option<String>,
+    /// The window that shows the editor, for changes that come from outside it.
+    pub window: Option<AnyWindowHandle>,
     pub share: Option<ModelShare>,
     pub assets: Assets,
     /// The structure dock's search box.
@@ -226,6 +230,8 @@ impl<E: Studio> Shell<E> {
             confirm: ConfirmHost::new(cx),
             status: None,
             external_change: false,
+            save_failed: None,
+            window: None,
             share: None,
             assets: Assets::default(),
             search: None,
@@ -409,9 +415,9 @@ fn watch_files<E: Studio>(this: &E, window: &mut Window, cx: &mut Context<E>) {
                 let (mine, others): (Vec<PathBuf>, Vec<PathBuf>) = touched
                     .into_iter()
                     .partition(|path| crate::core::library::same_file(path, &own));
-                others
-                    .iter()
-                    .for_each(|path| asset_index::record_asset(&root, path));
+                for path in &others {
+                    asset_index::record_asset(&root, path);
+                }
                 (!mine.is_empty(), !others.is_empty())
             };
             let (mine, changed) = cx.background_executor().spawn(record).await;
@@ -558,32 +564,41 @@ fn saved<E: Studio>(this: &mut E) {
     let shell = this.shell_mut();
     shell.status = None;
     shell.external_change = false;
+    shell.save_failed = None;
     shell.derived_at = None;
     asset_index::record_asset(&shell.root, &path);
 }
 
-pub fn save<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
-    fields::commit(this, window, cx);
-    match this.model_mut().save() {
+/// Keep what became of a save.
+pub fn finish_save<E: Studio>(this: &mut E, outcome: anyhow::Result<SaveOutcome>) {
+    match outcome {
         Ok(SaveOutcome::Saved) => saved(this),
-        Ok(SaveOutcome::Conflict { .. }) => this.shell_mut().external_change = true,
+        Ok(SaveOutcome::Conflict { .. }) => {
+            let shell = this.shell_mut();
+            shell.external_change = true;
+            shell.save_failed =
+                Some(t!("SkeletalEditor.Shell.ThisFileChangedOnDiskKeep").to_string());
+        }
         Err(error) => {
-            this.shell_mut().status =
-                Some(t!("SkeletalEditor.Shell.CouldNotSaveError", error = error).to_string())
+            let why = t!("SkeletalEditor.Shell.CouldNotSaveError", error = error).to_string();
+            let shell = this.shell_mut();
+            shell.status = Some(why.clone());
+            shell.save_failed = Some(why);
         }
     }
+}
+
+pub fn save<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
+    fields::commit(this, window, cx);
+    let outcome = this.model_mut().save();
+    finish_save(this, outcome);
     this.after_change(window, cx);
     cx.notify();
 }
 
 fn overwrite<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
-    match this.model_mut().save_overwrite() {
-        Ok(()) => saved(this),
-        Err(error) => {
-            this.shell_mut().status =
-                Some(t!("SkeletalEditor.Shell.CouldNotSaveError", error = error).to_string())
-        }
-    }
+    let outcome = this.model_mut().save_overwrite();
+    finish_save(this, outcome.map(|()| SaveOutcome::Saved));
     this.after_change(window, cx);
     cx.notify();
 }
@@ -618,6 +633,7 @@ fn reload<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
             let shell = this.shell_mut();
             shell.status = None;
             shell.external_change = false;
+            shell.save_failed = None;
             shell.derived_at = None;
         }
         Err(error) => {
@@ -1143,6 +1159,8 @@ pub fn frame<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) 
             .child(text)
             .into_any_element();
     }
+    // A tab can be moved to another window.
+    this.shell_mut().window = Some(window.window_handle());
     if this.shell().workspace.is_none() {
         mount(this, window, cx);
     }

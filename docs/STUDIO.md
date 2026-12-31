@@ -8,6 +8,7 @@ editor/src/studio/        the shared framework, knows no asset kind
   model.rs                EditorModel: what the shell needs from a headless model
   shell.rs                Studio trait, dock workspace, command row, status bar, save/undo/problems
   clock.rs                the transport row
+  edits_asset.rs          the open file as the assistant's asset tools read and replace it
   surface.rs              the shared canvas, with what the Assets tab drags onto it
   stage.rs                the 3D viewport: actors, marks, rings, picking
   fields.rs               property rows: numbers that scrub, sliders, choices, switches, references

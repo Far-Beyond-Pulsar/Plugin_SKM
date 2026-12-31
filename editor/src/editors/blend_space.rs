@@ -98,9 +98,14 @@ pub struct BlendSpaceEditor {
 
 crate::editor_model!(BlendSpaceModel, BlendSpaceAssetKind::KIND);
 studio_panel!(BlendSpaceEditor, "blend-space-editor");
+edits_asset!(BlendSpaceEditor);
 
 impl BlendSpaceEditor {
-    pub fn open(path: PathBuf, _: &mut Window, cx: &mut App) -> Result<Entity<Self>, PluginError> {
+    pub fn open(
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, PluginError> {
         let text = BlendSpaceAsset::default().to_text().unwrap_or_default();
         let mut model = BlendSpaceModel::open(Arc::new(FsStore), &path, &text)
             .map_err(|message| PluginError::Other { message })?;
@@ -133,6 +138,8 @@ impl BlendSpaceEditor {
             );
             let list = LiveView::new(&me, Self::samples, cx);
             let mut shell = Shell::new(&path, cx);
+            shell.window = Some(window.window_handle());
+            plugin_editor_api::track_asset(cx);
             shell.clock = Clock::playing();
             shell.live(&stage);
             shell.live(&map);

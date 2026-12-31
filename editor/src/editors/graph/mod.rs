@@ -112,6 +112,7 @@ pub struct GraphEditor {
 
 crate::editor_model!(AnimGraphModel, AnimationGraphAssetKind::KIND);
 studio_panel!(GraphEditor, "animation-graph-editor");
+edits_asset!(GraphEditor);
 
 impl GraphEditor {
     pub fn open(
@@ -168,6 +169,8 @@ impl GraphEditor {
             let playing = LiveView::new(&me, Self::now_playing, cx);
             let events = cx.subscribe_in(&canvas, window, Self::on_canvas);
             let mut shell = Shell::new(&path, cx);
+            shell.window = Some(window.window_handle());
+            plugin_editor_api::track_asset(cx);
             shell.clock = Clock::playing();
             shell.live(&stage);
             shell.live(&machine);

@@ -17,6 +17,7 @@
 //! - **editors**: one thin view per asset kind
 //! - **anim_editors**: the headless models the views edit through, and poses from
 //!   the real runtime
+//! - **asset_formats**: the files an assistant can read, check and write
 //! - **core**: the project's asset index, material ids, migration of old folders.
 //!   The asset formats, ids, math and skinning are in `skeletal_assets`, which
 //!   the importer shares
@@ -33,6 +34,7 @@ use serde_json::json;
 use ui::dock::PanelView;
 
 mod anim_editors;
+pub mod asset_formats;
 mod asset_ref_editors;
 mod cook;
 mod core;
@@ -88,8 +90,8 @@ pub const IK_RETARGETER_FILE_TYPE: &str = "ik_retargeter";
 pub const POSE_DATABASE_FILE_TYPE: &str = "pose_database";
 
 /// The create-menu entry of one high-level animation asset. Its default
-/// content is a valid empty document written by the real codec, so a new file
-/// opens without repair.
+/// content is an empty document written by the real codec, so a new file, which
+/// is given its id, opens without repair.
 fn animation_asset_file_type(
     kind: anim_editors::kinds::AnimationAssetEditorKind,
 ) -> FileTypeDefinition {
@@ -154,8 +156,8 @@ impl EditorPlugin for SkeletalAnimationPlugin {
                 icon: ui::IconName::Accessibility,
                 color: gpui::rgb(0xFF9800).into(),
                 structure: FileStructure::Standalone,
-                // The id is written when the editor first opens the file.
                 default_content: json!({
+                    "id": file_types::NEW_ID_PLACEHOLDER,
                     "version": core::assets::FORMAT_VERSION,
                     "bones": [{
                         "id": "root",
@@ -176,6 +178,7 @@ impl EditorPlugin for SkeletalAnimationPlugin {
                 color: gpui::rgb(0x2196F3).into(),
                 structure: FileStructure::Standalone,
                 default_content: json!({
+                    "id": file_types::NEW_ID_PLACEHOLDER,
                     "version": core::assets::FORMAT_VERSION,
                     "skeleton": null,
                     "name": "New Animation",
@@ -465,8 +468,10 @@ mod tests {
                         .iter()
                         .any(|t| t.as_str() == kind.file_type())
             }));
-            // the menu writes this content as the new file; the real codec must accept it
-            let text = definition.default_content.to_string();
+            // the menu makes the new file from it; the real codec must accept that
+            let folder = tempfile::tempdir().unwrap();
+            let made = definition.create_asset(folder.path(), None, |_| false);
+            let text = std::fs::read_to_string(made.unwrap()).unwrap();
             let id = kind
                 .parses(&text)
                 .unwrap_or_else(|e| panic!("{} default content does not load: {e}", kind.title()));

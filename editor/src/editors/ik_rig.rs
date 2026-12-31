@@ -104,9 +104,14 @@ pub struct IkRigEditor {
 
 crate::editor_model!(IkRigModel, IkRigAssetKind::KIND);
 studio_panel!(IkRigEditor, "ik-rig-editor");
+edits_asset!(IkRigEditor);
 
 impl IkRigEditor {
-    pub fn open(path: PathBuf, _: &mut Window, cx: &mut App) -> Result<Entity<Self>, PluginError> {
+    pub fn open(
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, PluginError> {
         let text = IkRigAsset::new("IK Rig", None)
             .to_text()
             .unwrap_or_default();
@@ -134,6 +139,8 @@ impl IkRigEditor {
                 cx,
             );
             let mut shell = Shell::new(&path, cx);
+            shell.window = Some(window.window_handle());
+            plugin_editor_api::track_asset(cx);
             shell.live(&stage);
             let source = ProjectAssets::new(&shell.root);
             let mut this = Self {

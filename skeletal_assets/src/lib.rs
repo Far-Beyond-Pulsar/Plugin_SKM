@@ -13,6 +13,7 @@
 //! - [`math`], [`skeleton`], [`animation`]: the data model and pose evaluation
 //! - [`skinning`]: CPU skinning of a skeletal mesh by a pose
 //! - [`runtime`]: compiled graphs, pose evaluation, Montage, IK, retarget and Pose Search execution
+//! - [`authoring`]: these files written as text, described and checked
 //! - [`codec`], [`diagnostics`], [`issue`]: shared codec helpers and what checks report
 
 pub mod animation;
@@ -37,6 +38,7 @@ pub mod root_motion;
 pub mod sequence_features;
 
 pub mod anim_graph;
+pub mod authoring;
 pub mod blend_space;
 pub mod bone_mask;
 pub mod ik_retarget;

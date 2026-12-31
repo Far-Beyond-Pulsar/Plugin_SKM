@@ -84,28 +84,60 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// What the project index says of a file's content, without reading it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FileStamp {
+    size: u64,
+    /// Unix seconds.
+    modified: Option<i64>,
+}
+
+impl FileStamp {
+    /// Whether another write would change the stamp. One in the same second,
+    /// with the same size, would not.
+    pub(super) fn is_settled(self) -> bool {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.map_or(0, |now| now.as_secs() as i64);
+        self.modified.is_some_and(|modified| modified + 2 < now)
+    }
+}
+
+/// The files `index` has with `extension` under `root`. `None` when it cannot
+/// say.
+pub(super) fn listed(
+    root: &Path,
+    index: &engine_fs::ProjectFileIndex,
+    extension: &str,
+) -> Option<Vec<(PathBuf, FileStamp)>> {
+    let files = index
+        .query(&engine_fs::FileIndexQuery {
+            extension: Some(extension.to_owned()),
+            sort: engine_fs::FileIndexSort::Path,
+            ..Default::default()
+        })
+        .ok()?;
+    let files = files
+        .into_iter()
+        .filter(|file| !is_skipped_index_path(Path::new(&file.path)))
+        .map(|file| {
+            let path = file.path.replace('/', std::path::MAIN_SEPARATOR_STR);
+            let stamp = FileStamp {
+                size: file.size,
+                modified: file.modified,
+            };
+            (root.join(path), stamp)
+        });
+    Some(files.take(MAX_FILES).collect())
+}
+
 /// Every file with `extension` under `root`, in path order.
 pub(super) fn collect(root: &Path, extension: &str) -> Vec<PathBuf> {
     let indexed = engine_fs::open_project_file_index(root)
         .ok()
         .flatten()
-        .and_then(|index| {
-            index
-                .query(&engine_fs::FileIndexQuery {
-                    extension: Some(extension.to_owned()),
-                    sort: engine_fs::FileIndexSort::Path,
-                    ..Default::default()
-                })
-                .ok()
-        });
-    let entries = indexed.map(|files| files.into_iter().map(|file| file.path).collect::<Vec<_>>());
-    let mut out: Vec<PathBuf> = match entries {
-        Some(paths) => paths
-            .into_iter()
-            .filter(|path| !is_skipped_index_path(Path::new(path)))
-            .map(|path| root.join(path.replace('/', std::path::MAIN_SEPARATOR_STR)))
-            .take(MAX_FILES)
-            .collect(),
+        .and_then(|index| listed(root, &index, extension));
+    let mut out: Vec<PathBuf> = match indexed {
+        Some(files) => files.into_iter().map(|(path, _)| path).collect(),
         None => {
             // Remote providers and an unavailable local index retain the
             // provider manifest path; normal local projects use the shared DB.

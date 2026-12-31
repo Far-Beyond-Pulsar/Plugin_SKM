@@ -808,6 +808,9 @@ impl EditorModel for RetargetModel {
     fn changed_on_disk(&self) -> bool {
         each!(&self.doc, d => d.changed_on_disk())
     }
+    fn replace_text(&mut self, label: &str, text: &str) -> Result<(), String> {
+        each!(&mut self.doc, d => d.replace_text(label, text))
+    }
     fn generation(&self) -> u64 {
         each!(&self.doc, d => d.generation())
     }

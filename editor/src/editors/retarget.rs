@@ -107,9 +107,14 @@ pub struct RetargetEditor {
 }
 
 studio_panel!(RetargetEditor, "retarget-editor");
+edits_asset!(RetargetEditor);
 
 impl RetargetEditor {
-    pub fn open(path: PathBuf, _: &mut Window, cx: &mut App) -> Result<Entity<Self>, PluginError> {
+    pub fn open(
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, PluginError> {
         let model = RetargetModel::open(Arc::new(FsStore), &path)
             .map_err(|message| PluginError::Other { message })?;
         Ok(cx.new(|cx| {
@@ -124,6 +129,8 @@ impl RetargetEditor {
                 cx,
             );
             let mut shell = Shell::new(&path, cx);
+            shell.window = Some(window.window_handle());
+            plugin_editor_api::track_asset(cx);
             shell.clock = Clock::playing();
             shell.live(&stage);
             let files = ProjectAssets::new(&shell.root);

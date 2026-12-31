@@ -89,6 +89,8 @@ pub enum ParamType {
 }
 
 impl ParamType {
+    pub const ALL: [Self; 4] = [Self::Float, Self::Bool, Self::Int, Self::Vector];
+
     pub const fn pin_type(self) -> AnimPinType {
         match self {
             Self::Float => AnimPinType::Float,
@@ -137,6 +139,14 @@ pub enum GraphKind {
 }
 
 impl GraphKind {
+    pub const ALL: [Self; 5] = [
+        Self::Main,
+        Self::Layer,
+        Self::StateMachine,
+        Self::StatePose,
+        Self::TransitionRule,
+    ];
+
     /// Graphs whose nodes produce poses.
     pub fn is_pose_graph(self) -> bool {
         matches!(self, Self::Main | Self::Layer | Self::StatePose)
