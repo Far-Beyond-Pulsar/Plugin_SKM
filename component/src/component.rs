@@ -2048,7 +2048,7 @@ mod animation_runtime_tests {
         let data = serde_json::to_value(&c).unwrap();
 
         let mut loaded = decode_animation_component(&data).unwrap();
-        loaded.animation_graph = Some(AssetRef::parse("door.animgraph").unwrap());
+        loaded.animation_graph = Some(AssetRef::parse("33333333-3333-4333-8333-333333333333").unwrap());
         // Nothing to apply it to yet: it waits, and another save keeps it.
         loaded.animation_phase_step(0.1);
         assert_eq!(
