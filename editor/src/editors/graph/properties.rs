@@ -787,8 +787,8 @@ impl GraphEditor {
                 cx,
             ));
         }
-        if p.ty == ParamType::Float {
-            let options = [
+        if matches!(p.ty, ParamType::Float | ParamType::Bool) {
+            let options: Vec<(Option<Motion>, &'static str)> = [
                 (None, "SkeletalEditor.GraphProperties.Scripts"),
                 (
                     Some(Motion::Speed),
@@ -798,7 +798,22 @@ impl GraphEditor {
                     Some(Motion::Direction),
                     "SkeletalEditor.GraphProperties.WhichWayItMovesDegrees",
                 ),
-            ];
+                (
+                    Some(Motion::Crouching),
+                    "SkeletalEditor.GraphProperties.WhetherItCrouches",
+                ),
+                (
+                    Some(Motion::Swimming),
+                    "SkeletalEditor.GraphProperties.WhetherItSwims",
+                ),
+                (
+                    Some(Motion::Falling),
+                    "SkeletalEditor.GraphProperties.WhetherItIsInTheAir",
+                ),
+            ]
+            .into_iter()
+            .filter(|(follows, _)| follows.is_none_or(|motion| motion.ty() == p.ty))
+            .collect();
             let (name, now) = (name.to_string(), p.follows);
             let label = options.iter().find(|(follows, _)| *follows == now);
             let source = ui.choice(

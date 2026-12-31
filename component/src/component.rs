@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use engine_class_derive::{engine_class, register_scene_props_applier, world_component};
+use helio_component::skinning::PoseCurves;
 use pulsar_reflection::{
     AnimationGraphAssetKind, AnimationMontageAssetKind, AnimationSequenceAssetKind, AssetKind,
     AssetRef, Reflectable, ScenePropsProjector, SkeletonAssetKind,
@@ -47,7 +48,7 @@ use skeletal_assets::runtime::montage::{
     CompiledMontage, MontageEvent, MontageHandle, PlayRefused,
 };
 use skeletal_assets::runtime::playback::EndReason;
-use skeletal_assets::runtime::pose::{RootMotion, RuntimeSkeleton, keep_scale};
+use skeletal_assets::runtime::pose::{Curves, RootMotion, RuntimeSkeleton, keep_scale};
 use skeletal_assets::runtime::rootmotion::{RootMotionMode, RootMotionPolicy, RootRotation};
 use std::collections::HashMap;
 
@@ -61,12 +62,14 @@ mod share;
 mod timeline;
 pub(crate) use share::SharedPoses;
 
+#[path = "montage_net.rs"]
+mod montage_net;
 #[path = "notifies.rs"]
 mod notifies;
+use montage_net::Change;
 pub use notifies::{
     AnimStateEvent, AnimationNotifyCatalog, AnimationNotifyDiagnostic, AnimationNotifyEvent,
-    AnimationPhase,
-    MONTAGE_LIFECYCLE_KINDS, MontageLifecycleEvent, SkeletalAnimationEvents,
+    AnimationPhase, MONTAGE_LIFECYCLE_KINDS, MontageLifecycleEvent, SkeletalAnimationEvents,
     SkeletalAnimationEventsEventWriterExt, anim_state_descriptor, animation_notify_descriptor,
     animation_notify_state_descriptor, animation_source_for_file,
     component_animation_notify_events, flush_animation_notifies, montage_lifecycle_descriptor,
@@ -288,6 +291,13 @@ pub struct AnimationComponent {
     #[serde(default)]
     #[property]
     pub root_motion_authority: RootMotionAuthoritySetting,
+    /// What a multiplayer server has playing, for the players' machines
+    /// (`montage_net`). Nothing to set by hand.
+    #[serde(skip)]
+    #[property(replicated)]
+    pub net_montages: String,
+    #[serde(skip)]
+    pub(crate) montage_net: montage_net::MontageNet,
 
     /// The skinned mesh this animator drives (its asset id), as the mesh
     /// reported it in the last animation phase.
@@ -370,6 +380,10 @@ pub struct AnimationComponent {
     /// owns and the physics blend applied. Ordered like [`Self::bone_ids`].
     #[serde(skip)]
     pub drawn_pose: Arc<[[[f32; 4]; 4]]>,
+    /// The named curves of the drawn pose: what a mesh weighs its morph targets
+    /// by. Physics leaves them as the animation has them.
+    #[serde(skip)]
+    pub drawn_curves: PoseCurves,
     /// The skeleton's bone ids, in pose order (shared with the mesh).
     #[serde(skip)]
     pub bone_ids: Arc<[String]>,
@@ -405,6 +419,26 @@ impl ScenePropsProjector for AnimationComponent {
     fn apply_scene_props(props: &mut HashMap<String, Value>, _component_data: Option<&Value>) {
         props.remove("animation");
         props.remove("looping");
+    }
+}
+
+/// A pose for the meshes an animator drives.
+#[derive(Clone, Debug)]
+pub struct ShownPose {
+    pub bones: Arc<[String]>,
+    /// One model-space matrix per bone.
+    pub pose: Vec<[[f32; 4]; 4]>,
+    pub curves: PoseCurves,
+}
+
+impl AnimationComponent {
+    /// The pose on the mesh now, ordered like [`Self::bone_ids`]: the one
+    /// shown with others, or else its own with what physics drives.
+    pub(crate) fn shown_pose(&self) -> &[[[f32; 4]; 4]] {
+        match &self.anim.share.shown {
+            Some(shared) => &shared.pose,
+            None => &self.drawn_pose,
+        }
     }
 }
 
@@ -466,12 +500,24 @@ impl AnimationComponent {
 
     /// The drawn pose to show on the mesh, once per change: `None` when the
     /// mesh shows the latest one already, or one shared with others.
-    pub fn take_shown_pose(&mut self) -> Option<(Arc<[String]>, Vec<[[f32; 4]; 4]>)> {
+    pub fn take_shown_pose(&mut self) -> Option<ShownPose> {
         if self.shares_pose() || self.shown_generation == self.pose_generation {
             return None;
         }
         self.shown_generation = self.pose_generation;
-        Some((self.bone_ids.clone(), self.drawn_pose.to_vec()))
+        Some(ShownPose {
+            bones: self.bone_ids.clone(),
+            pose: self.drawn_pose.to_vec(),
+            curves: self.drawn_curves.clone(),
+        })
+    }
+
+    /// The curves of the pose drawn next.
+    fn set_drawn_curves(&mut self, curves: &Curves) {
+        if *curves != *self.drawn_curves {
+            self.drawn_curves = Arc::new(curves.clone());
+            self.pose_generation += 1;
+        }
     }
 
     fn set_drawn_pose(&mut self, pose: Arc<[[[f32; 4]; 4]]>) {
@@ -483,6 +529,7 @@ impl AnimationComponent {
 
     fn clear_pose(&mut self) {
         self.bone_world_pose = Arc::default();
+        self.set_drawn_curves(&Curves::new());
         self.set_drawn_pose(Arc::default());
     }
 
@@ -527,11 +574,12 @@ impl AnimationComponent {
     pub(crate) fn follow_motion(
         &mut self,
         stand: Option<skeletal_assets::runtime::trajectory::Stand>,
+        held: skeletal_assets::runtime::anim_instance::Held,
         seconds: f32,
     ) {
         self.anim.unmeasured += seconds;
         if let (Some(instance), Some(stand)) = (self.anim.instance.as_mut(), stand) {
-            instance.follow_motion(stand, std::mem::take(&mut self.anim.unmeasured));
+            instance.follow_motion(stand, held, std::mem::take(&mut self.anim.unmeasured));
         }
     }
 
@@ -748,6 +796,7 @@ impl AnimationComponent {
         if self.on_timeline() {
             self.with_timeline(Arc::make_mut(&mut pose));
         }
+        self.set_drawn_curves(&pose.curves);
         let Some(runtime) = &self.anim.skeleton else {
             return;
         };
@@ -1001,24 +1050,50 @@ impl AnimationComponent {
             .skeleton
             .clone()
             .ok_or("the component has no skeleton to pose")?;
-        let compiled = match self.anim.montages.get(montage.as_str()) {
+        let compiled = self.compiled_montage(montage.as_str(), &skeleton)?;
+        self.play_compiled_montage(compiled, rate, section)
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// Play without saying it to anyone: what a server said is played.
+    pub(crate) fn start_montage(
+        &mut self,
+        montage: &str,
+        rate: f32,
+    ) -> Result<MontageHandle, String> {
+        self.ensure_runtime();
+        let skeleton = self
+            .anim
+            .skeleton
+            .clone()
+            .ok_or("the component has no skeleton to pose")?;
+        let compiled = self.compiled_montage(montage, &skeleton)?;
+        let instance = self.anim.instance.as_mut().ok_or("it does not animate")?;
+        instance
+            .montages
+            .play(compiled, rate, None)
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    fn compiled_montage(
+        &mut self,
+        montage: &str,
+        skeleton: &Arc<RuntimeSkeleton>,
+    ) -> Result<Arc<CompiledMontage>, String> {
+        Ok(match self.anim.montages.get(montage) {
             Some(m) => m.clone(),
             None => {
                 let source = ProjectAnimSource::open().ok_or("no project is open")?;
-                let m = compile_montage(montage.as_str(), &skeleton, &source).map_err(|d| {
+                let m = compile_montage(montage, skeleton, &source).map_err(|d| {
                     d.into_iter()
                         .map(|d| d.message)
                         .collect::<Vec<_>>()
                         .join("; ")
                 })?;
-                self.anim
-                    .montages
-                    .insert(montage.as_str().to_string(), m.clone());
+                self.anim.montages.insert(montage.to_string(), m.clone());
                 m
             }
-        };
-        self.play_compiled_montage(compiled, rate, section)
-            .map_err(|e| format!("{e:?}"))
+        })
     }
 
     /// Play an already compiled Montage (hosts that load assets themselves).
@@ -1034,28 +1109,50 @@ impl AnimationComponent {
             .instance
             .as_mut()
             .ok_or(PlayRefused::InvalidRate)?;
-        instance.montages.play(montage, rate, section)
+        let id = montage.id.clone();
+        let handle = instance.montages.play(montage, rate, section)?;
+        let position = instance.montages.get(handle).map_or(0.0, |m| m.position);
+        self.montage_net.played(handle, &id, position as f32, rate);
+        Ok(handle)
     }
 
     pub fn stop_montage(&mut self, handle: MontageHandle, blend_out: Option<f32>) -> bool {
-        self.anim
+        let stopped = self
+            .anim
             .instance
             .as_mut()
-            .is_some_and(|i| i.montages.stop(handle, blend_out))
+            .is_some_and(|i| i.montages.stop(handle, blend_out));
+        if stopped {
+            self.montage_net.change(handle, Change::Stop(blend_out));
+        }
+        stopped
     }
 
     pub fn stop_montage_group(&mut self, group: &str, blend_out: Option<f32>) -> usize {
-        self.anim
-            .instance
-            .as_mut()
-            .map_or(0, |i| i.montages.stop_group(group, blend_out))
+        let Some(instance) = self.anim.instance.as_mut() else {
+            return 0;
+        };
+        let of_group = instance.montages.instances().iter();
+        let handles: Vec<_> = of_group
+            .filter(|m| m.montage.group == group)
+            .map(|m| m.handle)
+            .collect();
+        for handle in handles {
+            self.montage_net.change(handle, Change::Stop(blend_out));
+        }
+        instance.montages.stop_group(group, blend_out)
     }
 
     pub fn pause_montage(&mut self, handle: MontageHandle, paused: bool) -> bool {
-        self.anim
+        let found = self
+            .anim
             .instance
             .as_mut()
-            .is_some_and(|i| i.montages.pause(handle, paused))
+            .is_some_and(|i| i.montages.pause(handle, paused));
+        if found {
+            self.montage_net.change(handle, Change::Pause(paused));
+        }
+        found
     }
 
     pub fn set_montage_rate(
@@ -1068,7 +1165,9 @@ impl AnimationComponent {
             .as_mut()
             .ok_or(PlayRefused::InvalidRate)?
             .montages
-            .set_rate(handle, rate)
+            .set_rate(handle, rate)?;
+        self.montage_net.change(handle, Change::Rate(rate));
+        Ok(())
     }
 
     pub fn jump_to_montage_section(
@@ -1081,7 +1180,9 @@ impl AnimationComponent {
             .as_mut()
             .ok_or_else(|| PlayRefused::UnknownSection(section.to_string()))?
             .montages
-            .jump_to_section(handle, section)
+            .jump_to_section(handle, section)?;
+        self.montage_net.change(handle, Change::Jump);
+        Ok(())
     }
 
     pub fn set_montage_next_section(
@@ -1095,7 +1196,9 @@ impl AnimationComponent {
             .as_mut()
             .ok_or_else(|| PlayRefused::UnknownSection(section.to_string()))?
             .montages
-            .set_next_section(handle, section, next)
+            .set_next_section(handle, section, next)?;
+        self.montage_net.change(handle, Change::Next(section, next));
+        Ok(())
     }
 
     /// Montage lifecycle events (started, section changes, blend out, result) since
@@ -1158,8 +1261,8 @@ pub fn read_assets_ahead(class_name: &str, data: &Value) {
         return;
     }
     let named = |key: &str| data.get(key).and_then(Value::as_str);
-    if let Some(graph) = named("animation_graph")
-        .and_then(AssetRef::<AnimationGraphAssetKind>::parse)
+    if let Some(graph) =
+        named("animation_graph").and_then(AssetRef::<AnimationGraphAssetKind>::parse)
     {
         path_for_ref(&graph);
     }
@@ -1479,6 +1582,31 @@ fn refused(error: PlayRefused) -> String {
 /// phase, in call order.
 #[pulsar_scenedb::component_methods]
 impl AnimationComponent {
+    /// Hold the object named `object` (by name or id) at a socket or bone of
+    /// this character's skeleton. It follows the pose until detached.
+    #[world_method(category = "Animation|Sockets")]
+    fn anim_attach_to_socket(
+        world: &mut World,
+        entity: Entity,
+        object: String,
+        socket: String,
+    ) -> Result<(), String> {
+        let holder = crate::sockets::holder_of(world, entity)?;
+        crate::sockets::attach(world, holder, &object, &socket)
+    }
+
+    /// Let go of the object named `object`, where it is. False if this
+    /// character was not holding it.
+    #[world_method(category = "Animation|Sockets")]
+    fn anim_detach_from_socket(
+        world: &mut World,
+        entity: Entity,
+        object: String,
+    ) -> Result<bool, String> {
+        let holder = crate::sockets::holder_of(world, entity)?;
+        crate::sockets::detach(world, holder, &object)
+    }
+
     /// Set a float parameter of the running animation graph.
     #[world_method(category = "Animation|Graph")]
     fn anim_set_float(
@@ -2315,6 +2443,10 @@ mod link_tests {
 #[cfg(test)]
 #[path = "phase3_tests.rs"]
 mod phase3_tests;
+
+#[cfg(test)]
+#[path = "sockets_tests.rs"]
+mod sockets_tests;
 
 #[cfg(test)]
 #[path = "course_tests.rs"]

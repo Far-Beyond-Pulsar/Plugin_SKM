@@ -35,6 +35,8 @@ use crate::rendering::viewport::types::{
 };
 use crate::style::{srgb_to_linear, Palette};
 use physics_api::SkeletalPhysicsAsset;
+use skeletal_assets::morph::weights_of;
+use skeletal_assets::runtime::pose::Curves;
 use skeletal_assets::sockets::Sockets;
 
 pub type World = HashMap<String, Mat4>;
@@ -44,6 +46,9 @@ pub struct Actor<'a> {
     pub skeleton: &'a Skeleton,
     pub world: &'a World,
     pub mesh: Option<&'a Arc<SkeletalMeshAsset>>,
+    /// The pose's curves: those named like a morph target of the mesh are its
+    /// weight.
+    pub curves: Option<&'a Curves>,
     pub at: Vec3,
     /// The mesh's colour, instead of the neutral one. Alpha below one is a ghost.
     pub color: Option<Rgba4>,
@@ -69,6 +74,7 @@ impl<'a> Actor<'a> {
             skeleton,
             world,
             mesh: None,
+            curves: None,
             at: Vec3::ZERO,
             color: None,
             tint: None,
@@ -662,6 +668,12 @@ impl<E: 'static> Stage<E> {
             view.motion_path = scene.trail && actor.clip.is_some();
             let (clip, time) = actor.clip.unwrap_or((&empty, 0.0));
             let skin = self.skins[i].get(actor.mesh, 0);
+            let morphs = match (actor.mesh, actor.curves) {
+                (Some(mesh), Some(curves)) if !mesh.morph_targets.is_empty() => {
+                    weights_of(mesh, |name| curves.get(name).copied().unwrap_or(0.0))
+                }
+                _ => Vec::new(),
+            };
             let hovered = match &self.hover {
                 Some(Hover::Bone(a, id)) if *a == i => Some(id.as_str()),
                 _ => None,
@@ -680,6 +692,7 @@ impl<E: 'static> Stage<E> {
                 skin: skin.as_ref().filter(|_| view.mesh).map(|mesh| SkinInput {
                     mesh,
                     weights_of: None,
+                    morphs: &morphs,
                 }),
                 physics: actor.physics,
                 world_override: Some(world),

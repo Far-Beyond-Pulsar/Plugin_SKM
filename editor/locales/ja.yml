@@ -127,6 +127,9 @@ SkeletalEditor.IkRig.Skeleton: "スケルトン"
 # Mesh
 SkeletalEditor.Mesh.CollidersAndJointsOfThePhysics: "物理リグのコライダーとジョイント"
 SkeletalEditor.Mesh.NextDetailLevel1IsThe: "次の詳細レベル。1 が最も精細"
+SkeletalEditor.Mesh.MorphTargets: "モーフターゲット"
+SkeletalEditor.Mesh.ACurveWithTheSameNameMovesIt: "ここで試せます。保存はされません。アニメーションでは同じ名前のカーブが動かします。"
+SkeletalEditor.Mesh.LeaveItToTheAnimation: "アニメーションに任せる"
 SkeletalEditor.Mesh.ThisMeshHasNoMaterialSlots: "このメッシュにはマテリアルスロットがありません。"
 SkeletalEditor.Mesh.NoMaterial: "マテリアルなし"
 SkeletalEditor.Mesh.NoSkinFollowsThisBoneIt: "このボーンに追従するスキンはありません。下のボーンを運ぶだけです。"
@@ -1035,6 +1038,9 @@ SkeletalEditor.GraphProperties.On: "オン"
 SkeletalEditor.GraphProperties.Off: "オフ"
 SkeletalEditor.GraphProperties.Scripts: "スクリプト"
 SkeletalEditor.GraphProperties.HowFastItMovesCmS: "移動する速さ (cm/s)"
+SkeletalEditor.GraphProperties.WhetherItCrouches: "しゃがんでいるか"
+SkeletalEditor.GraphProperties.WhetherItSwims: "泳いでいるか"
+SkeletalEditor.GraphProperties.WhetherItIsInTheAir: "空中にいるか"
 SkeletalEditor.GraphProperties.WhichWayItMovesDegrees: "移動する方向 (度)"
 
 # Shell
@@ -1045,7 +1051,6 @@ SkeletalEditor.Shell.Assets: "Assets"
 SkeletalEditor.Mesh.ReadingTheMesh: "メッシュを読み込み中"
 
 # Lanes
-SkeletalEditor.Lanes.Frames: "フレーム"
 
 # Montage
 SkeletalEditor.Montage.Frames: "フレーム"

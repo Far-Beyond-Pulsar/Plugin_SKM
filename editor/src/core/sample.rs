@@ -544,6 +544,7 @@ pub fn sample_mesh(skeleton: &SkeletonAsset) -> SkeletalMeshAsset {
         }],
         vertices,
         indices,
+        morphs: Vec::new(),
     }];
     mesh
 }

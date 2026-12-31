@@ -37,7 +37,6 @@ use crate::core::{Skeleton, Vec3};
 use crate::studio::assets;
 use crate::studio::clock::{transport, LiveView};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
-use crate::studio::lanes::{LaneEv, Lanes, Row, RULER};
 use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, open_asset, used_by, Kind, Shell, Studio};
 use crate::studio::stage::{Actor, Scene, Stage, StageSpec, World};
@@ -45,6 +44,7 @@ use crate::studio::surface::{
     alpha, hex, mix, to_hsla, Align, AssetDrag, Canvas2d, CanvasSpec, Ev, HitKey, Painter, Pointer,
     Pt, Rgba4, ORANGE,
 };
+use ui::timeline::{LaneEv, Lanes, Row, RULER};
 
 /// What each channel is drawn in, in the order they are listed.
 const COLORS: [u32; 8] = [
@@ -178,7 +178,10 @@ impl PoseSearchEditor {
                 matches,
                 legend,
                 state,
-                lanes: Lanes::new("SkeletalEditor.PoseSearch.CostLowIsBest", 190.0),
+                lanes: Lanes::new(
+                    || t!("SkeletalEditor.PoseSearch.CostLowIsBest").to_string(),
+                    190.0,
+                ),
                 rows: Vec::new(),
                 db: None,
                 indexed: None,

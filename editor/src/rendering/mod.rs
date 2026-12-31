@@ -11,12 +11,7 @@ mod shader_tests {
     /// is a panic. Validate every shader with the same front end here.
     #[test]
     fn every_shader_validates() {
-        let mut sources: Vec<(&str, String)> = vec![(
-            "studio surface",
-            include_str!("../studio/surface.wgsl").to_string(),
-        )];
-        sources.extend(super::viewport::shaders::all());
-        for (name, source) in sources {
+        for (name, source) in super::viewport::shaders::all() {
             let module = naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
             Validator::new(ValidationFlags::all(), Capabilities::all())

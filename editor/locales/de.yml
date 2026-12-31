@@ -127,6 +127,9 @@ SkeletalEditor.IkRig.Skeleton: "Skelett"
 # Mesh
 SkeletalEditor.Mesh.CollidersAndJointsOfThePhysics: "Kollisionskörper und Gelenke des Physik-Rigs"
 SkeletalEditor.Mesh.NextDetailLevel1IsThe: "Nächste Detailstufe; 1 ist die feinste"
+SkeletalEditor.Mesh.MorphTargets: "Morph-Ziele"
+SkeletalEditor.Mesh.ACurveWithTheSameNameMovesIt: "Hier zum Ausprobieren, nichts wird gespeichert. In einer Animation bewegt es die Kurve mit demselben Namen."
+SkeletalEditor.Mesh.LeaveItToTheAnimation: "Der Animation überlassen"
 SkeletalEditor.Mesh.ThisMeshHasNoMaterialSlots: "Dieses Mesh hat keine Material-Slots."
 SkeletalEditor.Mesh.NoMaterial: "Kein Material"
 SkeletalEditor.Mesh.NoSkinFollowsThisBoneIt: "Diesem Knochen folgt keine Haut. Er trägt nur die Knochen darunter."
@@ -1035,6 +1038,9 @@ SkeletalEditor.GraphProperties.On: "An"
 SkeletalEditor.GraphProperties.Off: "Aus"
 SkeletalEditor.GraphProperties.Scripts: "Skripte"
 SkeletalEditor.GraphProperties.HowFastItMovesCmS: "Wie schnell sie sich bewegt (cm/s)"
+SkeletalEditor.GraphProperties.WhetherItCrouches: "Ob sie sich duckt"
+SkeletalEditor.GraphProperties.WhetherItSwims: "Ob sie schwimmt"
+SkeletalEditor.GraphProperties.WhetherItIsInTheAir: "Ob sie in der Luft ist"
 SkeletalEditor.GraphProperties.WhichWayItMovesDegrees: "In welche Richtung sie sich bewegt (Grad)"
 
 # Shell
@@ -1045,7 +1051,6 @@ SkeletalEditor.Shell.Assets: "Assets"
 SkeletalEditor.Mesh.ReadingTheMesh: "Mesh wird gelesen"
 
 # Lanes
-SkeletalEditor.Lanes.Frames: "Frames"
 
 # Montage
 SkeletalEditor.Montage.Frames: "Frames"

@@ -13,6 +13,8 @@ use pulsar_reflection::{AssetKind, SkeletalMeshAssetKind, SkeletonAssetKind};
 use skeletal_assets::curves::{CurveInterpolation, CurveValue};
 use skeletal_assets::notifies::AnimationNotify;
 use skeletal_assets::notify_schema::{AnimationNotifyState, NotifyPayloadSchema};
+use skeletal_assets::runtime::clip::curves_at;
+use skeletal_assets::runtime::pose::Curves;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable};
@@ -31,13 +33,13 @@ use crate::core::{
 use crate::studio::bones::{self, TreeSpec};
 use crate::studio::clock::{choices, tool, transport, Choice};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
-use crate::studio::lanes::{LaneEv, Lanes, Row, RULER};
 use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, used_by, Kind, Shell, Studio, Unloaded};
 use crate::studio::stage::{rotate_in_world, Actor, Scene, Stage, StageEv, StageSpec, Tool, World};
 use crate::studio::surface::{
     alpha, hex, mix, Align, Canvas2d, CanvasSpec, Ev, HitKey, Painter, Pointer, Pt, Rgba4,
 };
+use ui::timeline::{LaneEv, Lanes, Row, RULER};
 
 const BONES: u32 = 3;
 const GRAPH: u32 = 4;
@@ -102,6 +104,8 @@ pub struct SequenceEditor {
     /// The clip held on the spot, for the generation it was made from.
     still: Option<(u64, AnimationClip)>,
     world: World,
+    /// What the clip's curves are at the time shown.
+    curves_now: Curves,
     /// The bone's transform and its parent's place when a ring was grabbed.
     turning: Option<(Transform, Option<Mat4>)>,
     /// Frames shown on the row for all bones.
@@ -202,7 +206,7 @@ impl SequenceEditor {
             let mut shell = Shell::new(&path, cx);
             shell.live(&stage);
             shell.live(&time);
-            let mut lanes = Lanes::new("SkeletalEditor.Sequence.Frames", 200.0);
+            let mut lanes = Lanes::new(|| t!("SkeletalEditor.Sequence.Frames").to_string(), 200.0);
             lanes.boxes = true;
             let mut this = Self {
                 model,
@@ -221,6 +225,7 @@ impl SequenceEditor {
                 in_place: false,
                 still: None,
                 world: World::new(),
+                curves_now: Curves::new(),
                 turning: None,
                 frames: Vec::new(),
                 tracks: Vec::new(),
@@ -283,6 +288,8 @@ impl SequenceEditor {
             }
             None => World::new(),
         };
+        let curves = &self.model.asset().features.curves;
+        self.curves_now = curves_at(curves, self.shell.clock.t);
     }
 
     fn seek(&mut self, t: f32) {
@@ -313,6 +320,7 @@ impl SequenceEditor {
         let bone = self.model.bone();
         let mut actor = Actor::new(&rig.skeleton, &self.world);
         actor.mesh = rig.mesh.as_ref();
+        actor.curves = Some(&self.curves_now);
         actor.selected = bone;
         actor.clip = Some((self.shown_clip(), self.shell.clock.t));
         scene.actors.push(actor);
@@ -440,7 +448,7 @@ impl SequenceEditor {
             rows.push(
                 Row::new(CURVE + i as u32, curve.name(), 36.0)
                     .color(hex(CYAN))
-                    .add("SkeletalEditor.Sequence.AddAKeyAtThePlayhead")
+                    .add(t!("SkeletalEditor.Sequence.AddAKeyAtThePlayhead").to_string())
                     .selected(on),
             );
         }

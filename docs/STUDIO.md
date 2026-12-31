@@ -7,9 +7,8 @@ One frame, one transport and one set of widgets for every animation editor. The 
 editor/src/studio/        the shared framework, knows no asset kind
   model.rs                EditorModel: what the shell needs from a headless model
   shell.rs                Studio trait, dock workspace, command row, status bar, save/undo/problems
-  clock.rs                playback clock and the transport row
-  surface.rs/.wgsl        one GPU surface for 2D canvases: Painter (shapes, text, hits) and Canvas2d
-  lanes.rs                time axis, ruler, playhead and lane helpers on a Painter
+  clock.rs                the transport row
+  surface.rs              the shared canvas, with what the Assets tab drags onto it
   stage.rs                the 3D viewport: actors, marks, rings, picking
   fields.rs               property rows: numbers that scrub, sliders, choices, switches, references
   bones.rs                the bone tree
@@ -18,6 +17,10 @@ editor/src/studio/        the shared framework, knows no asset kind
 editor/src/editors/       one thin view per asset kind, over its headless model
 editor/src/anim_editors/  the headless models, documents and runtime previews
 ```
+
+The time surface is shared with other editors and lives in WGPUI-Component as `ui::timeline`: `Canvas2d` and its
+`Painter` (one GPU surface for shapes, text and hits), `Lanes` (time axis, ruler, playhead and rows) and the preview
+`Clock`.
 
 Rules
 - An editor owns a model and says what its docks show. It never draws its own frame, transport or toolbar.

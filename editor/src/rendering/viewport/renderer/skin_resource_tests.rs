@@ -1,7 +1,7 @@
 use super::super::{
     camera::OrbitCamera,
     skinning::{
-        tests::{fixture, world},
+        tests::{fixture, morphing, world},
         PreparedSkin, SkinFrame,
     },
 };
@@ -151,6 +151,53 @@ fn skin_buffers_survive_playback_lod_switches_and_rebuild_on_reload() {
     );
     assert!(smol::block_on(errors.pop()).is_none());
     eprintln!("gpu execution: playback, stationary frames, lods, resize, reload, palette resizing, skeleton replacement and clearing passed; {:?}", skin.stats);
+}
+
+/// Two characters of one mesh: a face at work on one leaves the other as it
+/// is, looks like the mesh modelled that way, and is gone with its weight.
+#[test]
+#[ignore = "requires a wgpu adapter; explicitly run with --ignored --nocapture"]
+fn a_face_is_one_characters_own() {
+    let gpu = Gpu::new().expect("a face needs an adapter");
+    let errors = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mesh = morphing();
+    let mut baked = (*mesh.asset).clone();
+    for lod in &mut baked.lods {
+        lod.vertices = skeletal_assets::morph::morphed(lod, &[0.0, 1.0]).into_owned();
+    }
+    let baked = PreparedSkin::new(Arc::new(baked)).unwrap();
+    let mut camera = OrbitCamera::default();
+    camera.frame_sphere(crate::core::Vec3::ZERO, 12.0);
+    let uniforms = ViewportUniforms::new(
+        &Palette::test_dark(),
+        camera.view_proj(1.0),
+        camera.eye().to_array(),
+        [128.0; 2],
+        100.0,
+        [0.0; 4],
+    );
+    let frame = |mesh: &Arc<PreparedSkin>, weight: f32| {
+        let frame = SkinFrame::new(mesh.clone(), 0, &world(0.0), None, [1.0; 4]).unwrap();
+        frame.shaped(&[0.0, weight])
+    };
+    // Without a trace of the image before in the history.
+    let shown = |renderer: &mut ViewportRenderer, skins: &[SkinFrame]| {
+        (renderer.history_valid, renderer.frame_index) = (false, 0);
+        draw_skin(&gpu, renderer, &uniforms, skins, 128)
+    };
+    let fresh = |skins: &[SkinFrame]| shown(&mut ViewportRenderer::new(), skins);
+    let rest = fresh(&[frame(&mesh, 0.0)]);
+    let raised = fresh(&[frame(&baked, 0.0)]);
+    let both = fresh(&[frame(&mesh, 0.0), frame(&baked, 0.0)]);
+    assert!(rest != raised && both != raised && both != rest);
+
+    let mut renderer = ViewportRenderer::new();
+    assert!(shown(&mut renderer, &[frame(&mesh, 0.5)]) != raised);
+    assert!(shown(&mut renderer, &[frame(&mesh, 1.0)]) == raised);
+    let pair = [frame(&mesh, 0.0), frame(&mesh, 1.0)];
+    assert!(shown(&mut renderer, &pair) == both);
+    assert!(shown(&mut renderer, &[frame(&mesh, 0.0)]) == rest);
+    assert!(smol::block_on(errors.pop()).is_none());
 }
 
 #[test]

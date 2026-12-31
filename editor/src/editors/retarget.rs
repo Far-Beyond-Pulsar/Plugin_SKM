@@ -19,6 +19,7 @@ use skeletal_assets::runtime::pose::Pose;
 use skeletal_assets::runtime::retarget::RetargetPlan;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
+use ui::timeline::Clock;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable};
 use ui_common::tokens;
 
@@ -30,7 +31,7 @@ use crate::anim_editors::skin_preview::world_of;
 use crate::anim_editors::store::FsStore;
 use crate::core::{Mat4, Transform, Vec3};
 use crate::studio::assets;
-use crate::studio::clock::{choices, tool, transport, Choice, Clock};
+use crate::studio::clock::{choices, tool, transport, Choice};
 use crate::studio::fields::{self, Item, Num, Ui, NUM};
 use crate::studio::reading::with_read;
 use crate::studio::rig::{self, RigSlot};

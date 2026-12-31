@@ -19,6 +19,7 @@ use skeletal_assets::montage::{
 use skeletal_assets::notifies::AnimationNotify;
 use skeletal_assets::notify_schema::{AnimationNotifyState, NotifyPayloadSchema};
 use skeletal_assets::runtime::graph::compile::AssetSource;
+use skeletal_assets::runtime::pose::Curves;
 use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable, StyledExt};
@@ -36,7 +37,6 @@ use crate::core::{evaluate_world_transforms, Vec3};
 use crate::studio::assets;
 use crate::studio::clock::{tool, transport};
 use crate::studio::fields::{Item, Num, Ui};
-use crate::studio::lanes::{LaneEv, Lanes, Row, RULER};
 use crate::studio::reading::{unread, with_read};
 use crate::studio::rig::{self, RigSlot};
 use crate::studio::shell::{edit, entry, open_asset, used_by, Kind, Shell, Studio};
@@ -45,6 +45,7 @@ use crate::studio::surface::{
     alpha, hex, mix, to_hsla, Align, AssetDrag, Canvas2d, CanvasSpec, Ev, HitKey, Painter, Pointer,
     Pt, Rgba4,
 };
+use ui::timeline::{LaneEv, Lanes, Row, RULER};
 
 const SECTIONS: u32 = 3;
 const TRACK: u32 = 10;
@@ -103,6 +104,7 @@ pub struct MontageEditor {
     trouble: Option<String>,
     built: Option<u64>,
     world: World,
+    curves: Curves,
     /// Weights of the selected slot's bones.
     tint: Option<HashMap<String, f32>>,
     /// Top and height of each row on screen.
@@ -161,7 +163,7 @@ impl MontageEditor {
                 rig: RigSlot::default(),
                 stage,
                 time,
-                lanes: Lanes::new("SkeletalEditor.Montage.Frames", 200.0),
+                lanes: Lanes::new(|| t!("SkeletalEditor.Montage.Frames").to_string(), 200.0),
                 source,
                 reading: None,
                 clips: HashMap::new(),
@@ -171,6 +173,7 @@ impl MontageEditor {
                 trouble: None,
                 built: None,
                 world: World::new(),
+                curves: Curves::new(),
                 tint: None,
                 places: Vec::new(),
                 held: Held::None,
@@ -314,9 +317,12 @@ impl MontageEditor {
 
     fn pose(&mut self) {
         if let (Some(rig), Some(preview)) = (&self.rig.rig, &mut self.preview) {
-            self.world = world_of(rig, &preview.pose_at(self.shell.clock.t));
+            let pose = preview.pose_at(self.shell.clock.t);
+            self.world = world_of(rig, &pose);
+            self.curves.clone_from(&pose.curves);
         } else if let Some(rig) = &self.rig.rig {
             self.world = rig::bind_world(&rig.skeleton);
+            self.curves.clear();
         }
     }
 
@@ -361,6 +367,7 @@ impl MontageEditor {
         if let Some(rig) = &self.rig.rig {
             let mut actor = Actor::new(&rig.skeleton, &self.world);
             actor.mesh = rig.mesh.as_ref();
+            actor.curves = Some(&self.curves);
             actor.pickable = false;
             actor.tint = self.tint.as_ref().map(|t| (t, hex(0x8b5cf6)));
             scene.actors.push(actor);
@@ -432,7 +439,7 @@ impl MontageEditor {
             32.0,
         )
         .color(p.look.fg)
-        .add("SkeletalEditor.Montage.StartASectionAtThePlayhead")];
+        .add(t!("SkeletalEditor.Montage.StartASectionAtThePlayhead").to_string())];
         for (i, track) in self.model.asset().tracks.iter().enumerate() {
             let on = matches!(&self.model.selection, AnimSelection::MontageSlot { track: t } if *t == track.id);
             rows.push(

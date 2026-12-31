@@ -127,6 +127,9 @@ SkeletalEditor.IkRig.Skeleton: "骨架"
 # Mesh
 SkeletalEditor.Mesh.CollidersAndJointsOfThePhysics: "物理绑定的碰撞体和关节"
 SkeletalEditor.Mesh.NextDetailLevel1IsThe: "下一细节级别;1 级最精细"
+SkeletalEditor.Mesh.MorphTargets: "变形目标"
+SkeletalEditor.Mesh.ACurveWithTheSameNameMovesIt: "可在此试用，不会保存。在动画中，由同名曲线驱动。"
+SkeletalEditor.Mesh.LeaveItToTheAnimation: "交给动画控制"
 SkeletalEditor.Mesh.ThisMeshHasNoMaterialSlots: "此网格体没有材质插槽。"
 SkeletalEditor.Mesh.NoMaterial: "无材质"
 SkeletalEditor.Mesh.NoSkinFollowsThisBoneIt: "没有蒙皮跟随此骨骼。它只带动其下的骨骼。"
@@ -1035,6 +1038,9 @@ SkeletalEditor.GraphProperties.On: "开"
 SkeletalEditor.GraphProperties.Off: "关"
 SkeletalEditor.GraphProperties.Scripts: "脚本"
 SkeletalEditor.GraphProperties.HowFastItMovesCmS: "移动速度 (cm/s)"
+SkeletalEditor.GraphProperties.WhetherItCrouches: "是否蹲伏"
+SkeletalEditor.GraphProperties.WhetherItSwims: "是否在游泳"
+SkeletalEditor.GraphProperties.WhetherItIsInTheAir: "是否在空中"
 SkeletalEditor.GraphProperties.WhichWayItMovesDegrees: "移动方向(度)"
 
 # Shell
@@ -1045,7 +1051,6 @@ SkeletalEditor.Shell.Assets: "Assets"
 SkeletalEditor.Mesh.ReadingTheMesh: "正在读取网格体"
 
 # Lanes
-SkeletalEditor.Lanes.Frames: "帧"
 
 # Montage
 SkeletalEditor.Montage.Frames: "帧"

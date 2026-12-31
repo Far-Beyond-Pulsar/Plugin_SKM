@@ -98,7 +98,7 @@ fn packed_attributes_and_palette_match_wgsl() {
     );
     let mesh = fixture(4);
     for (packed, source) in mesh
-        .pack_vertices(0)
+        .pack_vertices(0, &[])
         .iter()
         .zip(&mesh.asset.lods[0].vertices)
     {
@@ -119,7 +119,7 @@ fn bounds_contain_cpu_vertices_with_large_animated_mirrored_blends_and_fallbacks
             for lod in 0..2 {
                 let frame =
                     SkinFrame::new(mesh.clone(), lod, &world, Some("bone1"), [1.0; 4]).unwrap();
-                let corners = mesh.lods[lod].posed_bounds(&frame.joints).unwrap();
+                let corners = mesh.lods[lod].posed_bounds(&frame.joints, &[]).unwrap();
                 let min = corners[0];
                 let max = corners[7];
                 let matrices = joint_matrices(&mesh.asset, &world);
@@ -136,6 +136,54 @@ fn bounds_contain_cpu_vertices_with_large_animated_mirrored_blends_and_fallbacks
                     );
                 }
             }
+        }
+    }
+}
+
+/// The fixture with a morph target `up`, which lifts every third vertex.
+pub(crate) fn morphing() -> Arc<PreparedSkin> {
+    let mut asset = SkeletalMeshAsset::clone(&fixture(4).asset);
+    asset.morph_targets = vec!["other".into(), "up".into()];
+    for lod in &mut asset.lods {
+        let lifted = (0..lod.vertices.len() as u32).step_by(3);
+        let lifted = lifted.map(|vertex| skeletal_assets::morph::MorphDelta {
+            vertex,
+            position: [0.0, 6.0, 0.0],
+            normal: [0.0; 3],
+        });
+        lod.morphs = vec![Vec::new(), lifted.collect()];
+    }
+    PreparedSkin::new(Arc::new(asset)).unwrap()
+}
+
+#[test]
+fn morph_targets_move_the_packed_vertices_and_the_bounds_hold_them() {
+    let mesh = morphing();
+    let world = world(2.0);
+    let frame = |weights: &[f32]| {
+        let frame = SkinFrame::new(mesh.clone(), 0, &world, None, [1.0; 4]).unwrap();
+        frame.shaped(weights)
+    };
+    assert!(frame(&[0.0, 0.0]).weights.is_empty());
+    for weight in [1.0, -0.5] {
+        let frame = frame(&[0.0, weight]);
+        let lod = morphed(&mesh.asset.lods[0], &frame.weights);
+        for (i, packed) in mesh.pack_vertices(0, &frame.weights).iter().enumerate() {
+            let up = if i % 3 == 0 { 6.0 * weight } else { 0.0 };
+            let rest = mesh.asset.lods[0].vertices[i].position;
+            assert!((packed.position[1] - rest[1] - up).abs() < 1e-5);
+        }
+        let matrices = joint_matrices(&mesh.asset, &world);
+        let corners = frame.bounds().unwrap();
+        for vertex in lod.iter() {
+            let p = skin_vertex(vertex, &matrices).position;
+            let inside = |low: f32, p: f32, high: f32| low <= p && p <= high;
+            assert!(
+                inside(corners[0].x, p.x, corners[7].x)
+                    && inside(corners[0].y, p.y, corners[7].y)
+                    && inside(corners[0].z, p.z, corners[7].z),
+                "{p:?}"
+            );
         }
     }
 }
@@ -215,9 +263,9 @@ fn bound_boxes_cover_vertices_with_no_usable_joint_and_missing_lod_geometry() {
     let mut asset = SkeletalMeshAsset::new(None);
     asset.lods.push(MeshLod::default());
     let mesh = PreparedSkin::new(Arc::new(asset)).unwrap();
-    assert!(mesh.lods[0].posed_bounds(&[]).is_none());
+    assert!(mesh.lods[0].posed_bounds(&[], &[]).is_none());
     let mesh = fixture(0);
-    let corners = mesh.lods[0].posed_bounds(&[]).unwrap();
+    let corners = mesh.lods[0].posed_bounds(&[], &[]).unwrap();
     for v in &mesh.asset.lods[0].vertices {
         let p = skin_vertex(v, &[]).position;
         assert!(p.x >= corners[0].x && p.x <= corners[7].x);
