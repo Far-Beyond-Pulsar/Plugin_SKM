@@ -34,11 +34,11 @@ impl BuiltinEditorProvider for SkeletalAnimationBuiltinProvider {
     }
 
     fn file_types(&self) -> Vec<FileTypeDefinition> {
-        crate::SkeletalAnimationPlugin::default().file_types()
+        crate::SkeletalAnimationPlugin.file_types()
     }
 
     fn editors(&self) -> Vec<EditorMetadata> {
-        crate::SkeletalAnimationPlugin::default().editors()
+        crate::SkeletalAnimationPlugin.editors()
     }
 
     fn can_handle(&self, editor_id: &EditorId) -> bool {

@@ -36,10 +36,18 @@ impl Vec3 {
         )
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "called by name, like the others here"
+    )]
     pub fn sub(self, other: Vec3) -> Vec3 {
         Vec3::new(self.x - other.x, self.y - other.y, self.z - other.z)
     }
 
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "called by name, like the others here"
+    )]
     pub fn add(self, other: Vec3) -> Vec3 {
         Vec3::new(self.x + other.x, self.y + other.y, self.z + other.z)
     }

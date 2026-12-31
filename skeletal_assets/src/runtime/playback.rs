@@ -510,7 +510,7 @@ impl NotifyTracker {
         Ok(&indexes[&address].index)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn observe(
         &mut self,
         key: PlaybackKey,
@@ -524,7 +524,7 @@ impl NotifyTracker {
         self.observe_with_seam(key, owner, from, to, looping, weight, None, out)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn observe_with_seam(
         &mut self,
         key: PlaybackKey,

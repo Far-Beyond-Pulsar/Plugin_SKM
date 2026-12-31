@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use pulsar_reflection::{
     AnimationGraphAssetKind, AnimationMontageAssetKind, AnimationSequenceAssetKind, AssetKind,
-    AssetRef, BlendSpaceAssetKind, IkRetargeterAssetKind, IkRigAssetKind, PoseDatabaseAssetKind,
+    BlendSpaceAssetKind, IkRetargeterAssetKind, IkRigAssetKind, PoseDatabaseAssetKind,
     RetargetProfileAssetKind, SkeletonAssetKind,
 };
 use skeletal_assets::anim_graph::AnimationGraphAsset;

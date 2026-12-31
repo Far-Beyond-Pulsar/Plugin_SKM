@@ -513,7 +513,7 @@ impl BlendSpaceEditor {
     }
 
     fn sample_id(&self, key: HitKey) -> Option<String> {
-        let i = Some(key.a as usize).filter(|_| key.kind == "sample")?;
+        let i = (key.kind == "sample").then_some(key.a as usize)?;
         Some(self.model.asset().samples.get(i)?.id.clone())
     }
 

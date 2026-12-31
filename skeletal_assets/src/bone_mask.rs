@@ -165,7 +165,7 @@ impl BoneMaskSpec {
             out[start] = branch.weight;
             let mut frontier = vec![start];
             let mut level = 0u32;
-            while !frontier.is_empty() && branch.depth.map_or(true, |d| level < d) {
+            while !frontier.is_empty() && branch.depth.is_none_or(|d| level < d) {
                 let mut next = Vec::new();
                 for &parent in &frontier {
                     let parent_id = skeleton.bones[parent].id.as_str();

@@ -1170,7 +1170,7 @@ impl GraphEditor {
         ui.row(&label, vec![control], cx)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn pick_one(
         &self,
         key: &str,
@@ -1187,7 +1187,7 @@ impl GraphEditor {
         let label = known.map(|o| o.1).or_else(|| current.clone());
         ui.choice(
             key,
-            label.unwrap_or_else(|| empty.into()),
+            label.unwrap_or(empty),
             move |e: &mut Self, _| {
                 list(e)
                     .into_iter()

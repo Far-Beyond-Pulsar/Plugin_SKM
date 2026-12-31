@@ -791,10 +791,7 @@ impl<E: 'static> Stage<E> {
     fn toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tools = self.spec.tools;
-        let extra = self
-            .editor
-            .update(cx, |e, cx| tools(e, cx))
-            .unwrap_or_default();
+        let extra = self.editor.update(cx, tools).unwrap_or_default();
         let toggle = |id: &'static str,
                       icon: IconName,
                       tip: String,

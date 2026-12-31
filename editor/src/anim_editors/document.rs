@@ -142,7 +142,7 @@ impl<A: AnimAsset> AnimDocument<A> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let is_new = existing
             .as_ref()
-            .map_or(true, |b| b.iter().all(u8::is_ascii_whitespace));
+            .is_none_or(|b| b.iter().all(u8::is_ascii_whitespace));
         let bytes = if is_new {
             default_text.as_bytes().to_vec()
         } else {
