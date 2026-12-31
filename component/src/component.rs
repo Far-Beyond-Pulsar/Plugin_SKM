@@ -714,34 +714,32 @@ impl AnimationComponent {
 
         let mut chosen: Option<Arc<CompiledGraph>> = None;
         let mut single = false;
-        if let Some(graph) = &self.loaded_graph {
-            if graph.skeleton.id == skeleton.id {
-                chosen = Some(graph.clone());
-            }
+        if let Some(graph) = &self.loaded_graph
+            && graph.skeleton.id == skeleton.id
+        {
+            chosen = Some(graph.clone());
         }
-        if chosen.is_none() {
-            if let Some(sequence) = &self.loaded_animation {
-                let fits = skeleton.is_empty()
-                    || sequence
-                        .skeleton
-                        .as_ref()
-                        .is_none_or(|id| id.as_str() == skeleton.id);
-                if fits {
-                    let clip = match &self.anim.single_clip {
-                        Some((ptr, clip)) if *ptr == key.animation && same_skeleton_now => {
-                            clip.clone()
-                        }
-                        _ => Arc::new(CompiledClip::compile_shared(sequence, &skeleton)),
-                    };
-                    self.anim.single_clip = Some((key.animation, clip.clone()));
-                    chosen = Some(single_sequence_graph(
-                        skeleton.clone(),
-                        clip,
-                        self.legacy_looping,
-                        key.reverse,
-                    ));
-                    single = true;
-                }
+        if chosen.is_none()
+            && let Some(sequence) = &self.loaded_animation
+        {
+            let fits = skeleton.is_empty()
+                || sequence
+                    .skeleton
+                    .as_ref()
+                    .is_none_or(|id| id.as_str() == skeleton.id);
+            if fits {
+                let clip = match &self.anim.single_clip {
+                    Some((ptr, clip)) if *ptr == key.animation && same_skeleton_now => clip.clone(),
+                    _ => Arc::new(CompiledClip::compile_shared(sequence, &skeleton)),
+                };
+                self.anim.single_clip = Some((key.animation, clip.clone()));
+                chosen = Some(single_sequence_graph(
+                    skeleton.clone(),
+                    clip,
+                    self.legacy_looping,
+                    key.reverse,
+                ));
+                single = true;
             }
         }
         let same_skeleton = previous.is_some_and(|p| p.skeleton == key.skeleton);
@@ -884,14 +882,14 @@ impl AnimationComponent {
                     .repair("Remove the single sequence or use it inside the graph"),
                 );
             }
-            if let (Some(graph), Some(skeleton)) = (&self.loaded_graph, &self.skeleton) {
-                if graph.skeleton.id != skeleton.as_str() {
-                    self.diagnostics.push(
+            if let (Some(graph), Some(skeleton)) = (&self.loaded_graph, &self.skeleton)
+                && graph.skeleton.id != skeleton.as_str()
+            {
+                self.diagnostics.push(
                         Diagnostic::error("component.graph_skeleton_mismatch", "The animation graph is for a different skeleton than the mesh, so it is not run")
                             .at("animation_graph")
                             .repair("Pick a graph made for the mesh's skeleton"),
                     );
-                }
             }
         }
         for d in &self.diagnostics {
@@ -1252,19 +1250,18 @@ pub(crate) fn animation_link_diagnostics(
     has_animation: bool,
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
-    if has_animation {
-        if let (Some(animation), Some(mesh)) = (animation_skeleton, mesh_skeleton) {
-            if animation != mesh.as_str() {
-                out.push(
-                    Diagnostic::error(
-                        "component.animation_skeleton_mismatch",
-                        "The animation is for a different skeleton than the mesh, so it is not played",
-                    )
-                    .at("animation")
-                    .repair("Pick an animation made for the mesh's skeleton"),
-                );
-            }
-        }
+    if has_animation
+        && let (Some(animation), Some(mesh)) = (animation_skeleton, mesh_skeleton)
+        && animation != mesh.as_str()
+    {
+        out.push(
+            Diagnostic::error(
+                "component.animation_skeleton_mismatch",
+                "The animation is for a different skeleton than the mesh, so it is not played",
+            )
+            .at("animation")
+            .repair("Pick an animation made for the mesh's skeleton"),
+        );
     }
     out
 }

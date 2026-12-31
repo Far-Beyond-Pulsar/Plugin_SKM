@@ -661,7 +661,7 @@ impl<'a> Cx<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn lower_node(
         &mut self,
         scope: &Scope,
@@ -1360,7 +1360,6 @@ fn primary_player(program: &Program) -> Option<usize> {
     None
 }
 
-#[allow(dead_code)]
 fn _types(_: AnimPinType, _: &CompiledMontage) {}
 
 /// Compile the montage `id` for `skeleton`, resolving its segments' sequences

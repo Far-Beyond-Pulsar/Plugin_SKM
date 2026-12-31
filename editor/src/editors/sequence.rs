@@ -899,7 +899,7 @@ impl SequenceEditor {
                 let (id, time, value) = (id.clone(), *time, *value);
                 let (plot, c) = (self.plot, key.a as usize);
                 if key.kind == "slope" {
-                    let dir = if key.b % 2 == 0 { -1.0 } else { 1.0 };
+                    let dir = if key.b.is_multiple_of(2) { -1.0 } else { 1.0 };
                     let dt = ((e.at.0 - self.lanes.x(time)) * dir / self.lanes.pps).max(0.01);
                     let slope = dir * (plot.value(e.at.1) - value) / dt;
                     edit(self, window, cx, |m| {

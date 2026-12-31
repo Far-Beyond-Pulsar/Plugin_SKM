@@ -1548,10 +1548,10 @@ impl Studio for SkeletonEditor {
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match (self.model.selection.clone(), self.tab) {
             (AnimSelection::Socket { id }, _) => {
-                drop(edit(self, window, cx, |m| m.delete_socket(&id)))
+                edit(self, window, cx, |m| m.delete_socket(&id));
             }
             (AnimSelection::Bone { id }, Tab::Masks) => {
-                drop(edit(self, window, cx, |m| m.unpaint(&id)))
+                edit(self, window, cx, |m| m.unpaint(&id));
             }
             (AnimSelection::Bone { id }, _) => self.restructure(id, None, window, cx),
             _ => {}

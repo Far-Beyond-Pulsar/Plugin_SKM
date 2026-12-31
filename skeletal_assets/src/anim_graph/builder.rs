@@ -61,7 +61,6 @@ impl GraphBuilder {
     }
 }
 
-#[allow(dead_code)]
 fn _def(ty: &str) -> bool {
     node_def(ty).is_some()
 }

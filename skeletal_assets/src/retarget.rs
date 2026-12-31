@@ -128,18 +128,14 @@ fn one() -> f32 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
+#[derive(Default)]
 pub enum RootScale {
     /// Ratio of the target's to the source's root height in the retarget pose.
+    #[default]
     Auto,
     Fixed {
         factor: f32,
     },
-}
-
-impl Default for RootScale {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

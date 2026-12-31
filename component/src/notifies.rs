@@ -506,27 +506,27 @@ pub fn component_animation_notify_events(
             }
         }
     }
-    if !slots.is_empty() {
-        if let Some(index) = &index {
-            for (id, _) in index
-                .assets_of_kind(AnimationMontageAssetKind::KIND)
-                .unwrap_or_default()
+    if !slots.is_empty()
+        && let Some(index) = &index
+    {
+        for (id, _) in index
+            .assets_of_kind(AnimationMontageAssetKind::KIND)
+            .unwrap_or_default()
+        {
+            let Some(montage) = source.montage(&id) else {
+                continue;
+            };
+            if montage
+                .tracks
+                .iter()
+                .any(|t| slots.contains(&(t.slot.clone(), t.group.clone())))
             {
-                let Some(montage) = source.montage(&id) else {
-                    continue;
-                };
-                if montage
-                    .tracks
-                    .iter()
-                    .any(|t| slots.contains(&(t.slot.clone(), t.group.clone())))
-                {
-                    sequences.extend(
-                        montage
-                            .segments()
-                            .filter_map(|s| s.sequence.as_ref().map(|s| s.as_str().to_string())),
-                    );
-                    montages.push(montage);
-                }
+                sequences.extend(
+                    montage
+                        .segments()
+                        .filter_map(|s| s.sequence.as_ref().map(|s| s.as_str().to_string())),
+                );
+                montages.push(montage);
             }
         }
     }
@@ -1990,13 +1990,12 @@ impl AnimationComponent {
             sequence.features.validate(sequence.clip.duration)?;
         }
         let clock = if looping { seconds } else { phase as f64 };
-        if let Some(instance) = self.anim.instance.as_mut() {
-            if !instance.seek_single_sequence(clock)
-                && self.loaded_graph.is_none()
-                && self.loaded_animation.is_some()
-            {
-                return Err("The animation runtime has no sequence player to seek".into());
-            }
+        if let Some(instance) = self.anim.instance.as_mut()
+            && !instance.seek_single_sequence(clock)
+            && self.loaded_graph.is_none()
+            && self.loaded_animation.is_some()
+        {
+            return Err("The animation runtime has no sequence player to seek".into());
         }
         self.notify_playback.generation = self.notify_playback.generation.wrapping_add(1);
         self.notify_playback.pending.clear();
@@ -2079,7 +2078,7 @@ impl AnimationComponent {
             self.root_motion_moves.push(RootMotionMove {
                 sequence: self.root_motion_sequence,
                 delta_seconds: instance.report.advanced,
-                delta: delta.clone(),
+                delta,
                 montage_delta,
                 montage,
             });

@@ -79,10 +79,10 @@ pub fn relink_animators(world: &mut World) -> usize {
         {
             moved.push(entity);
         }
-        if let Some(source) = &animator.graph_source_path {
-            if any_indexed(&mut known, &animator.graph_unresolved) {
-                incomplete.insert(source.clone());
-            }
+        if let Some(source) = &animator.graph_source_path
+            && any_indexed(&mut known, &animator.graph_unresolved)
+        {
+            incomplete.insert(source.clone());
         }
     }
     for &entity in &moved {
