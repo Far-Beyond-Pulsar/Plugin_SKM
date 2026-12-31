@@ -101,8 +101,79 @@ fn smooth_slope(track: &BoneTrack, i: usize) -> KeyframeTangent {
 }
 
 struct Moving {
+    /// The tracks as they would be with the keys back where the drag began.
     tracks: Vec<BoneTrack>,
     keys: BTreeSet<KeyId>,
+    /// How far the keys are from there.
+    offset: f32,
+    /// The tracks as the drag last left them: what differs from them since is
+    /// somebody else's change.
+    seen: Vec<BoneTrack>,
+}
+
+impl Moving {
+    /// Take what others changed into the tracks the drag works from, so that
+    /// its next step does not take it back.
+    fn take_others(&mut self, clip: &AnimationClip) {
+        let same = |a: &Keyframe, b: &Keyframe| format!("{a:?}") == format!("{b:?}");
+        let offset = self.offset;
+        for (from, seen) in self.tracks.iter_mut().zip(&self.seen) {
+            let now = clip.tracks.iter().find(|t| t.bone_id == seen.bone_id);
+            let now = now.map(|t| t.keyframes.as_slice()).unwrap_or_default();
+            // Where the drag has the key at this time of its start, if this is
+            // one it holds.
+            let held = |time: f32, keys: &BTreeSet<KeyId>| {
+                keys.iter()
+                    .filter(|k| k.0 == seen.bone_id)
+                    .map(|k| f32::from_bits(k.1))
+                    .find(|start| (start + offset).to_bits() == time.to_bits())
+            };
+            let at = |keys: &[Keyframe], time: f32| {
+                keys.iter().position(|k| k.time.to_bits() == time.to_bits())
+            };
+            for gone in &seen.keyframes {
+                if at(now, gone.time).is_some() {
+                    continue;
+                }
+                let start = held(gone.time, &self.keys);
+                if let Some(i) = at(&from.keyframes, start.unwrap_or(gone.time)) {
+                    from.keyframes.remove(i);
+                }
+                if let Some(start) = start {
+                    self.keys.remove(&(seen.bone_id.clone(), start.to_bits()));
+                }
+            }
+            for key in now {
+                if at(&seen.keyframes, key.time).is_some_and(|i| same(&seen.keyframes[i], key)) {
+                    continue;
+                }
+                let mut key = key.clone();
+                key.time = held(key.time, &self.keys).unwrap_or(key.time);
+                match at(&from.keyframes, key.time) {
+                    Some(i) => from.keyframes[i] = key,
+                    None => {
+                        let i = from.keyframes.partition_point(|k| k.time < key.time);
+                        from.keyframes.insert(i, key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The drag's tracks as `clip` has them now.
+    fn saw(&mut self, clip: &AnimationClip) {
+        self.seen = self
+            .tracks
+            .iter()
+            .map(|from| {
+                let now = clip.tracks.iter().find(|t| t.bone_id == from.bone_id);
+                BoneTrack {
+                    bone_id: from.bone_id.clone(),
+                    keyframes: now.map(|t| t.keyframes.clone()).unwrap_or_default(),
+                }
+            })
+            .collect();
+    }
 }
 
 pub struct SequenceModel {
@@ -352,24 +423,28 @@ impl SequenceModel {
     /// Begin dragging the selected keys.
     pub fn begin_move(&mut self) {
         let bones: BTreeSet<&str> = self.keys.iter().map(|k| k.0.as_str()).collect();
+        let tracks: Vec<BoneTrack> = self
+            .clip()
+            .tracks
+            .iter()
+            .filter(|t| bones.contains(t.bone_id.as_str()))
+            .cloned()
+            .collect();
         self.moving = Some(Moving {
-            tracks: self
-                .clip()
-                .tracks
-                .iter()
-                .filter(|t| bones.contains(t.bone_id.as_str()))
-                .cloned()
-                .collect(),
+            seen: tracks.clone(),
+            tracks,
             keys: self.keys.clone(),
+            offset: 0.0,
         });
     }
 
     /// Move the selected keys by `dt` from where the drag began. Keys they land
     /// on give way.
     pub fn move_keys(&mut self, dt: f32) {
-        let Some(moving) = self.moving.take() else {
+        let Some(mut moving) = self.moving.take() else {
             return;
         };
+        moving.take_others(self.clip());
         let (length, near) = (self.clip().duration, self.near());
         let times = moving.keys.iter().map(|k| f32::from_bits(k.1));
         let first = times.clone().fold(f32::MAX, f32::min);
@@ -412,6 +487,8 @@ impl SequenceModel {
             },
         );
         self.keys = selected;
+        moving.offset = dt;
+        moving.saw(self.clip());
         self.moving = Some(moving);
     }
 
@@ -422,6 +499,10 @@ impl SequenceModel {
 
     /// Set a channel of the keys being dragged in the curve view.
     pub fn set_key_value(&mut self, id: &KeyId, c: usize, value: f32) {
+        if let Some(mut moving) = self.moving.take() {
+            moving.take_others(self.clip());
+            self.moving = Some(moving);
+        }
         self.doc.edit(
             &t!("SkeletalEditor.SequenceModel.MoveKeys"),
             Some("keys"),
@@ -439,7 +520,7 @@ impl SequenceModel {
             },
         );
         // The next step of the drag starts from the moved tracks.
-        if let Some(moving) = &mut self.moving {
+        if let Some(mut moving) = self.moving.take() {
             let at = moving.keys.iter().find(|k| k.0 == id.0).cloned();
             if let (Some(at), Some(track)) = (
                 at.filter(|_| moving.keys.len() == 1),
@@ -455,6 +536,8 @@ impl SequenceModel {
                     key.set_transform(pose);
                 }
             }
+            moving.saw(self.clip());
+            self.moving = Some(moving);
         }
     }
 
@@ -892,6 +975,7 @@ pub fn other_side(id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim_editors::document::AnimAsset;
     use crate::anim_editors::store::MemStore;
     use crate::core::sample::sample_assets;
 
@@ -948,6 +1032,61 @@ mod tests {
         assert!(!m.doc.can_undo());
         m.auto_key = false;
         assert!(m.set_pose(&bone, t, "g", |_| {}).is_err());
+    }
+
+    #[test]
+    fn a_drag_keeps_what_others_change_meanwhile() {
+        let mut m = model();
+        let bone = busiest(&m);
+        let times: Vec<f32> = m
+            .clip()
+            .track(&bone)
+            .unwrap()
+            .keyframes
+            .iter()
+            .map(|k| k.time)
+            .collect();
+        let (dragged, changed, removed) = (times[1], times[3], times[5]);
+        let added = (times[6] + times[7]) / 2.0;
+        m.keys = BTreeSet::from([(bone.clone(), dragged.to_bits())]);
+        m.begin_move();
+        let step = (times[2] - times[1]) / 2.0;
+        m.move_keys(step);
+
+        // Someone else edits the same bone while the key is held.
+        let mut theirs = m.doc.value().clone();
+        let track = theirs.clip.track_mut(&bone).unwrap();
+        track.keyframes.retain(|k| k.time != removed);
+        let key = track
+            .keyframes
+            .iter_mut()
+            .find(|k| k.time == changed)
+            .unwrap();
+        key.transform.translation.x += 2.0;
+        let new_x = key.transform.translation.x;
+        let held = track
+            .keyframes
+            .iter_mut()
+            .find(|k| k.time == dragged + step)
+            .unwrap();
+        held.transform.translation.y += 3.0;
+        let new_y = held.transform.translation.y;
+        let mut extra = track.keyframes[0].clone();
+        extra.time = added;
+        let at = track.keyframes.partition_point(|k| k.time < added);
+        track.keyframes.insert(at, extra);
+        assert!(m.doc.apply_shared(AnimAsset::shared_json(&theirs)).unwrap());
+
+        m.move_keys(step / 2.0);
+        let keys = &m.clip().track(&bone).unwrap().keyframes;
+        let at = |t: f32| keys.iter().find(|k| (k.time - t).abs() < 1e-5);
+        assert!(at(added).is_some(), "their new key stays");
+        assert!(at(removed).is_none(), "their removed key stays gone");
+        assert_eq!(at(changed).unwrap().transform.translation.x, new_x);
+        let held = at(dragged + step / 2.0).expect("the held key moved");
+        assert_eq!(held.transform.translation.y, new_y, "with their change");
+        assert!(at(dragged).is_none() && at(dragged + step).is_none());
+        m.end_move();
     }
 
     #[test]
