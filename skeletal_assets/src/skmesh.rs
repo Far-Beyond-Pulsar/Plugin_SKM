@@ -269,7 +269,7 @@ impl SkeletalMeshAsset {
         // Serializing plain data cannot fail.
         let mut header = serde_json::to_vec(&header).unwrap_or_default();
         // Pad (JSON ignores trailing spaces) so the payload starts 4-byte aligned.
-        while header.len() % 4 != 0 {
+        while !header.len().is_multiple_of(4) {
             header.push(b' ');
         }
 

@@ -641,7 +641,7 @@ impl<E: Studio> Ui<E> {
     }
 
     /// A reference to another asset: its state, and a list of those that fit.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn reference(
         &self,
         key: &str,

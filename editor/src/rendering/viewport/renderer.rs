@@ -194,7 +194,7 @@ impl ViewportRenderer {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn render_frame(
         &mut self,
         device: &wgpu::Device,

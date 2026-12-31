@@ -267,7 +267,7 @@ pub type PickClip<E> = fn(&mut E, &str, &mut Window, &mut Context<E>);
 pub fn gallery<E: Studio>(
     this: &mut E,
     pick: Option<(Option<String>, PickClip<E>)>,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<E>,
 ) -> AnyElement {
     let skeleton = this.skeleton();

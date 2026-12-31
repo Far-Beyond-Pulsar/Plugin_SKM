@@ -457,7 +457,7 @@ impl GraphInstance {
                         role: sync.role,
                         weight: w,
                         duration: dur / rate.max(1e-6),
-                        rate: rate,
+                        rate,
                         position: st.position,
                         looping: cfg.looping,
                     });
@@ -493,9 +493,7 @@ impl GraphInstance {
                     st.y = ty;
                     st.started = true;
                     st.phase = 0.0;
-                    for c in &mut st.clocks {
-                        *c = 0.0;
-                    }
+                    st.clocks.fill(0.0);
                 } else {
                     st.x = super::super::blendspace::smooth(
                         st.x,
@@ -612,16 +610,7 @@ impl GraphInstance {
                 self.update_input(prog, env, n, 1, w * shaped);
             }
             NodeKind::BlendMulti { count } => {
-                let raw: Vec<f32> = (0..*count)
-                    .map(|i| {
-                        if self.link(n, 2 * i + 1).is_some() {
-                            0.0
-                        } else {
-                            0.0
-                        }
-                    })
-                    .collect();
-                let mut weights = raw;
+                let mut weights = vec![0.0f32; (0..*count).len()];
                 for (i, slot) in weights.iter_mut().enumerate() {
                     *slot = self.in_f32(prog, env, n, 2 * i + 1, 0.0).max(0.0);
                 }
@@ -2023,7 +2012,6 @@ fn blend_layer(
     }
 }
 
-#[allow(dead_code)]
 fn _unused(_: BoneTransform) {}
 
 impl GraphInstance {

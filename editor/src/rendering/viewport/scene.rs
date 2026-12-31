@@ -254,7 +254,7 @@ pub fn build_scene(input: &SceneInput) -> SceneGeometry {
 
     if input.view.physics {
         if let Some(physics) = input.physics {
-            push_physics_overlay(&mut geo.ribbons, physics, &world);
+            push_physics_overlay(&mut geo.ribbons, physics, world);
         }
     }
 
