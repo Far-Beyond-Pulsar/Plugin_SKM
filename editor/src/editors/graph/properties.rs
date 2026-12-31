@@ -13,6 +13,7 @@ use skeletal_assets::anim_graph::rule::{RuleSource, SimpleRule, COMPARISONS};
 use skeletal_assets::anim_graph::Motion;
 use ui::button::{Button, ButtonVariants};
 use ui::{ActiveTheme, IconName, Sizable};
+use ui_common::tokens;
 
 use super::{pin_color, GraphEditor};
 use crate::anim_editors::anim_graph_model::{GraphRef, Plays};
@@ -651,7 +652,7 @@ impl GraphEditor {
             .text_xs()
             .child(
                 ui::Icon::new(IconName::ArrowRight)
-                    .size(px(13.0))
+                    .size(tokens::ICON_BUTTON)
                     .text_color(theme.muted_foreground),
             )
             .child(div().flex_1().min_w_0().truncate().child(label))

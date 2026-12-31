@@ -312,6 +312,7 @@ SkeletalEditor.Fields.Search: "搜索"
 SkeletalEditor.Fields.NothingMatches: "没有匹配项。"
 
 # Shell
+SkeletalEditor.Shell.Dismiss: 关闭
 SkeletalEditor.Shell.NothingToFixInThisAsset: "此资产没有需要修复的内容。"
 SkeletalEditor.Shell.Edit: "编辑"
 SkeletalEditor.Shell.Save: "保存"

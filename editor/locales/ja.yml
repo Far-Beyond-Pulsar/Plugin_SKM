@@ -312,6 +312,7 @@ SkeletalEditor.Fields.Search: "検索"
 SkeletalEditor.Fields.NothingMatches: "一致するものはありません。"
 
 # Shell
+SkeletalEditor.Shell.Dismiss: 閉じる
 SkeletalEditor.Shell.NothingToFixInThisAsset: "このアセットに修正する項目はありません。"
 SkeletalEditor.Shell.Edit: "編集"
 SkeletalEditor.Shell.Save: "保存"

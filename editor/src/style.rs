@@ -9,9 +9,6 @@
 use gpui::Hsla;
 use ui::Theme;
 
-/// Monospace face of numbers that change while they are read.
-pub const MONO: &str = "JetBrainsMono-Regular";
-
 /// Per-axis colors shared by the viewport gizmo, the ground grid axes and the
 /// X/Y/Z labels in the properties panel (sRGB).
 pub const AXIS_X: Hsla = Hsla {
