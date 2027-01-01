@@ -475,7 +475,8 @@ pub fn check_index(bytes: &[u8], key: &IndexKey) -> IndexState {
         return IndexState::Corrupt;
     };
     let len = u64::from_le_bytes(bytes[8 + hash_len..header].try_into().expect("8 bytes")) as usize;
-    if bytes.len() != header + len {
+    // The length is the file's own claim, so it is not added to anything.
+    if bytes.len() - header != len {
         return IndexState::Corrupt;
     }
     let found = IndexKey {
