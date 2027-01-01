@@ -291,7 +291,6 @@ impl EditorPluginEditor for SkeletalAnimationPlugin {
     }
 }
 
-impl EditorPluginStatusbar for SkeletalAnimationPlugin {}
 impl EditorPluginAi for SkeletalAnimationPlugin {}
 impl EditorPluginComponents for SkeletalAnimationPlugin {
     fn component_definitions(&self) -> Vec<ComponentDefinition> {
