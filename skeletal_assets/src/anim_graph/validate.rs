@@ -872,40 +872,51 @@ pub fn find_cycle(edges: &HashMap<String, Vec<String>>) -> Option<Vec<String>> {
         Visiting,
         Done,
     }
-    fn visit(
-        n: &str,
-        edges: &HashMap<String, Vec<String>>,
-        marks: &mut HashMap<String, Mark>,
-        path: &mut Vec<String>,
+    // Its own stack, not the thread's: a graph from a file can chain any
+    // number of nodes.
+    fn visit<'a>(
+        from: &'a str,
+        edges: &'a HashMap<String, Vec<String>>,
+        marks: &mut HashMap<&'a str, Mark>,
     ) -> Option<Vec<String>> {
-        match marks.get(n) {
-            Some(Mark::Done) => return None,
-            Some(Mark::Visiting) => {
-                let start = path.iter().position(|p| p == n).unwrap_or(0);
-                let mut cycle = path[start..].to_vec();
-                cycle.push(n.to_string());
-                return Some(cycle);
-            }
-            None => {}
+        let next = |n: &str| {
+            let mut next: Vec<&String> = edges.get(n).into_iter().flatten().collect();
+            next.sort();
+            next.into_iter()
+        };
+        if marks.contains_key(from) {
+            return None;
         }
-        marks.insert(n.to_string(), Mark::Visiting);
-        path.push(n.to_string());
-        let mut next: Vec<&String> = edges.get(n).into_iter().flatten().collect();
-        next.sort();
-        for m in next {
-            if let Some(c) = visit(m, edges, marks, path) {
-                return Some(c);
+        marks.insert(from, Mark::Visiting);
+        let mut path = vec![(from, next(from))];
+        while let Some((n, rest)) = path.last_mut() {
+            let Some(m) = rest.next() else {
+                marks.insert(n, Mark::Done);
+                path.pop();
+                continue;
+            };
+            match marks.get(m.as_str()) {
+                Some(Mark::Done) => {}
+                Some(Mark::Visiting) => {
+                    let start = path.iter().position(|(p, _)| p == m).unwrap_or(0);
+                    let mut cycle: Vec<String> =
+                        path[start..].iter().map(|(p, _)| p.to_string()).collect();
+                    cycle.push(m.clone());
+                    return Some(cycle);
+                }
+                None => {
+                    marks.insert(m, Mark::Visiting);
+                    path.push((m, next(m)));
+                }
             }
         }
-        path.pop();
-        marks.insert(n.to_string(), Mark::Done);
         None
     }
     let mut keys: Vec<&String> = edges.keys().collect();
     keys.sort();
     let mut marks = HashMap::new();
     for k in keys {
-        if let Some(c) = visit(k, edges, &mut marks, &mut Vec::new()) {
+        if let Some(c) = visit(k, edges, &mut marks) {
             return Some(c);
         }
     }
@@ -1076,4 +1087,21 @@ pub fn retarget_source_nodes(asset: &AnimationGraphAsset) -> HashSet<(String, St
         }
     }
     out
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    use super::*;
+
+    #[test]
+    fn a_chain_of_any_length_is_searched_and_its_loop_found() {
+        let name = |at: usize| format!("n{at:06}");
+        let mut edges: HashMap<String, Vec<String>> = (0..100_000)
+            .map(|at| (name(at), vec![name(at + 1)]))
+            .collect();
+        assert_eq!(find_cycle(&edges), None);
+        edges.insert(name(100_000), vec![name(99_998)]);
+        let cycle = find_cycle(&edges).expect("a loop");
+        assert_eq!(cycle, [99_998, 99_999, 100_000, 99_998].map(name));
+    }
 }
