@@ -452,6 +452,15 @@ impl MachineState {
         }
     }
 
+    /// Start in the state called `name` instead of the default one, without
+    /// a blend, when the machine has it: where a saved game was.
+    pub fn start_in(&mut self, machine: &Machine, name: &str) {
+        if let Some(state) = machine.states.iter().position(|s| s.name == name) {
+            self.start_override = Some(state);
+            self.started = false;
+        }
+    }
+
     pub fn trace(&self, machine: &Machine, out: &mut Vec<String>) {
         let parts: Vec<String> = self
             .weights

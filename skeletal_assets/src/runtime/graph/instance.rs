@@ -1830,6 +1830,39 @@ impl GraphInstance {
         }
     }
 
+    /// Hand `say` the state each state machine of this graph and of its
+    /// layers is in, by the id of the machine's node. Machines inside a state
+    /// of another are not told.
+    pub fn machine_states(&self, say: &mut dyn FnMut(&str, &str)) {
+        for (node, state) in self.program.nodes.iter().zip(&self.states) {
+            match (state, &node.kind) {
+                (NodeState::Machine(m), NodeKind::StateMachine(def)) => {
+                    if let Some(state) = m.current_state(def) {
+                        say(&node.id, state);
+                    }
+                }
+                (NodeState::Layer(i), _) => i.machine_states(say),
+                _ => {}
+            }
+        }
+    }
+
+    /// Have those machines start in the states `of` names for their nodes, at
+    /// the next update. A machine or a state that is gone is left as it is.
+    pub fn start_machines(&mut self, of: &dyn Fn(&str) -> Option<String>) {
+        for (node, state) in self.program.nodes.iter().zip(self.states.iter_mut()) {
+            match (state, &node.kind) {
+                (NodeState::Machine(m), NodeKind::StateMachine(def)) => {
+                    if let Some(name) = of(&node.id) {
+                        m.start_in(def, &name);
+                    }
+                }
+                (NodeState::Layer(i), _) => i.start_machines(of),
+                _ => {}
+            }
+        }
+    }
+
     /// How far the main clip is, 0 to 1.
     pub fn progress(&self) -> Option<f32> {
         let n = self.program.primary_player?;

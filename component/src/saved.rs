@@ -1,6 +1,8 @@
 //! What a saved game keeps of a running animator: the graph parameters that
-//! were written to it and where its single sequence was. The rest of the
-//! runtime (state machines, Montages, the physics blend) is not kept.
+//! were written to it, the state each state machine was in and where its
+//! single sequence was. The rest of the runtime (the time in a state, a
+//! transition under way, machines inside a state, Montages, the physics blend)
+//! is not kept.
 //!
 //! It is a serialized field of the component, so it travels with the
 //! component's data like every other. Parameters are written into it as they
@@ -53,6 +55,9 @@ pub(super) struct SavedPlayback {
     /// The parameters written to the graph, by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     parameters: BTreeMap<String, SavedValue>,
+    /// The state of each state machine, by the id of its node.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    machines: BTreeMap<String, String>,
     /// Seconds into the single sequence.
     #[serde(skip_serializing_if = "Option::is_none")]
     time: Option<f32>,
@@ -115,11 +120,26 @@ impl AnimationComponent {
                 }
             }
         }
+        if let Some(instance) = &mut self.anim.instance {
+            instance.start_machines(&saved.machines);
+        }
         if let (None, Some(time)) = (&self.loaded_graph, saved.time) {
             if let Err(error) = self.seek_animation(f64::from(time)) {
                 tracing::warn!(%error, "saved animation time left out");
             }
         }
+    }
+
+    /// The states to save, when they differ from the ones held.
+    fn states_to_keep(&self) -> Option<BTreeMap<String, String>> {
+        // Ones not applied yet are still the truth.
+        if self.restore_playback {
+            return None;
+        }
+        let now = self.anim.instance.as_ref()?.machine_states();
+        let held = self.saved_playback.as_ref().map(|saved| &saved.machines);
+        // A machine that never ran tells nothing: what is held stays.
+        (!now.is_empty() && held != Some(&now)).then_some(now)
     }
 
     /// The time to save, when it differs from the one held.
@@ -138,8 +158,8 @@ impl AnimationComponent {
     }
 }
 
-/// Write each animator's sequence time into its component, right before the
-/// game is saved.
+/// Write each animator's sequence time and the states of its state machines
+/// into its component, right before the game is saved.
 pub fn keep_playback(world: &mut World) {
     let moved: Vec<(Entity, f32)> = world
         .query::<&AnimationComponent>()
@@ -148,6 +168,15 @@ pub fn keep_playback(world: &mut World) {
     for (instance, time) in moved {
         if let Some(mut animator) = world.get_mut::<AnimationComponent>(instance) {
             animator.note_sequence_time(time);
+        }
+    }
+    let states: Vec<(Entity, BTreeMap<String, String>)> = world
+        .query::<&AnimationComponent>()
+        .filter_map(|(instance, animator)| Some((instance, animator.states_to_keep()?)))
+        .collect();
+    for (instance, states) in states {
+        if let Some(mut animator) = world.get_mut::<AnimationComponent>(instance) {
+            animator.saved_playback.get_or_insert_default().machines = states;
         }
     }
 }
