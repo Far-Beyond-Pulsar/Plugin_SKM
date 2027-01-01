@@ -17,6 +17,7 @@ use ui::button::{Button, ButtonVariants};
 use ui::menu::PopupMenu;
 use ui::timeline::Clock;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Selectable, Sizable};
+use ui_common::tokens;
 
 use crate::anim_editors::blend_space_model::BlendSpaceModel;
 use crate::anim_editors::graph_preview::ProjectAssets;
@@ -725,7 +726,7 @@ impl BlendSpaceEditor {
                     }))
                     .child(
                         Icon::new(IconName::Movie)
-                            .size(px(14.0))
+                            .size(tokens::ICON_BUTTON)
                             .text_color(theme.muted_foreground),
                     )
                     .child(
@@ -763,7 +764,7 @@ impl BlendSpaceEditor {
             .size_full()
             .overflow_y_scroll()
             .p_1()
-            .gap(px(2.0))
+            .gap_0p5()
             .children(rows)
             .into_any_element()
     }

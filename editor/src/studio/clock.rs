@@ -8,6 +8,7 @@ use ui::button::{Button, ButtonVariants};
 use ui::menu::{DropdownMenu, PopupMenuItem};
 use ui::timeline::RATES;
 use ui::{h_flex, ActiveTheme, IconName, Selectable, Sizable};
+use ui_common::{chrome, tokens};
 
 use super::shell::Studio;
 
@@ -126,23 +127,14 @@ fn clock_text<E: Studio>(this: &E) -> Div {
     div()
         .px_1()
         .text_xs()
-        .font_family(crate::style::MONO)
+        .font_family(tokens::MONO)
         .children(this.shell().time.clone())
 }
 
 /// Start, back, play, forward, loop, clock, speed; then the editor's own tools.
 pub fn transport<E: Studio>(this: &E, tools: Vec<AnyElement>, cx: &mut Context<E>) -> AnyElement {
     let clock = this.shell().clock;
-    let theme = cx.theme().clone();
-    h_flex()
-        .w_full()
-        .h(px(36.0))
-        .flex_shrink_0()
-        .px_2()
-        .gap_1()
-        .items_center()
-        .border_b_1()
-        .border_color(theme.border)
+    chrome::toolbar(cx)
         .child(tool(
             "t-start",
             IconName::SkipPrev,
@@ -210,8 +202,8 @@ pub fn choices<E: Studio>(
     let theme = cx.theme().clone();
     h_flex()
         .flex_shrink_0()
-        .p(px(2.0))
-        .gap(px(1.0))
+        .p_0p5()
+        .gap_0p5()
         .rounded(theme.radius)
         .bg(theme.secondary)
         .children(list.into_iter().enumerate().map(|(i, c)| {
@@ -236,10 +228,5 @@ pub fn choices<E: Studio>(
 
 /// A thin upright line between groups of tools.
 pub fn rule(cx: &App) -> Div {
-    div()
-        .flex_shrink_0()
-        .w(px(1.0))
-        .h(px(18.0))
-        .mx_1()
-        .bg(cx.theme().border)
+    chrome::divider(cx).mx_1()
 }

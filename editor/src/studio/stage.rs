@@ -952,9 +952,9 @@ impl<E: 'static> Render for Stage<E> {
                         .left(px(x + 11.0))
                         .top(px(y - 10.0))
                         .px_1p5()
-                        .rounded(px(4.0))
+                        .rounded(theme.radius)
                         .bg(theme.background.opacity(0.78))
-                        .text_size(px(11.0))
+                        .text_xs()
                         .text_color(color.map_or(theme.foreground, super::surface::to_hsla))
                         .child(text.clone())
                         .into_any_element(),
@@ -1099,7 +1099,7 @@ impl<E: 'static> Render for Stage<E> {
                         .absolute()
                         .left_2p5()
                         .bottom_2()
-                        .text_size(px(11.0))
+                        .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(caption),
                 )
