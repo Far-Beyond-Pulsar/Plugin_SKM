@@ -191,6 +191,55 @@ fn row(
     )
 }
 
+/// A saved game is loaded in the state it was saved in, not in the machine's
+/// first one with a transition to it.
+#[test]
+fn a_saved_animator_comes_back_in_the_state_it_was_in() {
+    let rig = rig();
+    let graph = machine_graph(&rig);
+    let hub = registered_hub();
+    let mut world = World::new();
+    let owner = world.spawn();
+    let first =
+        pulsar_world_registry::attach_value(&mut world, owner, component(&rig, &graph)).unwrap();
+    let mut state = ComponentRuntimeState::default();
+    frame(&mut world, &hub, 0.1, &mut state);
+    let go = |world: &mut World| {
+        let mut animator = world.get_mut::<AnimationComponent>(first).unwrap();
+        animator.set_animation_bool("go", true).unwrap();
+    };
+    go(&mut world);
+    for _ in 0..4 {
+        frame(&mut world, &hub, 0.1, &mut state);
+    }
+    super::saved::keep_playback(&mut world);
+    let data = serde_json::to_value(&*world.get::<AnimationComponent>(first).unwrap()).unwrap();
+    assert_eq!(data["saved_playback"]["machines"]["sm"], "Moving", "{data}");
+
+    let mut loaded = super::decode_animation_component(&data).unwrap();
+    // What the loading of the component's data leaves to the component that
+    // plays it: the graph and the clips, as for the first one.
+    let fresh = component(&rig, &graph);
+    loaded.animation_graph = fresh.animation_graph.clone();
+    let mut loaded_component = fresh;
+    loaded_component.saved_playback = loaded.saved_playback.take();
+    loaded_component.restore_playback = true;
+    let owner = world.spawn();
+    let second = pulsar_world_registry::attach_value(&mut world, owner, loaded_component).unwrap();
+    let (seen, _canonical, _subscriptions) = listen_states(&hub, second, owner, &graph.id);
+    for _ in 0..3 {
+        frame(&mut world, &hub, 0.1, &mut state);
+    }
+    let animator = world.get::<AnimationComponent>(second).unwrap();
+    let states = animator.anim.instance.as_ref().unwrap().machine_states();
+    assert_eq!(states["sm"], "Moving");
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        !seen.iter().any(|event| event.0 == "transition_started"),
+        "{seen:?}"
+    );
+}
+
 #[test]
 fn state_machine_events_reach_their_own_component_in_order_and_no_other() {
     let rig = rig();
