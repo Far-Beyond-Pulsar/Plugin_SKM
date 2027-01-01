@@ -5,7 +5,7 @@
 //! indexed reads the ids, and what a skinned mesh (a binary file) names, from
 //! the files themselves.
 
-use pulsar_content::{AssetIdReader, FileAssetId};
+use pulsar_content::{AssetIdReader, FileAssetId, ScriptNamedFiles};
 use pulsar_reflection::{
     AnimationGraphAssetKind, AnimationMontageAssetKind, AnimationSequenceAssetKind, AssetKind,
     BlendSpaceAssetKind, IkRetargeterAssetKind, IkRigAssetKind, PoseDatabaseAssetKind,
@@ -69,6 +69,17 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         IkRetargeterAssetKind,
         PoseDatabaseAssetKind,
     );
+    // The nodes that play a sequence or a Montage also take its file name
+    // (`AnimationComponent::asset_named`), so a cook must ship what it matches.
+    for extension in [
+        AnimationSequenceAssetKind::EXTENSIONS[0],
+        AnimationMontageAssetKind::EXTENSIONS[0],
+    ] {
+        p.add(ScriptNamedFiles {
+            origin: p.origin(),
+            extension,
+        });
+    }
 }
 
 #[cfg(test)]
