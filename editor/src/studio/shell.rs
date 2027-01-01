@@ -192,6 +192,8 @@ pub struct Shell<E> {
     /// Another tab or tool changed the file since this document read it.
     pub external_change: bool,
     pub share: Option<ModelShare>,
+    /// The editor this is the shell of.
+    me: WeakEntity<E>,
     pub assets: Assets,
     /// The structure dock's search box.
     pub search: Option<Entity<InputState>>,
@@ -217,8 +219,9 @@ impl<E: Studio> Shell<E> {
         self.derived_at = None;
     }
 
-    pub fn new(path: &Path, cx: &mut App) -> Self {
+    pub fn new(path: &Path, cx: &mut Context<E>) -> Self {
         Self {
+            me: cx.weak_entity(),
             root: crate::core::library::editor_project_root(path),
             focus: cx.focus_handle(),
             clock: Clock::default(),
@@ -575,6 +578,26 @@ pub fn save<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
     }
     this.after_change(window, cx);
     cx.notify();
+}
+
+/// [`save`] for a caller that waits to hear how it went. A file changed on
+/// disk by someone else is not written: the tab asks which to keep.
+pub fn save_tab<E: Studio>(this: &E, window: &mut Window, cx: &mut App) -> ui::dock::SaveTab {
+    let me = this.shell().me.clone();
+    window.spawn(cx, async move |cx| {
+        me.update_in(cx, |this, window, cx| {
+            save(this, window, cx);
+            if !this.model().is_dirty() {
+                return Ok(());
+            }
+            if this.shell().external_change {
+                return Err(ui_common::document_io::changed_on_disk());
+            }
+            let why = this.shell().status.clone();
+            Err(why.unwrap_or_else(|| "the asset was not saved".to_owned()))
+        })
+        .unwrap_or_else(|error| Err(error.to_string()))
+    })
 }
 
 fn overwrite<E: Studio>(this: &mut E, window: &mut Window, cx: &mut Context<E>) {
@@ -1293,6 +1316,16 @@ macro_rules! studio_panel {
                 $crate::studio::model::EditorModel::is_dirty($crate::studio::shell::Studio::model(
                     self,
                 ))
+            }
+            fn can_save_tab(&self, _cx: &gpui::App) -> bool {
+                $crate::studio::shell::Studio::unloaded(self).is_none()
+            }
+            fn save_tab(
+                &mut self,
+                window: &mut gpui::Window,
+                cx: &mut gpui::App,
+            ) -> ui::dock::SaveTab {
+                $crate::studio::shell::save_tab(self, window, cx)
             }
             fn panel_file_path(&self, _cx: &gpui::App) -> Option<std::path::PathBuf> {
                 Some(
