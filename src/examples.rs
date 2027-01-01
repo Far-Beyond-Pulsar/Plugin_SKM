@@ -149,6 +149,22 @@ mod tests {
         assert!(checked >= 18, "only {checked} examples");
     }
 
+    /// The example characters stand on their origin, so one with its feet
+    /// at its origin has its soles on the floor, not in it.
+    #[test]
+    fn no_example_mesh_reaches_below_its_origin() {
+        for file in FILES.iter().filter(|f| f.path.ends_with(".skmesh")) {
+            let mesh = skeletal_assets::skmesh::SkeletalMeshAsset::decode(file.bytes).unwrap();
+            let lowest = mesh
+                .lods
+                .iter()
+                .flat_map(|lod| &lod.vertices)
+                .map(|v| v.position[1])
+                .fold(f32::INFINITY, f32::min);
+            assert!(lowest > -0.001, "{}: {lowest}", file.path);
+        }
+    }
+
     #[test]
     fn the_readme_is_there() {
         assert!(FILES.iter().any(|f| f.path == "examples/README.md"));
