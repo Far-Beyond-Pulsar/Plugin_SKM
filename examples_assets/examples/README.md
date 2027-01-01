@@ -72,9 +72,12 @@ move well.
   and then packed vertices and indices. Open it in the Skeletal Mesh editor.
 * **A `.skelanim` folder** (the old format) is not provided: new files are
   made as a skeleton plus sequences.
-* **The ids are fixed**, so copying a file does not make a new asset: two
-  files with one id make a reference ambiguous. Give a copy you will edit its
-  own `id` (a new UUID) first, or let the editor's duplicate command do it.
+* **The ids are fixed**, so copying a file does not make a new asset. A copy
+  in your project keeps the id and stands in for the read-only file here:
+  everything that names the asset gets your copy, and deleting it gives the id
+  back. Two files of your own with one id make a reference ambiguous, so a
+  second copy needs its own `id` (a new UUID), or use the editor's duplicate
+  command.
 * The Physics plugin's example ragdoll (`skeletal_physics/humanoid_ragdoll.physasset`
   in its examples) fits this skeleton. It names no mesh, so nobody turns into
   a ragdoll by itself: in your copy of it, set `skeletal_mesh` to
