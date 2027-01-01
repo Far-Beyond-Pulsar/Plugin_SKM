@@ -35,6 +35,8 @@ pub const FORMAT_VERSION: u32 = 1;
 /// from older readers which would otherwise silently play these as linear keys.
 /// Version 6 has the keys of a recording as one string ([`crate::packed`]).
 pub const ANIMSEQ_FORMAT_VERSION: u32 = 6;
+/// The longest clip read, one hour.
+const MAX_CLIP_SECONDS: f32 = 3600.0;
 
 fn current_version() -> u32 {
     FORMAT_VERSION
@@ -222,6 +224,13 @@ impl AnimSeqAsset {
             return Err("Animation sequence format is newer than this editor supports".into());
         }
         let mut asset: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        // What is sampled from a clip grows with its length, so a length no
+        // animation has is refused. NaN is refused by the comparison.
+        if !(asset.clip.duration <= MAX_CLIP_SECONDS) {
+            return Err(format!(
+                "Animation sequence is longer than {MAX_CLIP_SECONDS} seconds"
+            ));
+        }
         asset.clip.validate_keys()?;
         asset.features.validate(asset.clip.duration)?;
         asset
@@ -340,6 +349,14 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&seq.to_text()).unwrap();
         assert!(value.get("bones").is_none());
         assert!(value["skeleton"].is_string());
+    }
+
+    #[test]
+    fn a_clip_of_a_length_no_animation_has_is_refused() {
+        let mut clip = sample::run_animation(&sample::humanoid_skeleton());
+        clip.duration = 1e30;
+        let text = AnimSeqAsset::new(None, clip).to_text();
+        assert!(AnimSeqAsset::parse(&text).is_err());
     }
 
     #[test]
