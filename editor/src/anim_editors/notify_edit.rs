@@ -549,12 +549,7 @@ mod tests {
             "defaults filled in"
         );
         // the free-form field is now undeclared and the required one missing
-        let codes: Vec<_> = v
-            .diagnostics(2.0)
-            .iter()
-            .map(|d| d.message.clone())
-            .collect();
-        assert_eq!(codes.len(), 1);
+        assert_eq!(v.diagnostics(2.0).len(), 1);
         assert!(
             v.set_field(&n, "loud", NotifyValue::Bool(false)).is_err(),
             "undeclared names are refused"

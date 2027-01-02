@@ -834,15 +834,13 @@ impl GraphEditor {
     fn preview_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let ui = Ui::new(self, cx);
-        let params: Vec<_> = self
+        let params = self
             .model
             .asset()
             .parameters
             .iter()
-            .map(|p| (p.name.clone(), p.ty))
-            .collect();
+            .map(|p| (p.name.clone(), p.ty));
         let rows: Vec<AnyElement> = params
-            .into_iter()
             .map(|(name, ty)| {
                 let (key, set) = (format!("live-{name}"), name.clone());
                 let value = self.value(&name);
