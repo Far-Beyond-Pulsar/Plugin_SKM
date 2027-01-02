@@ -23,7 +23,6 @@ skeletal_assets = { workspace = true }
 engine_class_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }
-pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_events = { workspace = true }
 # Whether this game decides what happens: a client follows the server's Montages.
