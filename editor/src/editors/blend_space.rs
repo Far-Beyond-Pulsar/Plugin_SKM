@@ -684,6 +684,7 @@ impl BlendSpaceEditor {
         let weights = self.weights();
         let theme = cx.theme().clone();
         let picked = self.model.selected_sample().map(|s| s.id.clone());
+        #[expect(clippy::needless_collect, reason = "a row needs `self` mutably")]
         let samples: Vec<_> = self
             .model
             .asset()
@@ -1036,6 +1037,7 @@ impl BlendSpaceEditor {
     }
 
     fn space_properties(&mut self, ui: &Ui<Self>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        #[expect(clippy::needless_collect, reason = "a row needs `self` mutably")]
         let clips: Vec<(String, Option<String>, f32)> = self
             .model
             .asset()

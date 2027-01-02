@@ -312,17 +312,14 @@ impl GraphEditor {
             move |e: &mut Self, _| {
                 let params = e.model.asset().parameters.iter();
                 let params = params.filter(|p| p.ty != ParamType::Vector);
-                let mut all: Vec<(RuleSource, Option<Hsla>)> = params
-                    .map(|p| (RuleSource::Parameter(p.name.clone()), Some(pin_color(p.ty))))
-                    .collect();
-                for source in [
+                let own =
+                    params.map(|p| (RuleSource::Parameter(p.name.clone()), Some(pin_color(p.ty))));
+                let timing = [
                     RuleSource::Finished,
                     RuleSource::TimeLeft,
                     RuleSource::StateTime,
-                ] {
-                    all.push((source, None));
-                }
-                all.into_iter()
+                ];
+                own.chain(timing.map(|source| (source, None)))
                     .map(|(source, color)| {
                         let (id, on) = (id.clone(), now.as_ref() == Some(&source));
                         let label = name(&source);
