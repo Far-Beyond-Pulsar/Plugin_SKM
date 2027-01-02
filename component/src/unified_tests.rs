@@ -10,6 +10,8 @@
 //! checks the events each component raised (state machine, Montage, authored
 //! payload), and compares the pose physics reads with the palette the GPU skins with.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::phase3_tests::*;
 use super::*;
 use pulsar_events::gamma::DynValue;
@@ -341,7 +343,6 @@ fn bone(
         .unwrap()
         .pose()
         .bones[i]
-        .clone()
 }
 
 #[test]

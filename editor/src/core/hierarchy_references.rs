@@ -1,5 +1,7 @@
 //! fail closed before destructive edits; dependent files are never rewritten here.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

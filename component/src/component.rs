@@ -2093,7 +2093,7 @@ mod animation_runtime_tests {
         let instance = pulsar_world_registry::attach_value(&mut world, owner, c).unwrap();
         keep_playback(&mut world);
         let data =
-            serde_json::to_value(&*world.get::<AnimationComponent>(instance).unwrap()).unwrap();
+            serde_json::to_value(world.get::<AnimationComponent>(instance).unwrap()).unwrap();
 
         let mut loaded = decode_animation_component(&data).unwrap();
         ready(&mut loaded);

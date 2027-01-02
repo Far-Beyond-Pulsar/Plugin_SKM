@@ -12,6 +12,8 @@
 //! Reads and writes go through `engine_fs::virtual_fs` so they work on remote
 //! projects too.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::path::Path;
 
 use serde::de::DeserializeOwned;

@@ -10,6 +10,8 @@
 //! `double <x> <y>`, `drag <x0> <y0> <x1> <y1>`, `wheel <x> <y> <dy> [ctrl]`,
 //! `key <keystroke>`, `quit`.
 
+#![expect(clippy::disallowed_methods)]
+
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -173,7 +175,7 @@ async fn run(window: WindowHandle<ui::Root>, cx: &mut AsyncApp, script: String) 
                 }
             }
             Some("quit") => {
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             }
             _ => {}
         }

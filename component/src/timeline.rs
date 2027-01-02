@@ -11,6 +11,8 @@
 //! time, raising every notify it passes; a scrub, a bake or a jump moves
 //! there without raising any.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

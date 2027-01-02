@@ -1,6 +1,8 @@
 //! Which project a file belongs to, and the project's files by extension.
 //! What the files hold and refer to is [`super::asset_index`]'s.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::path::{Component, Path, PathBuf};
 
 /// Directories never scanned.

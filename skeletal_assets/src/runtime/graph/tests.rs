@@ -918,8 +918,7 @@ fn re_entry_restarts_a_state_while_the_old_instance_fades() {
 #[test]
 fn state_complete_drives_a_transition_and_nested_machines_run_inside_a_state() {
     let mut f = Fixture::new();
-    let mut once_props = Vec::new();
-    once_props.push(("looping", js("once")));
+    let once_props = vec![("looping", js("once"))];
     let a_id = f.slide("a", 1.0, 0.0, 1.0);
     let b2 = f.slide("b", 100.0, 50.0, 50.0);
     // outer machine: First (plays a, one second, once) -> Second when complete

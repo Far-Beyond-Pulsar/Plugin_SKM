@@ -6,6 +6,8 @@
 //! skinned positions computed independently from the source (the glTF skinning
 //! formula applied to its accessors) to compare against.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::path::{Path, PathBuf};
 
 use crate::core::assets::{load_animseq_asset, load_skeleton_asset};

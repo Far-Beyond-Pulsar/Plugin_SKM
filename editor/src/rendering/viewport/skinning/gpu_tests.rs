@@ -1,3 +1,5 @@
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::tests::{fixture, world};
 use super::*;
 use crate::core::skinning::skin_vertex;

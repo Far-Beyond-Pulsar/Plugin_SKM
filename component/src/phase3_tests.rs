@@ -2,6 +2,8 @@
 //! lifecycle events, root motion applied to the owner, bone-level physics
 //! ownership, teardown and hot reload. Headless: no GPU, no project on disk.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::*;
 use pulsar_events::{
     EventCategory, EventHub, FlushPoint, entity_channel,

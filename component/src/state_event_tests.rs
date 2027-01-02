@@ -213,7 +213,7 @@ fn a_saved_animator_comes_back_in_the_state_it_was_in() {
         frame(&mut world, &hub, 0.1, &mut state);
     }
     super::saved::keep_playback(&mut world);
-    let data = serde_json::to_value(&*world.get::<AnimationComponent>(first).unwrap()).unwrap();
+    let data = serde_json::to_value(world.get::<AnimationComponent>(first).unwrap()).unwrap();
     assert_eq!(data["saved_playback"]["machines"]["sm"], "Moving", "{data}");
 
     let mut loaded = super::decode_animation_component(&data).unwrap();
