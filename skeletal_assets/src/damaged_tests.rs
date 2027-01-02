@@ -1,11 +1,12 @@
 //! Damaged copies of every JSON asset of the crate: each is read or refused,
 //! never a panic. The `.skmesh` file is tested beside its codec.
 
+use pulsar_reflection::AssetRef;
+
 use crate::anim_graph::AnimationGraphAsset;
 use crate::animation::{AnimationClip, BoneTrack, Keyframe};
 use crate::assets::{AnimSeqAsset, SkeletonAsset};
 use crate::blend_space::{BlendSample, BlendSpaceAsset};
-use crate::ids::AssetRef;
 use crate::ik_retarget::IkRetargetAsset;
 use crate::ik_rig::IkRigAsset;
 use crate::math::Transform;
