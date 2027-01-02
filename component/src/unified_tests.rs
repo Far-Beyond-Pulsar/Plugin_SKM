@@ -552,7 +552,7 @@ fn the_whole_character_flow_runs_over_one_project_on_disk() {
     let handle = world
         .get_mut::<AnimationComponent>(a)
         .unwrap()
-        .play_compiled_montage(montage.clone(), 1.0, None)
+        .play_compiled_montage(montage, 1.0, None)
         .unwrap();
     for _ in 0..2 {
         frame(&mut world, &hub, 0.25, &mut state);
@@ -645,7 +645,7 @@ fn the_whole_character_flow_runs_over_one_project_on_disk() {
         world
             .get_mut::<AnimationComponent>(a)
             .unwrap()
-            .apply_physics_pose(rig_pose.clone())
+            .apply_physics_pose(rig_pose)
     );
     for _ in 0..2 {
         frame(&mut world, &hub, 0.25, &mut state);

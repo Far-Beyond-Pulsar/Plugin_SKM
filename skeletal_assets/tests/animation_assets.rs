@@ -195,7 +195,7 @@ fn blend_space_rules_are_enforced_on_read_and_write() {
         assert!(e.validate_structure().is_err());
     }
     // per-sample sync and edge settings survive
-    let mut s = a.clone();
+    let mut s = a;
     s.samples[0].sync_group = Some("Gait".into());
     s.samples[0].phase_offset = 0.25;
     s.sync.mode = SyncMode::Markers;
@@ -461,7 +461,7 @@ fn animseq_keeps_old_versions_unchanged_and_bumps_to_v4_for_states_and_schemas()
         3
     );
 
-    let mut with_state = v3.clone();
+    let mut with_state = v3;
     with_state
         .features
         .notify_states
@@ -1333,7 +1333,7 @@ fn ik_rig_round_trips_and_validates_chains_against_its_skeleton() {
     let mut bad = r.clone();
     bad.goals[0].bone = "tail".into();
     assert!(has(&bad.diagnostics(&skeleton()), "ikrig.unknown_bone"));
-    let mut bad = r.clone();
+    let mut bad = r;
     bad.solvers.push(IkSolver {
         id: "s2".into(),
         name: "Again".into(),
@@ -1481,7 +1481,7 @@ fn retarget_profile_round_trips_and_reports_unmapped_ambiguous_and_missing_bones
         root_translation: [0.0; 3],
     };
     assert!(pose.to_text().is_err(), "non-unit quaternion");
-    let mut empty = p.clone();
+    let mut empty = p;
     empty.bone_map.clear();
     assert!(has(
         &empty.diagnostics(&skeleton(), &skeleton(), None),
@@ -1586,9 +1586,9 @@ fn ik_retargeter_reports_per_chain_status() {
         &unmapped.diagnostics(&source, &target),
         "ikretarget.unmapped_chain"
     ));
-    let same = IkRetargetAsset::new("Same", source.id.clone(), source.id.clone());
+    let same = IkRetargetAsset::new("Same", source.id.clone(), source.id);
     assert!(same.to_text().is_err());
-    let mut twice = r.clone();
+    let mut twice = r;
     twice.chains.push(ChainRetarget {
         id: "r-leg2".into(),
         ..twice.chains[0].clone()
@@ -1723,7 +1723,7 @@ fn pose_db_keeps_authored_settings_and_keys_derived_data_by_content() {
         ),
         IndexState::Corrupt
     );
-    let mut truncated = bytes.clone();
+    let mut truncated = bytes;
     truncated.pop();
     assert_eq!(check_index(&truncated, &k1), IndexState::Corrupt);
     let path =
@@ -1795,7 +1795,7 @@ fn pose_db_rejects_bad_schemas_and_reports_missing_bones_and_sources() {
     let mut zero = db.clone();
     zero.channels.iter_mut().for_each(|c| c.weight = 0.0);
     assert!(has(&zero.diagnostics(&skeleton()), "posedb.zero_weights"));
-    let mut dup = db.clone();
+    let mut dup = db;
     dup.sources.push(PoseDbSource {
         id: "again".into(),
         ..dup.sources[0].clone()
@@ -1918,7 +1918,7 @@ fn extractors_list_typed_edges_for_every_kind() {
     let r = rig(SKEL_A);
     let e = dependencies::extract("ik_rig", r.to_text().unwrap().as_bytes()).unwrap();
     assert_eq!(e.edges.len(), 1);
-    let rt = IkRetargetAsset::new("x", r.id.clone(), rig(SKEL_B).id);
+    let rt = IkRetargetAsset::new("x", r.id, rig(SKEL_B).id);
     let e = dependencies::extract("ik_retarget", rt.to_text().unwrap().as_bytes()).unwrap();
     assert_eq!((e.edges.len(), e.primary_skeleton), (2, None));
     let e =
@@ -2136,7 +2136,7 @@ fn closure_checks_graphs_montages_and_retarget_edges() {
         rig_b_wrong.to_text().unwrap(),
     );
     bad.source_rig = Some(rig_a.id.clone());
-    bad.target_rig = Some(rig_b_wrong.id.clone());
+    bad.target_rig = Some(rig_b_wrong.id);
     bad.bone_map.clear();
     bad.chain_map.clear();
     p.put(
@@ -2160,7 +2160,7 @@ fn closure_checks_graphs_montages_and_retarget_edges() {
         rig_b.id.as_str().to_string().as_str(),
         rig_b.to_text().unwrap(),
     );
-    let rt = IkRetargetAsset::new("x", rig_a.id.clone(), rig_b.id.clone());
+    let rt = IkRetargetAsset::new("x", rig_a.id, rig_b.id);
     p.put(
         "ik_retarget",
         rt.id.as_str().to_string().as_str(),

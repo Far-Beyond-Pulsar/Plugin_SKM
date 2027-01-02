@@ -251,7 +251,7 @@ pub fn of_kind<E: Studio>(this: &E, kind: &'static str) -> Vec<(String, String)>
     refs::picker_entries(&index, kind, skeleton.as_deref())
         .into_iter()
         .filter(|e| !matches!(e.compat, Compat::Incompatible { .. }))
-        .map(|e| (e.candidate.id.clone(), e.candidate.name.clone()))
+        .map(|e| (e.candidate.id.clone(), e.candidate.name))
         .collect()
 }
 

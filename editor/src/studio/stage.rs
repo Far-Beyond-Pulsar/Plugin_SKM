@@ -965,7 +965,7 @@ impl<E: 'static> Render for Stage<E> {
         let options = self.options;
         let me = cx.entity();
         let driver = {
-            let (pre, paint) = (me.clone(), me.clone());
+            let (pre, paint) = (me.clone(), me);
             canvas(
                 move |bounds, window, cx| {
                     let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);

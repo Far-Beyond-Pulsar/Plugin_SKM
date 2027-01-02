@@ -1702,7 +1702,7 @@ impl PoseSearchEditor {
         vec![
             ui.heading(
                 IconName::Database,
-                a.name.clone(),
+                a.name,
                 t!("SkeletalEditor.PoseSearch.PoseDatabase").to_string(),
                 Vec::new(),
                 cx,

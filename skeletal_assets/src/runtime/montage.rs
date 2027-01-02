@@ -1064,9 +1064,7 @@ pub(crate) mod tests {
         asset.name = name.into();
         let seq: AssetRef<pulsar_reflection::AnimationSequenceAssetKind> = AssetRef::new();
         let mut track = SlotTrack::new(slot, "DefaultGroup");
-        track
-            .segments
-            .push(MontageSegment::new(Some(seq.clone()), 0.0));
+        track.segments.push(MontageSegment::new(Some(seq), 0.0));
         if let Some(b) = mask_from {
             track.mask = Some(crate::bone_mask::BoneMaskSpec {
                 branches: vec![crate::bone_mask::MaskBranch {
@@ -1229,10 +1227,7 @@ pub(crate) mod tests {
         let other = with(&base, |m| m.group = "Other".into());
         set.play(other, 1.0, None).unwrap();
         assert!(set.get(h).is_some());
-        assert_eq!(
-            set.play(base.clone(), 0.0, None),
-            Err(PlayRefused::InvalidRate)
-        );
+        assert_eq!(set.play(base, 0.0, None), Err(PlayRefused::InvalidRate));
     }
 
     #[test]

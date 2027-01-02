@@ -285,7 +285,7 @@ pub fn track<E: Studio>(cx: &mut Context<E>) -> impl IntoElement {
                     cx.notify();
                 });
             });
-            let ups = me.clone();
+            let ups = me;
             window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;

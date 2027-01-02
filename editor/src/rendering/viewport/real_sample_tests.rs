@@ -40,7 +40,7 @@ fn render_real_sample() {
     let skeleton_asset = load_skeleton_asset(&files(&dir, "skeleton")[0]).unwrap();
     let skeleton = skeleton_asset.skeleton();
     let mesh = load_skmesh_asset(&files(&dir, "skmesh")[0]).unwrap();
-    assert_eq!(mesh.skeleton, Some(skeleton_asset.id.clone()));
+    assert_eq!(mesh.skeleton, Some(skeleton_asset.id));
     let sequences: Vec<_> = files(&dir, "animseq")
         .iter()
         .map(|p| load_animseq_asset(p).unwrap())

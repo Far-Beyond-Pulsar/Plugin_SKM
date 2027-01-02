@@ -146,7 +146,7 @@ impl<A: AnimAsset> AnimDocument<A> {
         let bytes = if is_new {
             default_text.as_bytes().to_vec()
         } else {
-            existing.clone().unwrap_or_default()
+            existing.unwrap_or_default()
         };
         let text = String::from_utf8(bytes.clone()).map_err(|_| {
             t!(

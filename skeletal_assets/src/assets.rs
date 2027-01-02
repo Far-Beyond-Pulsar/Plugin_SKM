@@ -398,7 +398,7 @@ mod tests {
         );
 
         let mesh = SkeletalMeshId::new();
-        let with = AnimSeqAsset::new(None, seq.clip.clone()).with_preview_mesh(Some(mesh.clone()));
+        let with = AnimSeqAsset::new(None, seq.clip).with_preview_mesh(Some(mesh.clone()));
         assert_eq!(
             AnimSeqAsset::parse(&with.to_text()).unwrap().preview_mesh,
             Some(mesh.clone())
