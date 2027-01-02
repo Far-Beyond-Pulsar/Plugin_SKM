@@ -2662,6 +2662,7 @@ mod tests {
         let instance = pulsar_world_registry::attach_value(&mut world, owner, p).unwrap();
         let mut state = ComponentRuntimeState::default();
         frame(&mut world, &hub, 0.5, &mut state);
+        // SAFETY: a fresh `export_raw` of this process's own hub.
         let foreign = unsafe { ForeignBus::from_raw(hub.export_raw()) }.unwrap();
         foreign.register_descriptor(&descriptor).unwrap();
         let received = Arc::new(Mutex::new(Vec::new()));
