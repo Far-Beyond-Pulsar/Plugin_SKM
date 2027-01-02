@@ -6,6 +6,8 @@
 //! imported, resolves ids for the validators, and lists picker candidates and
 //! "Used By" referrers. Nothing here is written into an asset file.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};

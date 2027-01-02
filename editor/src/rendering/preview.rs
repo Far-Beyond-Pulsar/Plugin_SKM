@@ -5,6 +5,8 @@
 //! when no GPU adapter is available. Set `SKM_PREVIEW_DIR` to also write each
 //! render out as a PNG.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::path::PathBuf;
 
 pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;

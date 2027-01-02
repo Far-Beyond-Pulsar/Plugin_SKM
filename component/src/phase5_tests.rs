@@ -146,7 +146,6 @@ fn bone(
         .unwrap()
         .pose()
         .bones[i]
-        .clone()
 }
 
 #[test]

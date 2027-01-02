@@ -5,6 +5,8 @@
 //! to it, and the sequence refers to the new skeleton by id. Bone ids are kept
 //! as they were, so every track still lands on its bone.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::path::{Path, PathBuf};
 
 use super::animation::AnimationClip;

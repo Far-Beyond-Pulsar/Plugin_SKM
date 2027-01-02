@@ -1,5 +1,7 @@
 //! runtime crossings belong to the live player, not its sampled pose.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::{
     collections::{HashMap, VecDeque},
     ops::{ControlFlow, Range},

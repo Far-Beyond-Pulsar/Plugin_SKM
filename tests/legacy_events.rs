@@ -2,6 +2,8 @@
 //! `animation` key, which no property reflects. Its notifies are still offered
 //! to scripts (Pulsar-Native#2019).
 
+#![expect(clippy::disallowed_methods)]
+
 mod common;
 
 // The plugin as a game links it: its root, with every registration.

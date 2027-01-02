@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn every_asset_has_a_file_type_and_an_editor_and_only_imports_and_legacy_cannot_be_created() {
-        let plugin = SkeletalAnimationPlugin::default();
+        let plugin = SkeletalAnimationPlugin;
         let file_types = plugin.file_types();
         let editors = plugin.editors();
 
@@ -437,7 +437,7 @@ mod tests {
     fn every_high_level_asset_is_registered_end_to_end_with_a_valid_default() {
         use crate::anim_editors::kinds::AnimationAssetEditorKind as K;
         use pulsar_reflection::AssetKind;
-        let plugin = SkeletalAnimationPlugin::default();
+        let plugin = SkeletalAnimationPlugin;
         let file_types = plugin.file_types();
         let editors = plugin.editors();
         let mut extensions = std::collections::HashSet::new();

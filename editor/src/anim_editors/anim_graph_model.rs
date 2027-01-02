@@ -1596,7 +1596,7 @@ mod tests {
             .any(|d| d.type_id == "anim.sequence_player"));
         assert!(m.palette().iter().all(|d| d.type_id != "sm.state"));
         m.delete_node(&seq).unwrap();
-        assert!(m.graph().nodes.get(&seq).is_none());
+        assert!(!m.graph().nodes.contains_key(&seq));
     }
 
     #[test]

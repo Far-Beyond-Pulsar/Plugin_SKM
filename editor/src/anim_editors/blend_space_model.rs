@@ -643,7 +643,7 @@ mod tests {
         assert!(m.set_sample_phase(&a, 0.25).is_ok());
         assert!(m.set_sample_loop(&a, SampleLoop::Loop));
         assert!(
-            m.set_sample_sync_group(&a, Some("  ".into())) == false,
+            !m.set_sample_sync_group(&a, Some("  ".into())),
             "blank group is no group"
         );
         assert!(m.set_sample_sync_group(&a, Some("walk".into())));
