@@ -505,7 +505,7 @@ fn montage_commands_interrupt_jump_and_pause_with_one_event_each() {
     let graph = slot_graph(&rig);
     let asset = montage_asset(&rig, skeletal_assets::montage::MontageRootMotion::Graph);
     let first_montage = compile_montage_asset(&rig, &asset);
-    let mut other = asset.clone();
+    let mut other = asset;
     other.id = AssetRef::new();
     let second_montage = compile_montage_asset(&rig, &other);
     let hub = registered_hub();
@@ -528,7 +528,7 @@ fn montage_commands_interrupt_jump_and_pause_with_one_event_each() {
     let second = world
         .get_mut::<AnimationComponent>(instance)
         .unwrap()
-        .play_compiled_montage(second_montage.clone(), 1.0, None)
+        .play_compiled_montage(second_montage, 1.0, None)
         .unwrap();
     frame(&mut world, &hub, 0.1, &mut state);
     {
@@ -597,7 +597,7 @@ fn two_components_sharing_assets_keep_independent_events_clocks_and_filters() {
     let b = pulsar_world_registry::attach_value(&mut world, ob, component(&rig, &graph)).unwrap();
     let ms = montage_notify_state_descriptor(&montage.id, &montage.notify_states[0]);
     let (sink_a, _sa) = listen(&hub, a, oa, &[ms.clone()]);
-    let (sink_b, _sb) = listen(&hub, b, ob, &[ms.clone()]);
+    let (sink_b, _sb) = listen(&hub, b, ob, &[ms]);
     let mut state = ComponentRuntimeState::default();
     frame(&mut world, &hub, 0.05, &mut state);
     let ha = world
@@ -608,7 +608,7 @@ fn two_components_sharing_assets_keep_independent_events_clocks_and_filters() {
     let hb = world
         .get_mut::<AnimationComponent>(b)
         .unwrap()
-        .play_compiled_montage(montage.clone(), 2.0, None)
+        .play_compiled_montage(montage, 2.0, None)
         .unwrap();
     for _ in 0..6 {
         frame(&mut world, &hub, 0.1, &mut state);
@@ -1004,7 +1004,7 @@ fn whole_skeleton_physics_ownership_blends_the_drawn_pose_and_never_stops_the_an
         !c.apply_physics_pose(physics[..2].to_vec()),
         "a pose of the wrong length is refused"
     );
-    assert!(c.apply_physics_pose(physics.clone()));
+    assert!(c.apply_physics_pose(physics));
     assert_eq!(c.physics_blend_weight(), 1.0);
     assert!(
         (palette_x(&c, 1) - 11.0).abs() < 1e-4,

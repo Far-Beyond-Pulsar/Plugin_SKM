@@ -639,7 +639,7 @@ fn extended_notify_schema_versions_round_trips_and_rejects_invalid_saves() {
             .features,
         asset.features
     );
-    let mut future = value.clone();
+    let mut future = value;
     future["version"] = (skeletal_assets::assets::ANIMSEQ_FORMAT_VERSION + 1).into();
     assert!(AnimSeqAsset::parse(&future.to_string()).is_err());
     let old = r#"{"version":2,"duration":1.0,"fps":30.0,"tracks":[],"name":"old","notifies":[{"id":"old","name":"Old","time":0.5}]}"#;

@@ -258,7 +258,7 @@ fn gpu_preview_instances_keep_independent_palettes_and_recreate_on_a_new_device(
         assert_eq!(stats.palette_uploads, 1);
         assert_eq!(stats.lod_uploads, 1);
     }
-    let selected = SkinFrame::new(mesh.clone(), 0, &world(0.0), Some("bone1"), [1.0; 4]).unwrap();
+    let selected = SkinFrame::new(mesh, 0, &world(0.0), Some("bone1"), [1.0; 4]).unwrap();
     let before = first
         .pipelines
         .as_ref()

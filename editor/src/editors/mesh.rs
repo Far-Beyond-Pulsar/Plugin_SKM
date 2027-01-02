@@ -384,7 +384,7 @@ impl MeshEditor {
                     ("slot-popover", i),
                     Corner::BottomRight,
                     button,
-                    label.to_string(),
+                    label,
                 );
                 let mut controls = vec![control.into_any_element()];
                 if path.is_some() {

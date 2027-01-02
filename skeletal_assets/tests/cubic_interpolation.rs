@@ -72,7 +72,7 @@ fn assert_same(track: &BoneTrack, time: f32) {
     let rt = runtime(track, time);
     let q = BoneTransform::from_asset(&Transform {
         scale: Vec3::ONE,
-        ..editor.clone()
+        ..editor
     })
     .rotation;
     assert!(
@@ -349,7 +349,7 @@ fn legacy_linear_reflections_keep_the_existing_runtime_convention() {
     let sampled = runtime(&t, 1.0);
     assert!(sampled.rotation.dot(expected.rotation).abs() > 1.0 - 1e-6);
     assert!(sampled.scale.distance(expected.scale) < 1e-6);
-    let mut collapsed = t.clone();
+    let mut collapsed = t;
     collapsed.keyframes[0].transform.scale.x = 0.0;
     let value = runtime(&collapsed, 0.0);
     assert!(value.is_finite());

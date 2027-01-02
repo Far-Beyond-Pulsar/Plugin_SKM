@@ -536,7 +536,7 @@ mod tests {
         // axis 0..1, 4 divisions
         let a = m.add_sample(0.31, 0.0, seq());
         assert_eq!(m.asset().samples[0].x, 0.25, "snapped to the grid");
-        assert_eq!(m.selection, AnimSelection::BlendSample { id: a.clone() });
+        assert_eq!(m.selection, AnimSelection::BlendSample { id: a });
         let b = m.add_sample(0.26, 0.0, seq());
         assert_ne!(
             m.asset().samples.iter().find(|s| s.id == b).unwrap().x,

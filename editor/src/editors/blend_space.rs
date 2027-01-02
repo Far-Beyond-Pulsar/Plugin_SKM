@@ -885,7 +885,7 @@ impl BlendSpaceEditor {
         rows.push(ui.row(&t!("SkeletalEditor.BlendSpace.Loop"), vec![looping], cx));
         if a.sync.mode == SyncMode::Markers {
             let id = s.id.clone();
-            let group = s.sync_group.clone().unwrap_or_default();
+            let group = s.sync_group.unwrap_or_default();
             let group = ui.text(
                 "sample-group",
                 &group,

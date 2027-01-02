@@ -1966,7 +1966,7 @@ fn compile_failures_name_the_node_and_a_repair_and_no_graph_is_produced() {
         .unwrap()
         .properties
         .insert("graph".into(), js(&id));
-    f.src.graphs.insert(id.clone(), Arc::new(selfish.clone()));
+    f.src.graphs.insert(id, Arc::new(selfish.clone()));
     assert!(f
         .try_compile(&selfish)
         .diagnostics
@@ -2068,7 +2068,7 @@ fn two_components_share_compiled_data_and_keep_independent_state() {
     let mut one = AnimInstance::new(f.skel.clone());
     let mut two = AnimInstance::new(f.skel.clone());
     one.set_graph(graph.clone()).unwrap();
-    two.set_graph(graph.clone()).unwrap();
+    two.set_graph(graph).unwrap();
     assert!(
         Arc::ptr_eq(one.graph().unwrap(), two.graph().unwrap()),
         "one compiled graph for both"

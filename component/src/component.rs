@@ -2062,7 +2062,7 @@ mod animation_runtime_tests {
             serde_json::to_value(&loaded).unwrap()["saved_playback"],
             data["saved_playback"]
         );
-        loaded.loaded_skeleton = Some(rig.skeleton.clone());
+        loaded.loaded_skeleton = Some(rig.skeleton);
         loaded.loaded_graph = Some(graph);
         loaded.animation_phase_step(0.1);
         assert_eq!(
@@ -2192,7 +2192,7 @@ mod animation_runtime_tests {
         c.bound_animation_id = id;
         let at = c.pending_seek.take().unwrap();
         c.seek_animation(at).unwrap();
-        c.loaded_skeleton = Some(rig.skeleton.clone());
+        c.loaded_skeleton = Some(rig.skeleton);
         c.refresh_pose();
         let x = |c: &AnimationComponent| c.animation().unwrap().pose().bones[1].translation.x;
         assert!((x(&c) - 1.0).abs() < 1e-5, "{} != 1", x(&c));
@@ -2223,7 +2223,7 @@ mod animation_runtime_tests {
         let instance = pulsar_world_registry::attach_value(&mut world, owner, c).unwrap();
         for result in [
             AnimationComponent::anim_play_sequence(&mut world, instance, walk_id.clone(), true),
-            AnimationComponent::anim_scrub_sequence(&mut world, instance, walk_id.clone(), 0.5),
+            AnimationComponent::anim_scrub_sequence(&mut world, instance, walk_id, 0.5),
             AnimationComponent::anim_set_sequence_time(&mut world, instance, 0.5),
         ] {
             assert!(result.unwrap_err().contains("graph"));

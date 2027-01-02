@@ -353,7 +353,7 @@ fn a_hot_reloaded_montage_ends_its_states_as_reload_and_the_new_asset_takes_over
     let reloaded = Arc::new(reloaded);
     let line = crate::runtime::anim_instance::TimelineSpan {
         handle: crate::runtime::montage::MontageHandle(0),
-        montage: reloaded.clone(),
+        montage: reloaded,
         from: 0.8,
         to: 0.9,
         weight: 1.0,

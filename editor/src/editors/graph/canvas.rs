@@ -330,7 +330,7 @@ mod tests {
             a.main.nodes["player"].properties
         );
         // the result is a valid asset graph
-        let mut b = a.clone();
+        let mut b = a;
         b.main = back;
         b.to_text().expect("still serialises");
     }

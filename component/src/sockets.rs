@@ -179,7 +179,7 @@ pub(crate) fn attach(
     if above.take(64).any(|at| at == object) {
         return Err("an object cannot hold itself or what it is part of".into());
     }
-    ensure_can_move(world, object).map_err(|e| e.to_string())?;
+    ensure_can_move(world, object)?;
     let animators = attachments::instances(world, holder);
     let mut loaded = animators
         .iter()

@@ -172,7 +172,7 @@ mod tests {
         );
 
         let any = filter(
-            all.clone(),
+            all,
             &PickerFilter {
                 skeleton: None,
                 ..want

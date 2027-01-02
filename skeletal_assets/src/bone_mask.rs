@@ -287,7 +287,7 @@ mod tests {
             spec: BoneMaskSpec::default(),
         };
         assert!(validate_library(&[ok.clone()], &chain()).is_ok());
-        assert!(validate_library(&[ok.clone(), ok.clone()], &chain()).is_err());
+        assert!(validate_library(&[ok.clone(), ok], &chain()).is_err());
         assert!(validate_library(
             &[NamedBoneMask {
                 name: "B".into(),

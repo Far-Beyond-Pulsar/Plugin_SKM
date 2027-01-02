@@ -256,7 +256,7 @@ fn the_character_flow_runs_end_to_end_on_the_real_component_runtime() {
     let handle = world
         .get_mut::<AnimationComponent>(a)
         .unwrap()
-        .play_compiled_montage(montage.clone(), 1.0, None)
+        .play_compiled_montage(montage, 1.0, None)
         .unwrap();
     for _ in 0..2 {
         frame(&mut world, &hub, 0.25, &mut state); // 0.5 s into the Montage
