@@ -50,3 +50,6 @@ pub mod report;
 pub mod retarget;
 
 pub mod runtime;
+
+#[cfg(test)]
+mod damaged_tests;

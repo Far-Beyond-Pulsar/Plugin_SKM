@@ -760,6 +760,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_damaged_mesh_is_refused() {
+        for mesh in [triangle(), with_morphs()] {
+            let valid = mesh.encode();
+            pulsar_fuzz::survives(&pulsar_fuzz::bytes(&valid, 300), |bytes| {
+                let _ = SkeletalMeshAsset::peek_id(bytes);
+                if let Ok(mesh) = SkeletalMeshAsset::decode(bytes) {
+                    let _ = validate_mesh(&mesh, None);
+                    let _ = mesh.stats();
+                }
+            });
+        }
+    }
+
     /// [`triangle`] with two targets, the second for its second LOD only.
     fn with_morphs() -> SkeletalMeshAsset {
         let mut mesh = triangle();
