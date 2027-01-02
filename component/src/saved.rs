@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 
 use pulsar_scenedb::{Entity, World};
 use serde::{Deserialize, Serialize};
-use skeletal_assets::runtime::graph::{GraphPlace, Value as AnimValue};
+use skeletal_assets::runtime::graph::Value as AnimValue;
+use skeletal_assets::runtime::graph::instance::GraphPlace;
 use skeletal_assets::runtime::montage::{MontageInstance, Phase};
 
 use super::AnimationComponent;
