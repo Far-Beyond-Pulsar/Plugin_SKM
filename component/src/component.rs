@@ -2458,10 +2458,11 @@ mod animation_runtime_tests {
                 .unwrap();
         let mut state = ComponentRuntimeState::default();
         frame(&mut world, &hub, 0.25, &mut state);
+        let compiled = Arc::new(compiled);
         let handle = world
             .get_mut::<AnimationComponent>(c)
             .unwrap()
-            .play_compiled_montage(Arc::new(compiled), 1.0, None)
+            .play_compiled_montage(compiled.clone(), 1.0, None)
             .unwrap();
         frame(&mut world, &hub, 0.5, &mut state);
         {
@@ -2473,6 +2474,24 @@ mod animation_runtime_tests {
                 pose.bones[1].translation.x
             );
         }
+        // A saved game goes on with the Montage from where it was.
+        super::keep_playback(&mut world);
+        let data = serde_json::to_value(&*world.get::<AnimationComponent>(c).unwrap()).unwrap();
+        let mut loaded = decode_animation_component(&data).unwrap();
+        loaded.loaded_skeleton = Some(rig.skeleton.clone());
+        loaded.loaded_graph = Some(graph.clone());
+        loaded.ensure_runtime();
+        // As loading it from the project would.
+        (loaded.anim.montages).insert(compiled.id.clone(), compiled.clone());
+        loaded.animation_phase_step(0.0);
+        let playing = loaded.anim.instance.as_ref().unwrap().montages.instances();
+        assert_eq!(playing.len(), 1);
+        assert!(
+            (playing[0].position - 0.5).abs() < 1e-3,
+            "{}",
+            playing[0].position
+        );
+        assert_eq!(playing[0].weight, 1.0);
         frame(&mut world, &hub, 2.0, &mut state);
         let events = world
             .get_mut::<AnimationComponent>(c)

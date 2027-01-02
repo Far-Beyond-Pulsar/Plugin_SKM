@@ -14,7 +14,7 @@ use smallvec::{smallvec, SmallVec};
 use crate::montage::BlendCurve;
 
 use super::super::pose::{blend_weighted, Pose, RuntimeSkeleton};
-use super::instance::{GraphInstance, GroupPhases};
+use super::instance::{GraphInstance, GraphPlace, GroupPhases};
 use super::{Env, PlaybackSpan, Program, RuleContext, StateEvent, StateEventKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,8 +109,17 @@ pub struct MachineState {
     /// Name of the transition that fired most recently, for traces and tests.
     pub last_transition: Option<String>,
     start_override: Option<usize>,
+    /// What the first state goes on from, after [`Self::resume`].
+    resuming: Option<Resuming>,
     /// Whether the entry of the machine's first state was reported to the owner.
     entry_reported: bool,
+}
+
+#[derive(Debug)]
+struct Resuming {
+    /// The key of this machine in `place`.
+    key: String,
+    place: Arc<GraphPlace>,
 }
 
 fn emit(
@@ -169,7 +178,14 @@ impl MachineState {
         let start = self.start_override.take().unwrap_or(machine.default);
         // a machine first started by a quiet (scrub or refresh) update reports its entry at its first real one
         self.entry_reported = adopted.is_some();
-        let inst = self.new_inst(machine, start, env);
+        let mut inst = self.new_inst(machine, start, env);
+        if let Some(resuming) = self.resuming.take() {
+            if let Some((name, time)) = resuming.place.machines.get(&resuming.key) {
+                inst.time = *time;
+                let path = format!("{}/{name}/", resuming.key);
+                inst.graph.resume(&path, &resuming.place);
+            }
+        }
         self.current = Some(self.alloc(inst));
         self.started = true;
     }
@@ -452,13 +468,31 @@ impl MachineState {
         }
     }
 
-    /// Start in the state called `name` instead of the default one, without
-    /// a blend, when the machine has it: where a saved game was.
-    pub fn start_in(&mut self, machine: &Machine, name: &str) {
-        if let Some(state) = machine.states.iter().position(|s| s.name == name) {
+    /// Start where `place` has the machine `key`, without a blend, when
+    /// the machine has that state: where a saved game was.
+    pub fn resume(&mut self, machine: &Machine, key: String, place: &Arc<GraphPlace>) {
+        let Some((name, _)) = place.machines.get(&key) else {
+            return;
+        };
+        if let Some(state) = machine.states.iter().position(|s| s.name == *name) {
             self.start_override = Some(state);
             self.started = false;
+            self.resuming = Some(Resuming {
+                key,
+                place: place.clone(),
+            });
         }
+    }
+
+    /// Add where this machine is, and what is inside its current state.
+    pub fn place(&self, machine: &Machine, key: &str, out: &mut GraphPlace) {
+        let Some(inst) = self.current.and_then(|slot| self.insts[slot].as_ref()) else {
+            return;
+        };
+        let name = &machine.states[inst.state].name;
+        out.machines
+            .insert(key.to_owned(), (name.clone(), inst.time));
+        inst.graph.place(&format!("{key}/{name}/"), out);
     }
 
     pub fn trace(&self, machine: &Machine, out: &mut Vec<String>) {

@@ -231,8 +231,15 @@ fn a_saved_animator_comes_back_in_the_state_it_was_in() {
         frame(&mut world, &hub, 0.1, &mut state);
     }
     let animator = world.get::<AnimationComponent>(second).unwrap();
-    let states = animator.anim.instance.as_ref().unwrap().machine_states();
-    assert_eq!(states["sm"], "Moving");
+    let place = animator.anim.instance.as_ref().unwrap().graph_place();
+    let (state_name, seconds) = &place.machines["sm"];
+    assert_eq!(state_name, "Moving");
+    // It goes on in the state: three frames on top of what was saved.
+    let saved_seconds = data["saved_playback"]["state_times"]["sm"]
+        .as_f64()
+        .unwrap();
+    assert!(saved_seconds > 0.0, "{data}");
+    assert!(f64::from(*seconds) > saved_seconds + 0.25, "{seconds}");
     let seen = seen.lock().unwrap().clone();
     assert!(
         !seen.iter().any(|event| event.0 == "transition_started"),

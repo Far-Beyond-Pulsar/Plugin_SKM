@@ -14,7 +14,7 @@
 //! previous update's value during the update pass, because weights have to be
 //! known before poses can be sampled; during evaluation they read the pose.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use glam::{EulerRot, Quat, Vec3};
@@ -268,6 +268,15 @@ pub enum NodeState {
 }
 
 // ---- instance ---------------------------------------------------------------
+
+/// Where a graph is in time: what a saved game keeps of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GraphPlace {
+    /// The state each state machine is in and the seconds since it entered it.
+    pub machines: BTreeMap<String, (String, f32)>,
+    /// The clip position of each Sequence Player, in unbounded seconds.
+    pub players: BTreeMap<String, f64>,
+}
 
 #[derive(Debug)]
 pub struct GraphInstance {
@@ -1830,34 +1839,48 @@ impl GraphInstance {
         }
     }
 
-    /// Hand `say` the state each state machine of this graph and of its
-    /// layers is in, by the id of the machine's node. Machines inside a state
-    /// of another are not told.
-    pub fn machine_states(&self, say: &mut dyn FnMut(&str, &str)) {
+    /// Where the state machines and Sequence Players of this graph, of its
+    /// layers, of its linked graphs and of the current states are. Keys are
+    /// node ids; what is inside a state or a linked graph has the path to it
+    /// in front (`machine/State/node`).
+    pub fn place(&self, path: &str, out: &mut GraphPlace) {
         for (node, state) in self.program.nodes.iter().zip(&self.states) {
             match (state, &node.kind) {
-                (NodeState::Machine(m), NodeKind::StateMachine(def)) => {
-                    if let Some(state) = m.current_state(def) {
-                        say(&node.id, state);
+                (NodeState::Seq(st), NodeKind::SequencePlayer(_)) => {
+                    if st.started {
+                        let key = format!("{path}{}", node.id);
+                        out.players.insert(key, st.position);
                     }
                 }
-                (NodeState::Layer(i), _) => i.machine_states(say),
+                (NodeState::Machine(m), NodeKind::StateMachine(def)) => {
+                    m.place(def, &format!("{path}{}", node.id), out);
+                }
+                (NodeState::Layer(i), _) => i.place(path, out),
+                (NodeState::Linked(l), _) => {
+                    if let Some(i) = &l.inst {
+                        i.place(&format!("{path}{}/", node.id), out);
+                    }
+                }
                 _ => {}
             }
         }
     }
 
-    /// Have those machines start in the states `of` names for their nodes, at
-    /// the next update. A machine or a state that is gone is left as it is.
-    pub fn start_machines(&mut self, of: &dyn Fn(&str) -> Option<String>) {
-        for (node, state) in self.program.nodes.iter().zip(self.states.iter_mut()) {
-            match (state, &node.kind) {
-                (NodeState::Machine(m), NodeKind::StateMachine(def)) => {
-                    if let Some(name) = of(&node.id) {
-                        m.start_in(def, &name);
+    /// Go on from what [`Self::place`] told, at the next update. A node or a
+    /// state that is gone is left as it is. A linked graph starts anew.
+    pub fn resume(&mut self, path: &str, place: &Arc<GraphPlace>) {
+        let program = self.program.clone();
+        for (n, node) in program.nodes.iter().enumerate() {
+            match (&mut self.states[n], &node.kind) {
+                (NodeState::Seq(_), NodeKind::SequencePlayer(_)) => {
+                    if let Some(&position) = place.players.get(&format!("{path}{}", node.id)) {
+                        self.seek_sequence(n, position);
                     }
                 }
-                (NodeState::Layer(i), _) => i.start_machines(of),
+                (NodeState::Machine(m), NodeKind::StateMachine(def)) => {
+                    m.resume(def, format!("{path}{}", node.id), place);
+                }
+                (NodeState::Layer(i), _) => i.resume(path, place),
                 _ => {}
             }
         }

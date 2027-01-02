@@ -305,6 +305,15 @@ impl MontageInstance {
         self.section.map(|s| self.montage.sections[s].name.as_str())
     }
 
+    /// What [`MontageSet::set_next_section`] changed, as section names, oldest
+    /// first.
+    pub fn next_overrides(&self) -> impl Iterator<Item = (&str, &str)> {
+        let name = |s: usize| self.montage.sections[s].name.as_str();
+        self.overrides
+            .iter()
+            .map(move |&(section, next)| (name(section), name(next)))
+    }
+
     fn next_of(&self, section: usize) -> Option<usize> {
         self.overrides
             .iter()
@@ -645,6 +654,24 @@ impl MontageSet {
         inst.runs = vec![(inst.position, inst.position)];
         inst.section = section_at(&inst.montage, inst.position);
         true
+    }
+
+    /// Give an instance its full weight at once: one that was already playing
+    /// when the game was saved does not blend in again.
+    pub fn finish_blend_in(&mut self, handle: MontageHandle) {
+        let Some(inst) = self.instances.iter_mut().find(|i| i.handle == handle) else {
+            return;
+        };
+        if inst.phase != Phase::BlendingIn {
+            return;
+        }
+        inst.phase = Phase::Playing;
+        inst.weight = 1.0;
+        self.events.push(MontageEvent {
+            handle,
+            montage: inst.montage.id.clone(),
+            kind: MontageEventKind::BlendedIn,
+        });
     }
 
     /// Advance every instance by `dt` seconds.
