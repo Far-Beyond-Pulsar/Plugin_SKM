@@ -1,5 +1,8 @@
 //! glTF 2.0 Appendix C: tangents are derivatives per second, quaternion
 //! components use Hermite before normalization (without a shortest-arc flip).
+
+#![expect(clippy::disallowed_methods)]
+
 use glam::Quat;
 use skeletal_assets::animation::{AnimationClip, BoneTrack, KeyInterpolation, Keyframe};
 use skeletal_assets::assets::AnimSeqAsset;

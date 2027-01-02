@@ -1,3 +1,5 @@
+#![expect(clippy::disallowed_methods)]
+
 use skeletal_assets::{
     animation::{AnimationClip, BoneTrack, Keyframe},
     assets::{AnimSeqAsset, SkeletonAsset},

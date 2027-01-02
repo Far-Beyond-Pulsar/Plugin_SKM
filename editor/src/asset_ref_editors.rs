@@ -13,6 +13,8 @@
 //! reflection type attachment): they are this crate's, linked only with the
 //! plugin's `editor` feature.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::path::Path;
 
 use gpui::{App, Window};

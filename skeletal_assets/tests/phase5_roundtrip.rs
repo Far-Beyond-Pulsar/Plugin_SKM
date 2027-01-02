@@ -3,6 +3,8 @@
 //! a fixed point, fields this version does not know are carried through, and no
 //! file serializes a reverse reference or names itself.
 
+#![expect(clippy::disallowed_methods)]
+
 use std::path::PathBuf;
 
 use serde_json::{json, Value};

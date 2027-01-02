@@ -3,6 +3,8 @@
 //! file index or the disk, until the index says links changed
 //! (Pulsar-Native#2789).
 
+#![expect(clippy::disallowed_methods)]
+
 mod common;
 
 // The plugins as a game links them: their roots, with every registration.

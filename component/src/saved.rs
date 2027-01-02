@@ -123,10 +123,10 @@ impl AnimationComponent {
         if let Some(instance) = &mut self.anim.instance {
             instance.start_machines(&saved.machines);
         }
-        if let (None, Some(time)) = (&self.loaded_graph, saved.time) {
-            if let Err(error) = self.seek_animation(f64::from(time)) {
-                tracing::warn!(%error, "saved animation time left out");
-            }
+        if let (None, Some(time)) = (&self.loaded_graph, saved.time)
+            && let Err(error) = self.seek_animation(f64::from(time))
+        {
+            tracing::warn!(%error, "saved animation time left out");
         }
     }
 

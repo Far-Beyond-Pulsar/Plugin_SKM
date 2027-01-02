@@ -1,5 +1,7 @@
 //! What packaging ships for this plugin's assets that are more than their one file.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use plugin_editor_api::file_types::{copy_file_for_cook, CookOutput, CookedFile};
 use plugin_editor_api::CookContext;
 

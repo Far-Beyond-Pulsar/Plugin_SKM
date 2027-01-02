@@ -16,6 +16,8 @@
 //! `the_file_watcher_publishes_animation_updates` covers the watcher's side: an
 //! animation file edited on disk publishes the update.
 
+#![expect(clippy::disallowed_methods)]
+
 mod common;
 
 // The plugins as a game links them: their roots, with every registration.

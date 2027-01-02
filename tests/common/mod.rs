@@ -4,6 +4,7 @@
 //! plugin's runtime reads.
 
 #![allow(dead_code)]
+#![expect(clippy::disallowed_methods)]
 
 use std::path::PathBuf;
 use std::sync::Mutex;

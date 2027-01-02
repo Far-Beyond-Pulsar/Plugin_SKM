@@ -5,6 +5,8 @@
 //! bind pose) and `animation.json` (the active clip). Both are plain JSON so
 //! they're easy to hand-edit or generate from import tooling.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::path::Path;
 
 use super::animation::AnimationClip;

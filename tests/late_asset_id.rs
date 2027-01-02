@@ -3,6 +3,8 @@
 //! graph loads (Pulsar-Native#2459). Nothing writes the animator in between.
 //! The same for a sequence the graph names, indexed after the graph compiled.
 
+#![expect(clippy::disallowed_methods)]
+
 mod common;
 
 // The plugins as a game links them: their roots, with every registration.
