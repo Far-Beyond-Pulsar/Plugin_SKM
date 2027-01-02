@@ -15,7 +15,7 @@ use crate::anim_graph::Motion;
 use crate::diagnostics::Diagnostic;
 
 use super::clip::{wrap_position, CompiledClip};
-use super::graph::instance::{GraphInstance, SyncRegistry};
+use super::graph::instance::{GraphInstance, GraphPlace, SyncRegistry};
 use super::graph::machine::Live;
 use super::graph::{
     CNode, CompiledGraph, Env, NodeKind, ParamDef, ParamError, ParamValues, PlaybackSpan, Program,
@@ -299,22 +299,20 @@ impl AnimInstance {
         lines
     }
 
-    /// The state of each state machine, by the id of its node
-    /// ([`GraphInstance::machine_states`]).
-    pub fn machine_states(&self) -> std::collections::BTreeMap<String, String> {
-        let mut states = std::collections::BTreeMap::new();
+    /// Where the state machines and clips of the graph are
+    /// ([`GraphInstance::place`]).
+    pub fn graph_place(&self) -> GraphPlace {
+        let mut place = GraphPlace::default();
         if let Some(root) = &self.root {
-            root.machine_states(&mut |node, state| {
-                states.insert(node.to_owned(), state.to_owned());
-            });
+            root.place("", &mut place);
         }
-        states
+        place
     }
 
-    /// Put the state machines into the states [`Self::machine_states`] told.
-    pub fn start_machines(&mut self, states: &std::collections::BTreeMap<String, String>) {
+    /// Go on from where [`Self::graph_place`] told.
+    pub fn resume_graph(&mut self, place: GraphPlace) {
         if let Some(root) = &mut self.root {
-            root.start_machines(&|node| states.get(node).cloned());
+            root.resume("", &Arc::new(place));
         }
     }
 
